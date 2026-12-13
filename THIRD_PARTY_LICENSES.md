@@ -2,7 +2,7 @@
 
 senti-ime itself is released under the [MIT License](LICENSE). This file lists everything else that is downloaded, linked or loaded when you build, package or run it, and what each license asks of you.
 
-Last reviewed: 2026-12-05.
+Last reviewed: 2026-12-13.
 
 ## At a glance
 
@@ -12,6 +12,7 @@ Last reviewed: 2026-12-05.
 | [FrequencyWords](https://github.com/hermitdave/FrequencyWords) word list | CC-BY-SA-4.0 | Data file `english.txt`, downloaded at install time | Credit the authors and keep the converted list under CC-BY-SA-4.0 |
 | [senti-ime-v2-0.26B](https://huggingface.co/baihufox/senti-ime-v2-0.26B) model | CC-BY-NC-SA-4.0 | Data file `model.gguf`, downloaded at install time | Non-commercial use only; credit and share alike |
 | Corpus word-pair and frequency tables | Statistics derived from ODC-By text, see below | Data files `bigram.tsv` and `unigram.tsv`, packaged with the PKGBUILD | Credit the source below |
+| Self-built statistics (`scripts/build_stats.sh`) | MIT and CC-BY-4.0 inputs, see below | Data files `lexicon.tsv` and `bigram.tsv`, built locally | Credit McBopomofo and libchewing-data |
 | [llama.cpp](https://github.com/ggml-org/llama.cpp) | MIT | Statically linked into the daemon (`llama` feature) | Include the MIT notice |
 | Rust crates (151) | Permissive, see below | Statically linked into every binary | Include each crate's notice |
 | Qt 6 | LGPL-3.0 or commercial | Dynamically linked by `senti-ime-manager` | Link dynamically; allow relinking |
@@ -35,6 +36,15 @@ Nothing in the first three rows is compiled into a binary. The program reads the
 - **License**: CC-BY-SA-4.0 for the content, MIT for the repository's code. Copyright (c) Hermit Dave.
 - **Origin of the data**: word counts from OpenSubtitles via OPUS. Downstream projects credit OpenSubtitles as well, so this file does the same.
 - **Conversion**: `scripts/convert_english.py` produces `english.txt`. Because CC-BY-SA is a share-alike license, the converted list must stay under CC-BY-SA-4.0.
+
+### Self-built statistics
+
+- **Built by**: `scripts/build_stats.sh` and `scripts/build_stats.py`, which write `lexicon.tsv` and `bigram.tsv`. Nothing is committed; you run it yourself.
+- **McBopomofo**: `Source/Data/phrase.occ` and `Source/Data/BPMFMappings.txt` from [openvanilla/McBopomofo](https://github.com/openvanilla/McBopomofo), pinned to commit `34fad82` and checked by SHA-256. MIT License, Copyright (c) 2011-2026 Mengjuei Hsieh et al. Used for word frequencies and for words the libchewing lexicon lacks.
+- **libchewing-data chewing_v4**: `dict/chewing_v4/bigram_p50.arpa` from [libchewing-data on Codeberg](https://codeberg.org/chewing/libchewing-data), pinned to commit `e5d726d`. CC BY 4.0, libchewing Core Team. Used for word-pair probabilities. Its SHA-256 is not pinned yet: the script prints the hash it downloaded so it can be filled in.
+- **Corpus**: whatever you pass with `--corpus`; its license decides what the resulting tables may be used for. The bundled `data/zh/corpus/placeholder-generated.txt` was generated for this repository (see its README) and is under the repository's MIT License.
+- **Libchewing lexicon**: words and readings come from the lexicon above (LGPL-2.1-or-later), so the built `lexicon.tsv` keeps that license.
+- **Obligation**: when you ship the built files, credit McBopomofo (MIT notice) and libchewing-data chewing_v4 (CC BY 4.0).
 
 ### Corpus word pairs and frequency corrections
 

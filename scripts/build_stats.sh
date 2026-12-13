@@ -1,0 +1,95 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+MCBOPOMOFO=34fad8208fade9b6f99fe9961baaeb007c1f1bc4
+MCBOPOMOFO_BASE=https://raw.githubusercontent.com/openvanilla/McBopomofo/$MCBOPOMOFO/Source/Data
+CHEWING_V4=e5d726d9c09afd562309b05d9adad29940de5ebb
+CHEWING_V4_URL=https://codeberg.org/chewing/libchewing-data/raw/commit/$CHEWING_V4/dict/chewing_v4/bigram_p50.arpa
+CHEWING_V4_SHA256=
+SUMS="a58542861974bb1284988e989c1ef3cf28a358a5461ebf57e1b21db916fd3f47  phrase.occ
+0972cc95cce2fe50fb933a304305203def87e09361f0f7b9b23195cda7801a78  BPMFMappings.txt"
+
+usage() {
+    echo "用法：$0 --base 詞庫.tsv [--from 資料夾] [--corpus 語料.txt]... 目標目錄" >&2
+    echo "  以 fetch_lexicon.sh 產生的新酷音詞庫為底，混合小麥注音 phrase.occ（MIT）的詞頻，" >&2
+    echo "  加上新酷音 chewing_v4 bigram_p50.arpa（CC BY 4.0）與自備語料的詞對統計，" >&2
+    echo "  在目標目錄寫出 lexicon.tsv 與 bigram.tsv（搭配這兩個檔時不要再設定 unigram.tsv）" >&2
+    echo "  --corpus：一行一段文字的語料，可重複；# 開頭的行會略過" >&2
+    echo "  --from 資料夾：不連網，改用該資料夾裡事先下載好的 phrase.occ、BPMFMappings.txt、bigram_p50.arpa" >&2
+    echo "  IME_CLI：ime-cli 執行檔（預設為 PATH 裡的 ime-cli）" >&2
+    echo "  需要的檔案網址：" >&2
+    echo "    $MCBOPOMOFO_BASE/phrase.occ" >&2
+    echo "    $MCBOPOMOFO_BASE/BPMFMappings.txt" >&2
+    echo "    $CHEWING_V4_URL" >&2
+    exit 2
+}
+
+base=
+offline=
+corpora=()
+while [[ $# -gt 0 ]]; do
+    case $1 in
+    --base)
+        [[ $# -ge 2 && -f $2 ]] || usage
+        base=$2
+        shift 2
+        ;;
+    --from)
+        [[ $# -ge 2 && -d $2 ]] || usage
+        offline=$2
+        shift 2
+        ;;
+    --corpus)
+        [[ $# -ge 2 && -f $2 ]] || usage
+        corpora+=("$2")
+        shift 2
+        ;;
+    -h | --help) usage ;;
+    -*) usage ;;
+    *) break ;;
+    esac
+done
+[[ -n $base && $# -eq 1 ]] || usage
+dest=$1
+ime_cli=${IME_CLI:-ime-cli}
+command -v "$ime_cli" >/dev/null || { echo "找不到 $ime_cli，請設定 IME_CLI" >&2; exit 1; }
+
+here=$(cd "$(dirname "$0")" && pwd)
+tmp=$(mktemp -d)
+trap 'rm -rf "$tmp"' EXIT
+
+fetch() {
+    if [[ -n $offline ]]; then
+        [[ -f $offline/$1 ]] || { echo "找不到 $offline/$1" >&2; exit 1; }
+        cp "$offline/$1" "$tmp/$1"
+    else
+        curl -fsSL --proto '=https' --tlsv1.2 -o "$tmp/$1" "$2"
+    fi
+}
+fetch phrase.occ "$MCBOPOMOFO_BASE/phrase.occ"
+fetch BPMFMappings.txt "$MCBOPOMOFO_BASE/BPMFMappings.txt"
+fetch bigram_p50.arpa "$CHEWING_V4_URL"
+(cd "$tmp" && sha256sum --quiet -c <<<"$SUMS")
+if [[ -n $CHEWING_V4_SHA256 ]]; then
+    (cd "$tmp" && sha256sum --quiet -c <<<"$CHEWING_V4_SHA256  bigram_p50.arpa")
+else
+    echo "注意：bigram_p50.arpa 尚未固定雜湊，這次下載的是：" >&2
+    (cd "$tmp" && sha256sum bigram_p50.arpa) >&2
+fi
+
+stats=(python3 -I "$here/build_stats.py")
+"${stats[@]}" lexicon --base "$base" --mcbopomofo "$tmp" >"$tmp/lexicon.tsv"
+bigram_args=(--arpa "$tmp/bigram_p50.arpa")
+if [[ ${#corpora[@]} -gt 0 ]]; then
+    grep -hv '^#' "${corpora[@]}" |
+        IME_LEXICON="$tmp/lexicon.tsv" "$ime_cli" ngram --counts "$tmp/counts" --min-count 2
+    "${stats[@]}" lexicon --base "$base" --mcbopomofo "$tmp" \
+        --unigram-counts "$tmp/counts/unigram-counts.tsv" >"$tmp/lexicon.tsv"
+    bigram_args+=(--counts "$tmp/counts/bigram-counts.tsv" --unigram-counts "$tmp/counts/unigram-counts.tsv")
+fi
+"${stats[@]}" bigram --lexicon "$tmp/lexicon.tsv" "${bigram_args[@]}" >"$tmp/bigram.tsv"
+
+install -d -m 755 "$dest"
+install -m 644 "$tmp/lexicon.tsv" "$dest/lexicon.tsv"
+install -m 644 "$tmp/bigram.tsv" "$dest/bigram.tsv"
+echo "已寫入 $dest/lexicon.tsv 與 $dest/bigram.tsv" >&2
