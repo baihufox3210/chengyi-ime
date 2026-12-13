@@ -189,17 +189,20 @@ A lexicon may start with `#! word-penalty <ln>`, which adds that cost to every w
 - the libchewing-data lexicon from `scripts/fetch_lexicon.sh` for words and readings (LGPL-2.1-or-later);
 - McBopomofo's `phrase.occ` word counts and `BPMFMappings.txt` extra words (MIT);
 - libchewing-data's `chewing_v4/bigram_p50.arpa` word-pair probabilities (CC BY 4.0);
-- any corpus you add with `--corpus` (one paragraph per line), segmented and counted by `ime-cli ngram --counts`.
+- with `--ptt`, the PTT Gossiping question-and-reply corpus ([zake7749/Gossiping-Chinese-Corpus](https://github.com/zake7749/Gossiping-Chinese-Corpus), pinned and checked by SHA-256, about 60 MB), with lines that share 8 Han characters with the `eval/` sets left out;
+- any corpus you add with `--corpus` (one paragraph per line).
+
+The corpora are segmented and counted by `ime-cli ngram --counts`.
 
 Word frequencies are a weighted mix of McBopomofo and the corpus (2:1). Word-pair probabilities are a weighted mix of chewing_v4 and the corpus (3:3), interpolated as 0.7 × P(word | previous) + 0.3 × P(word). Use the two files together and leave `unigram.tsv` out, because the corpus frequencies are already in the lexicon.
 
 ```sh
 scripts/fetch_lexicon.sh /tmp/senti-base
 IME_CLI=$PWD/target/release/ime-cli scripts/build_stats.sh --base /tmp/senti-base/lexicon.tsv \
-  --corpus data/zh/corpus/placeholder-generated.txt ~/.local/share/senti-ime
+  --ptt ~/.local/share/senti-ime
 ```
 
-`data/zh/corpus/placeholder-generated.txt` is a small generated placeholder for the news and forum text that a real corpus should provide; see [its README](data/zh/corpus/README.md). Replace it with a real corpus for meaningful gains.
+The PTT text covers conversation; news text is still missing, so add a news corpus with `--corpus` if you have one. `data/zh/corpus/placeholder-generated.txt` is a small generated placeholder for that kind of text; see [its README](data/zh/corpus/README.md).
 
 Measured with `ime-cli eval`, decoder only (no language model), whole-sentence accuracy on 2,094 Common Voice zh-TW sentences and a 141-sentence held-out set:
 
@@ -208,6 +211,7 @@ Measured with `ime-cli eval`, decoder only (no language model), whole-sentence a
 | Release tables (`data-bigram-610b008`, `data-unigram-3f95c51`) | 79.8% | 80.9% |
 | `build_stats.sh` without a corpus | 81.6% | 83.7% |
 | `build_stats.sh` with the placeholder corpus | 82.0% | 83.7% |
+| `build_stats.sh --ptt` | 83.4% | 86.5% |
 
 ### History key
 

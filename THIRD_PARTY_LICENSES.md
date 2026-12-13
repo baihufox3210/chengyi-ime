@@ -12,7 +12,7 @@ Last reviewed: 2026-12-13.
 | [FrequencyWords](https://github.com/hermitdave/FrequencyWords) word list | CC-BY-SA-4.0 | Data file `english.txt`, downloaded at install time | Credit the authors and keep the converted list under CC-BY-SA-4.0 |
 | [senti-ime-v2-0.26B](https://huggingface.co/baihufox/senti-ime-v2-0.26B) model | CC-BY-NC-SA-4.0 | Data file `model.gguf`, downloaded at install time | Non-commercial use only; credit and share alike |
 | Corpus word-pair and frequency tables | Statistics derived from ODC-By text, see below | Data files `bigram.tsv` and `unigram.tsv`, packaged with the PKGBUILD | Credit the source below |
-| Self-built statistics (`scripts/build_stats.sh`) | MIT and CC-BY-4.0 inputs, see below | Data files `lexicon.tsv` and `bigram.tsv`, built locally | Credit McBopomofo and libchewing-data |
+| Self-built statistics (`scripts/build_stats.sh`) | MIT, CC-BY-4.0 and (with `--ptt`) Apache-2.0 inputs, see below | Data files `lexicon.tsv` and `bigram.tsv`, built locally | Credit McBopomofo and libchewing-data |
 | [llama.cpp](https://github.com/ggml-org/llama.cpp) | MIT | Statically linked into the daemon (`llama` feature) | Include the MIT notice |
 | Rust crates (151) | Permissive, see below | Statically linked into every binary | Include each crate's notice |
 | Qt 6 | LGPL-3.0 or commercial | Dynamically linked by `senti-ime-manager` | Link dynamically; allow relinking |
@@ -42,9 +42,10 @@ Nothing in the first three rows is compiled into a binary. The program reads the
 - **Built by**: `scripts/build_stats.sh` and `scripts/build_stats.py`, which write `lexicon.tsv` and `bigram.tsv`. Nothing is committed; you run it yourself.
 - **McBopomofo**: `Source/Data/phrase.occ` and `Source/Data/BPMFMappings.txt` from [openvanilla/McBopomofo](https://github.com/openvanilla/McBopomofo), pinned to commit `34fad82` and checked by SHA-256. MIT License, Copyright (c) 2011-2026 Mengjuei Hsieh et al. Used for word frequencies and for words the libchewing lexicon lacks.
 - **libchewing-data chewing_v4**: `dict/chewing_v4/bigram_p50.arpa` from [libchewing-data on Codeberg](https://codeberg.org/chewing/libchewing-data), pinned to commit `e5d726d`. CC BY 4.0, libchewing Core Team. Used for word-pair probabilities. Its SHA-256 is not pinned yet: the script prints the hash it downloaded so it can be filled in.
+- **PTT Gossiping corpus** (only with `--ptt`): `data/Gossiping-QA-Dataset-2_0.csv` from [zake7749/Gossiping-Chinese-Corpus](https://github.com/zake7749/Gossiping-Chinese-Corpus), pinned to commit `65b7e36` and checked by SHA-256. The repository is under the Apache License 2.0 (Kai-Chou Yang); the text itself was written by PTT users. It is downloaded at build time, never committed, and only word and word-pair counts end up in the built files. Cite the dataset (DOI 10.34740/DVS/676336) when you ship tables built with it.
 - **Corpus**: whatever you pass with `--corpus`; its license decides what the resulting tables may be used for. The bundled `data/zh/corpus/placeholder-generated.txt` was generated for this repository (see its README) and is under the repository's MIT License.
 - **Libchewing lexicon**: words and readings come from the lexicon above (LGPL-2.1-or-later), so the built `lexicon.tsv` keeps that license.
-- **Obligation**: when you ship the built files, credit McBopomofo (MIT notice) and libchewing-data chewing_v4 (CC BY 4.0).
+- **Obligation**: when you ship the built files, credit McBopomofo (MIT notice) and libchewing-data chewing_v4 (CC BY 4.0), and with `--ptt` the Gossiping-Chinese-Corpus (Apache-2.0 notice).
 
 ### Corpus word pairs and frequency corrections
 

@@ -19,16 +19,25 @@
       加上詞庫的 word-penalty 後，解碼成本正好是 -ln(μ·P_bi + (1-μ)·P(詞))。
       依 P(前詞)·P_bi·加分 留下前 keep 組；`。` 代表句首。
 
+  build_stats.py ptt --csv Gossiping-QA-Dataset-2_0.csv [--exclude 評估檔]...
+      把 PTT 八卦版問答語料（zake7749/Gossiping-Chinese-Corpus）的標題與推文各當一行語料輸出：
+      去掉網址、「沒有資料」、不到兩個漢字與重複的行，
+      並略過和評估檔有連續 8 個漢字相同的行，避免評估分數虛高。
+
 來源：
   - 新酷音詞庫 libchewing-data dict/chewing（LGPL-2.1-or-later）：詞與讀音。
   - 小麥注音 McBopomofo Source/Data（MIT）：phrase.occ 詞頻、BPMFMappings.txt 詞與讀音。
   - 新酷音詞庫 libchewing-data dict/chewing_v4/bigram_p50.arpa（CC BY 4.0）：詞對機率。
+  - PTT 八卦版問答語料（選用）：zake7749/Gossiping-Chinese-Corpus，repo 以 Apache-2.0 授權，
+    文字原為 PTT 使用者所寫；只用來統計次數，不隨專案散布。
   - 自備語料（選用）：由使用者提供，授權依語料而定。
 """
 import argparse
 import collections
+import csv
 import heapq
 import math
+import re
 import sys
 
 BOUNDARY = "。"
@@ -227,6 +236,46 @@ def cmd_bigram(a):
     print(f"詞對 {len(kept)} 組（候選 {len(scored)} 組）", file=sys.stderr)
 
 
+HAN = re.compile(r"[^\u4e00-\u9fff]")
+URL = re.compile(r"https?://\S+|www\.\S+")
+SPACE = re.compile(r"\s+")
+OVERLAP = 8
+
+
+def cmd_ptt(a):
+    grams = set()
+    for path in a.exclude:
+        with open(path, encoding="utf-8") as f:
+            for line in f:
+                if line.startswith("#") or not line.strip():
+                    continue
+                cols = line.rstrip("\n").split("\t")
+                for text in cols[1:] or cols:
+                    han = HAN.sub("", text)
+                    grams.update(han[i : i + OVERLAP] for i in range(len(han) - OVERLAP + 1))
+    seen = set()
+    kept = skipped = overlap = 0
+    w = sys.stdout.write
+    with open(a.csv, encoding="utf-8", newline="") as f:
+        rows = csv.reader(f)
+        if next(rows, None) != ["question", "answer"]:
+            sys.exit(f"{a.csv} 的標題列不是 question,answer")
+        for row in rows:
+            for text in row[:2]:
+                text = SPACE.sub(" ", URL.sub(" ", text)).strip()
+                han = HAN.sub("", text)
+                if text == "沒有資料" or len(han) < 2 or text in seen:
+                    skipped += 1
+                    continue
+                if any(han[i : i + OVERLAP] in grams for i in range(len(han) - OVERLAP + 1)):
+                    overlap += 1
+                    continue
+                seen.add(text)
+                w(text + "\n")
+                kept += 1
+    print(f"PTT 語料 {kept} 行（略過 {skipped} 行，與評估檔重疊 {overlap} 行）", file=sys.stderr)
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = ap.add_subparsers(dest="cmd", required=True)
@@ -247,10 +296,13 @@ def main():
     bg.add_argument("--corpus-weight", type=float, default=3.0)
     bg.add_argument("--mu", type=float, default=0.7)
     bg.add_argument("--keep", type=int, default=12_000_000)
+    pt = sub.add_parser("ptt")
+    pt.add_argument("--csv", required=True, help="Gossiping-QA-Dataset-2_0.csv")
+    pt.add_argument("--exclude", action="append", default=[], help="評估檔，與其重疊的行會略過（可重複）")
     a = ap.parse_args()
-    if not 0 < a.mu < 1:
+    if a.cmd != "ptt" and not 0 < a.mu < 1:
         sys.exit("--mu 必須介於 0 與 1")
-    {"lexicon": cmd_lexicon, "bigram": cmd_bigram}[a.cmd](a)
+    {"lexicon": cmd_lexicon, "bigram": cmd_bigram, "ptt": cmd_ptt}[a.cmd](a)
 
 
 if __name__ == "__main__":
