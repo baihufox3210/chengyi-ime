@@ -98,8 +98,10 @@ fn ngram_trainer_writes_unigram_corrections_and_boundary_bigrams() {
     let corpus = "我在家，我在家。\n".repeat(10) + &"再見！\n".repeat(4);
     let counts = count(&vocab, corpus.as_bytes()).unwrap();
     let dir = std::env::temp_dir().join(format!("ngram-test-{}", std::process::id()));
+    let dir_s = dir.to_string_lossy().into_owned();
     let opts = NgramOpts {
-        out: dir.to_string_lossy().into_owned(),
+        out: Some(dir_s.clone()),
+        counts: Some(dir_s.clone()),
         min_count: 3,
         weight: 1.0,
         unigram_weight: 1.0,
@@ -107,8 +109,16 @@ fn ngram_trainer_writes_unigram_corrections_and_boundary_bigrams() {
         min_bonus: 0.0,
     };
     let mut model = estimate(&vocab, &counts);
-    let (nu, nb) = write_tables(&vocab, &mut model, &opts).unwrap();
+    let (nu, nb) = write_tables(&vocab, &mut model, &opts, &dir_s).unwrap();
     assert!(nu > 0 && nb > 0);
+    write_counts(&vocab, &counts, &dir_s, opts.min_count).unwrap();
+    let uc = std::fs::read_to_string(dir.join("unigram-counts.tsv")).unwrap();
+    let bc = std::fs::read_to_string(dir.join("bigram-counts.tsv")).unwrap();
+    assert!(uc.lines().any(|l| l == "在家\t20"));
+    assert!(uc.lines().any(|l| l == "。\t24"));
+    assert!(bc.lines().any(|l| l == "我\t在家\t20"));
+    assert!(bc.lines().any(|l| l == "。\t再\t4"));
+    assert!(bc.lines().any(|l| l == "見\t。\t4"));
     let uni = std::fs::read_to_string(dir.join("unigram.tsv")).unwrap();
     let bi = std::fs::read_to_string(dir.join("bigram.tsv")).unwrap();
     assert!(uni.lines().any(|l| l.starts_with("在家\t")));

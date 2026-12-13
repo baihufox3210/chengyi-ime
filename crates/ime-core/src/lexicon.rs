@@ -13,6 +13,7 @@ const LONE_TONE_PENALTY: f32 = 14.0;
 const NEUTRAL_TONE_PENALTY: f32 = 2.0;
 const USER_WORD_FREQ: f64 = 1000.0;
 const COMMON_CHAR_FREQ: f64 = 100.0;
+const WORD_PENALTY: &str = "word-penalty";
 const CHAR_PRIOR_WEIGHT: f32 = 0.05;
 const CHAR_PRIOR_CAP: f32 = 4.0;
 const CONTEXT_WORD_CHARS: usize = 4;
@@ -100,6 +101,28 @@ fn data_lines(src: &str) -> impl Iterator<Item = (usize, &str)> {
             let t = l.trim();
             !t.is_empty() && !t.starts_with('#')
         })
+}
+
+/// 詞庫開頭的 `#! word-penalty <ln>`：每個詞的成本都加上這個值（等於把總頻率乘上 e^值）。
+/// 內插式 bigram 的資料（P = μ·P(詞|前詞) + (1−μ)·P(詞)）需要每個詞多付 ln(1/(1−μ))，
+/// 舊版讀到這行只會當成註解略過。
+fn word_penalty(src: &str) -> Result<f64, LexiconError> {
+    let mut penalty = 0.0;
+    for (i, raw) in src.lines().enumerate() {
+        let Some(rest) = raw.trim().strip_prefix("#!") else {
+            continue;
+        };
+        let mut parts = rest.split_whitespace();
+        if parts.next() != Some(WORD_PENALTY) {
+            continue;
+        }
+        penalty = parts
+            .next()
+            .and_then(|v| v.parse::<f64>().ok())
+            .filter(|v| v.is_finite() && *v >= 0.0 && parts.next().is_none())
+            .ok_or_else(|| bad(i + 1, "word-penalty 需要一個不小於 0 的數字"))?;
+    }
+    Ok(penalty)
 }
 
 fn parse_row(line_no: usize, line: &str) -> Result<(&str, Vec<Syllable>, f64), LexiconError> {
@@ -364,11 +387,11 @@ impl MemLexicon {
                 .entry((syls.into_boxed_slice(), word.to_owned()))
                 .or_insert(0.0) += freq;
         }
-        Ok(Self::build(counts))
+        Ok(Self::build(counts, word_penalty(src)?))
     }
 
-    fn build(counts: HashMap<(Box<[Syllable]>, String), f64>) -> Self {
-        let total: f64 = counts.values().sum();
+    fn build(counts: HashMap<(Box<[Syllable]>, String), f64>, penalty: f64) -> Self {
+        let total: f64 = counts.values().sum::<f64>() * penalty.exp();
         let mut index = Index::default();
         let mut common = HashSet::new();
         let participation = char_participation(&counts);

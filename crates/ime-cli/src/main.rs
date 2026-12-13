@@ -48,11 +48,12 @@ const USAGE: &str = "\
                                  只有前幾個詞吻合就按 Shift+右鍵逐詞接受，只印統計；
                                  --no-phrases／--no-model 只評估其中一種（評估模型需 llama 功能）；
                                  --out 逐句寫入「淨省鍵數<TAB>鍵數」（不含內容）
-  ime-cli ngram --out 目錄 [--min-count N] [--weight W] [--unigram-weight U] [--unigram-cap C] [--min-bonus B]
+  ime-cli ngram (--out 目錄 | --counts 目錄) [--min-count N] [--weight W] [--unigram-weight U] [--unigram-cap C] [--min-bonus B]
                                  從 stdin 讀語料（一行一段文字），用 IME_LEXICON 的詞分詞後統計，
                                  寫出 unigram.tsv（語料與詞庫頻率的落差）與 bigram.tsv（搭配強度，
                                  。代表句首／句尾）；預設 min-count 5、weight 0.8、unigram-weight 0.8、
-                                 unigram-cap 4、min-bonus 0.5
+                                 unigram-cap 4、min-bonus 0.5；--counts 改寫原始次數
+                                 unigram-counts.tsv 與 bigram-counts.tsv（給 scripts/build_stats.py）
   ime-cli bench-lm (--corpus 檔案 | --history) [--limit N] [--out 檔案]
                                  語言模型基準：每字位元數（跨詞表可比）與同音詞判別力（需 llama 功能）；
                                  --corpus 一行一段文字；--history 用自己的輸入紀錄，只印統計
@@ -751,6 +752,7 @@ fn run() -> CliResult<ExitCode> {
         "ngram" => {
             let known = [
                 "--out",
+                "--counts",
                 "--min-count",
                 "--weight",
                 "--unigram-weight",
@@ -765,12 +767,16 @@ fn run() -> CliResult<ExitCode> {
                     v.parse::<f64>().map_err(|_| ngram::NGRAM_USAGE.into())
                 })
             };
+            let out = flag_value(rest, "--out")?.map(str::to_string);
+            let counts = flag_value(rest, "--counts")?.map(str::to_string);
+            if out.is_none() && counts.is_none() {
+                return Err(ngram::NGRAM_USAGE.into());
+            }
             ngram::ngram(
                 &load("IME_LEXICON", SAMPLE_LEX)?,
                 ngram::NgramOpts {
-                    out: flag_value(rest, "--out")?
-                        .ok_or(ngram::NGRAM_USAGE)?
-                        .to_string(),
+                    out,
+                    counts,
                     min_count: num("--min-count", 5.0)? as u32,
                     weight: num("--weight", 0.8)?,
                     unigram_weight: num("--unigram-weight", 0.8)?,

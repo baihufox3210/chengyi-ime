@@ -5,14 +5,15 @@ use std::path::Path;
 use ime_core::lexicon::BOUNDARY;
 use rustc_hash::FxHashMap;
 
-pub const NGRAM_USAGE: &str = "用法：ime-cli ngram --out 目錄 [--min-count N] [--weight W] [--unigram-weight U] [--unigram-cap C] [--min-bonus B] < 語料.txt";
+pub const NGRAM_USAGE: &str = "用法：ime-cli ngram (--out 目錄 | --counts 目錄) [--min-count N] [--weight W] [--unigram-weight U] [--unigram-cap C] [--min-bonus B] < 語料.txt";
 
 const ID_BITS: u32 = 24;
 const UNKNOWN_COST: f32 = 20.0;
 const UNIGRAM_MIN_BONUS: f64 = 0.05;
 
 pub struct NgramOpts {
-    pub out: String,
+    pub out: Option<String>,
+    pub counts: Option<String>,
     pub min_count: u32,
     pub weight: f64,
     pub unigram_weight: f64,
@@ -214,12 +215,54 @@ pub fn estimate(vocab: &Vocab, c: &Counts) -> Model {
     }
 }
 
+/// 原始次數，給 scripts/build_stats.py 和其他來源混合：
+/// unigram-counts.tsv 是「詞<TAB>次數」（含 BOUNDARY，即段落數），bigram-counts.tsv 是「前詞<TAB>後詞<TAB>次數」，
+/// 只留次數不少於 min_count 的詞對；BOUNDARY 代表句首／句尾。
+pub fn write_counts(
+    vocab: &Vocab,
+    c: &Counts,
+    dir: &str,
+    min_count: u32,
+) -> io::Result<(usize, usize)> {
+    let dir = Path::new(dir);
+    std::fs::create_dir_all(dir)?;
+    let mut out = BufWriter::new(std::fs::File::create(dir.join("unigram-counts.tsv"))?);
+    writeln!(out, "# 語料詞次（ime-cli ngram --counts）：詞<TAB>次數")?;
+    let mut nu = 0;
+    for (w, &n) in c.unigrams.iter().enumerate().skip(1) {
+        if n > 0 {
+            writeln!(out, "{}\t{n}", vocab.word(w as u32))?;
+            nu += 1;
+        }
+    }
+    out.flush()?;
+    let mask = (1u64 << ID_BITS) - 1;
+    let mut rows: Vec<(u32, u32, u32)> = c
+        .bigrams
+        .iter()
+        .filter(|&(_, &n)| n >= min_count)
+        .map(|(&k, &n)| ((k >> ID_BITS) as u32, (k & mask) as u32, n))
+        .collect();
+    rows.sort_unstable();
+    let mut out = BufWriter::new(std::fs::File::create(dir.join("bigram-counts.tsv"))?);
+    writeln!(
+        out,
+        "# 語料詞對次數（ime-cli ngram --counts，min_count={min_count}，{BOUNDARY} 為句首／句尾）：前詞<TAB>後詞<TAB>次數"
+    )?;
+    for &(a, b, n) in &rows {
+        writeln!(out, "{}\t{}\t{n}", vocab.word(a), vocab.word(b))?;
+    }
+    out.flush()?;
+    Ok((nu, rows.len()))
+}
+
 pub fn write_tables(
     vocab: &Vocab,
     model: &mut Model,
     opts: &NgramOpts,
+    dir: &str,
 ) -> io::Result<(usize, usize)> {
-    let dir = Path::new(&opts.out);
+    let dir = Path::new(dir);
     std::fs::create_dir_all(dir)?;
     let (u, cap) = (opts.unigram_weight, opts.unigram_cap);
     let mut out = BufWriter::new(std::fs::File::create(dir.join("unigram.tsv"))?);
@@ -276,9 +319,15 @@ pub fn ngram(lexicon: &str, opts: NgramOpts) -> Result<(), Box<dyn std::error::E
         counts.unigrams.iter().sum::<u64>(),
         counts.bigrams.len()
     );
-    let mut model = estimate(&vocab, &counts);
-    drop(counts);
-    let (nu, nb) = write_tables(&vocab, &mut model, &opts)?;
-    eprintln!("已寫入 {}：詞頻修正 {nu} 筆、bigram {nb} 組", opts.out);
+    if let Some(dir) = &opts.counts {
+        let (nu, nb) = write_counts(&vocab, &counts, dir, opts.min_count)?;
+        eprintln!("已寫入 {dir}：詞次 {nu} 筆、詞對次數 {nb} 組");
+    }
+    if let Some(dir) = &opts.out {
+        let mut model = estimate(&vocab, &counts);
+        drop(counts);
+        let (nu, nb) = write_tables(&vocab, &mut model, &opts, dir)?;
+        eprintln!("已寫入 {dir}：詞頻修正 {nu} 筆、bigram {nb} 組");
+    }
     Ok(())
 }

@@ -436,3 +436,28 @@ fn text_ending_outside_a_han_run_counts_as_a_sentence_start() {
     assert_eq!(bigram_after(&lex, "ok ", "再"), 1.0);
     assert_eq!(bigram_after(&lex, "你好", "再"), 2.0);
 }
+
+#[test]
+fn word_penalty_adds_to_every_cost() {
+    let plain = MemLexicon::from_tsv("天\tㄊㄧㄢ\t1\n地\tㄉㄧˋ\t3\n").unwrap();
+    let fined = MemLexicon::from_tsv("#! word-penalty 1.5\n天\tㄊㄧㄢ\t1\n地\tㄉㄧˋ\t3\n").unwrap();
+    for key in ["ㄊㄧㄢ", "ㄉㄧˋ"] {
+        let a = plain.lookup(&syls(key))[0].cost;
+        let b = fined.lookup(&syls(key))[0].cost;
+        assert!((b - a - 1.5).abs() < 1e-4, "{key}: {a} {b}");
+    }
+}
+
+#[test]
+fn word_penalty_must_be_a_non_negative_number() {
+    for bad_line in [
+        "#! word-penalty",
+        "#! word-penalty x",
+        "#! word-penalty -1",
+        "#! word-penalty 1 2",
+    ] {
+        let err = MemLexicon::from_tsv(&format!("{bad_line}\n天\tㄊㄧㄢ\t1\n")).unwrap_err();
+        assert_eq!(err.line, 1, "{bad_line}");
+    }
+    assert!(MemLexicon::from_tsv("# word-penalty x\n#! other 1\n天\tㄊㄧㄢ\t1\n").is_ok());
+}
