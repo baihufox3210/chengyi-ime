@@ -196,6 +196,8 @@ The corpora are segmented and counted by `ime-cli ngram --counts`.
 
 Word frequencies are a weighted mix of McBopomofo and the corpus (2:1). The word pairs form an interpolated bigram model, P(word | previous) = P\*(word | previous) + left(previous) × P(word), where P\* is chewing_v4's listed probabilities or the corpus counts after absolute discounting (D = 0.75), and left(previous) is the probability mass they leave over. The two sources are mixed linearly (3:3); a source that has never seen `previous` contributes P(word) alone. `bigram.tsv` stores ln(1 + P\* / (left × P(word))) for each pair and −ln left for each previous word, so the decoder's cost is exactly −ln P(word | previous), including the end of the sentence. Use the two files together and leave `unigram.tsv` out, because the corpus frequencies are already in the lexicon.
 
+With `--kn`, the corpus share of the word frequencies uses Kneser-Ney continuation counts (how many different words come before a word) in place of raw counts. On these interpolation weights it measures slightly lower than raw counts (`--ptt --kn`: 83.2% / 86.5%), so it is off by default.
+
 ```sh
 scripts/fetch_lexicon.sh /tmp/senti-base
 IME_CLI=$PWD/target/release/ime-cli scripts/build_stats.sh --base /tmp/senti-base/lexicon.tsv \

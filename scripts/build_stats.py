@@ -4,11 +4,14 @@
 兩個子指令（通常由 scripts/build_stats.sh 依序呼叫）：
 
   build_stats.py lexicon --base 詞庫.tsv --mcbopomofo 資料夾
-                 [--unigram-counts 檔案] [--mcbopomofo-weight 2] [--corpus-weight 1]
+                 [--unigram-counts 檔案 | --continuation 檔案] [--mcbopomofo-weight 2] [--corpus-weight 1]
       以 scripts/convert_chewing.py 產生的詞庫為底（讀音與破音字比例沿用新酷音），
       把每個詞的頻率換成混合詞頻 P(詞)：
         小麥注音 phrase.occ（MIT）與自備語料的詞次（ime-cli ngram --counts）依權重加權平均；
       再補上小麥注音 BPMFMappings.txt 有、新酷音沒有的詞。
+      加 --continuation bigram-counts.tsv 時，語料那一份改用 Kneser-Ney 的接續機率
+        N1+(·詞) / N1+(··)（有幾個不同的前詞接過這個詞），而不是詞次：
+        「香港」常接在「香」後面不代表它常單獨出現，接續機率比詞次更適合當內插的低階分布。
       詞的成本是 -ln P(詞)，也就是內插 bigram 的低階分布。
 
   build_stats.py bigram --lexicon 上一步的詞庫 [--arpa bigram_p50.arpa] [--counts bigram-counts.tsv
@@ -104,6 +107,16 @@ def read_unigram_counts(path):
     return counts
 
 
+def read_continuation(path):
+    """Kneser-Ney 接續次數 N1+(·詞)：有幾個不同的前詞接過這個詞（句首 `。` 也算一個前詞）。"""
+    counts = collections.defaultdict(float)
+    for line in data_lines(path):
+        _, word = line.split("\t")[:2]
+        if han_word(word):
+            counts[word] += 1.0
+    return counts
+
+
 def mix(dists):
     """依權重平均多個機率分布；某來源沒有的詞當 0。"""
     total_w = sum(w for _, w in dists)
@@ -117,7 +130,9 @@ def mix(dists):
 def cmd_lexicon(a):
     base = read_lexicon(a.base)
     dists = [(normalize(read_occ(f"{a.mcbopomofo}/phrase.occ")), a.mcbopomofo_weight)]
-    if a.unigram_counts:
+    if a.continuation:
+        dists.append((normalize(read_continuation(a.continuation)), a.corpus_weight))
+    elif a.unigram_counts:
         dists.append((normalize(read_unigram_counts(a.unigram_counts)), a.corpus_weight))
     p_word = mix(dists)
     floor = min(p_word.values()) * 0.5
@@ -330,6 +345,10 @@ def main():
     lx.add_argument("--base", required=True, help="convert_chewing.py 產生的 lexicon.tsv")
     lx.add_argument("--mcbopomofo", required=True, help="含 phrase.occ 與 BPMFMappings.txt 的資料夾")
     lx.add_argument("--unigram-counts", help="ime-cli ngram --counts 的 unigram-counts.tsv")
+    lx.add_argument(
+        "--continuation",
+        help="ime-cli ngram --counts 的 bigram-counts.tsv；語料那一份改用 Kneser-Ney 接續次數",
+    )
     lx.add_argument("--mcbopomofo-weight", type=float, default=2.0)
     lx.add_argument("--corpus-weight", type=float, default=1.0)
     lx.add_argument("--scale", type=float, default=0.0, help="輸出頻率的總和（預設沿用底稿詞庫）")
