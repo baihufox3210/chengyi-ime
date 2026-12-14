@@ -34,6 +34,7 @@ impl Tone {
     }
 }
 
+const BOPOMOFO_BASE: u32 = 0x3100;
 const INITIALS: &str = "ㄅㄆㄇㄈㄉㄊㄋㄌㄍㄎㄏㄐㄑㄒㄓㄔㄕㄖㄗㄘㄙ";
 const MEDIALS: &str = "ㄧㄨㄩ";
 const RIMES: &str = "ㄚㄛㄜㄝㄞㄟㄠㄡㄢㄣㄤㄥㄦ";
@@ -54,6 +55,29 @@ pub struct Syllable {
 impl Syllable {
     pub fn is_empty(&self) -> bool {
         self.initial.is_none() && self.medial.is_none() && self.rime.is_none()
+    }
+
+    pub(crate) fn pack(&self) -> u32 {
+        let letter =
+            |c: Option<char>| c.map_or(0, |c| (c as u32).wrapping_sub(BOPOMOFO_BASE) & 0xff);
+        let tone = self.tone.map_or(0, |t| t as u32 + 1);
+        letter(self.initial) << 24 | letter(self.medial) << 16 | letter(self.rime) << 8 | tone
+    }
+
+    pub(crate) fn unpack(code: u32) -> Syllable {
+        let letter = |shift: u32| match (code >> shift) & 0xff {
+            0 => None,
+            b => char::from_u32(BOPOMOFO_BASE + b),
+        };
+        Syllable {
+            initial: letter(24),
+            medial: letter(16),
+            rime: letter(8),
+            tone: match code & 0xff {
+                0 => None,
+                t => Tone::ALL.get(t as usize - 1).copied(),
+            },
+        }
     }
 
     pub fn is_pending(&self) -> bool {

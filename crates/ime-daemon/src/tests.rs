@@ -74,6 +74,7 @@ fn effects_map_to_history_events() {
         context: String::new(),
         candidates: vec![],
         costs: vec![],
+        splits: vec![],
         want_prediction: false,
         completion: None,
     };

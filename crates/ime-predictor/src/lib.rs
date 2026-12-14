@@ -12,6 +12,11 @@ pub mod llama;
 #[cfg(feature = "llama")]
 mod softmax;
 
+struct Pick {
+    index: usize,
+    keep: Vec<bool>,
+}
+
 pub trait LanguageModel: Send {
     fn score(&mut self, context: &str, candidates: &[String]) -> Option<Vec<f32>>;
     fn predict(
@@ -52,6 +57,8 @@ pub struct PredictorConfig {
     pub switch_margin: f32,
     /// Nats a candidate other than the decoder's first must make up before it can win.
     pub switch_bias: f32,
+    /// Nats the model must favour each word of a multi-word change by, with the others applied.
+    pub word_margin: f32,
     /// Weight of the decoder cost (nats) against the model's log-probability.
     pub cost_weight: f32,
     pub ghost_max_chars: usize,
@@ -67,6 +74,7 @@ impl Default for PredictorConfig {
         PredictorConfig {
             switch_margin: 4.0,
             switch_bias: 2.0,
+            word_margin: 1.0,
             cost_weight: 0.75,
             ghost_max_chars: 8,
             ghost_min_prob: 0.5,
@@ -202,7 +210,7 @@ impl Predictor {
         }
     }
 
-    fn pick(&mut self, context: &str, job: &LlmJob) -> Option<usize> {
+    fn pick(&mut self, context: &str, job: &LlmJob) -> Option<Pick> {
         let candidates = &job.candidates;
         if candidates.len() < 2 {
             return None;
@@ -211,12 +219,34 @@ impl Predictor {
         if scores.len() != candidates.len() || !scores[0].is_finite() {
             return None;
         }
-        (1..scores.len())
+        let index = (1..scores.len())
             .filter(|&i| scores[i].is_finite())
             .map(|i| (i, self.fused(job, &scores, i)))
             .filter(|&(_, f)| f.is_finite() && f >= scores[0])
             .max_by(|a, b| a.1.total_cmp(&b.1))
-            .map(|(i, _)| i)
+            .map(|(i, _)| i)?;
+        let keep = self.confident_words(context, job, index, scores[index]);
+        (keep.is_empty() || keep.contains(&true)).then_some(Pick { index, keep })
+    }
+
+    fn confident_words(
+        &mut self,
+        context: &str,
+        job: &LlmJob,
+        index: usize,
+        chosen: f32,
+    ) -> Vec<bool> {
+        let variants = job.split(index);
+        if variants.len() < 2 || self.cfg.word_margin <= 0.0 {
+            return Vec::new();
+        }
+        match self.model.score(context, variants) {
+            Some(without) if without.len() == variants.len() => without
+                .iter()
+                .map(|&w| !w.is_finite() || chosen - w >= self.cfg.word_margin)
+                .collect(),
+            _ => Vec::new(),
+        }
     }
 
     pub fn run(&mut self, job: &LlmJob) -> LlmResult {
@@ -240,7 +270,7 @@ impl Predictor {
         merged.into_inner()
     }
 
-    fn rerank(&mut self, job: &LlmJob) -> Option<usize> {
+    fn rerank(&mut self, job: &LlmJob) -> Option<Pick> {
         let context = self.window(&job.context);
         let scoring = if context.trim().is_empty() {
             NEUTRAL_CONTEXT
@@ -298,14 +328,20 @@ impl Predictor {
             self.prime(&job.context);
             return;
         }
-        let best = self.rerank(job);
+        let pick = self.rerank(job);
         if stale() {
             return;
         }
-        let result = |best, ghost: Option<(String, Vec<usize>)>| {
+        let partial = pick.as_ref().is_some_and(|p| p.keep.contains(&false));
+        let best = pick.as_ref().map(|p| p.index);
+        let result = |best: Option<usize>, ghost: Option<(String, Vec<usize>)>| {
             let (ghost, ghost_breaks) = ghost.map_or((None, Vec::new()), |(g, b)| (Some(g), b));
             LlmResult {
                 best,
+                keep: pick
+                    .as_ref()
+                    .filter(|_| best.is_some() && partial)
+                    .map_or_else(Vec::new, |p| p.keep.clone()),
                 ghost,
                 ghost_breaks,
                 ..LlmResult::empty(job)
@@ -321,7 +357,7 @@ impl Predictor {
             }
             return;
         }
-        if !self.wants_ghost(job) {
+        if !self.wants_ghost(job) || partial {
             send(result(best, None));
             return;
         }

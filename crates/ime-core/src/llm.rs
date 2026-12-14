@@ -13,6 +13,7 @@ pub struct LlmJob {
     pub context: String,
     pub candidates: Vec<String>,
     pub costs: Vec<Option<f32>>,
+    pub splits: Vec<Vec<String>>,
     pub want_prediction: bool,
     pub completion: Option<CompletionHint>,
 }
@@ -25,6 +26,7 @@ impl LlmJob {
             context,
             candidates: vec![String::new()],
             costs: vec![None],
+            splits: Vec::new(),
             want_prediction: false,
             completion: None,
         }
@@ -40,6 +42,10 @@ impl LlmJob {
     pub fn cost(&self, i: usize) -> Option<f32> {
         self.costs.get(i).copied().flatten()
     }
+
+    pub fn split(&self, i: usize) -> &[String] {
+        self.splits.get(i).map_or(&[], Vec::as_slice)
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -47,6 +53,7 @@ pub struct LlmResult {
     pub ctx: CtxId,
     pub generation: u64,
     pub best: Option<usize>,
+    pub keep: Vec<bool>,
     pub ghost: Option<String>,
     pub ghost_breaks: Vec<usize>,
 }
@@ -57,6 +64,7 @@ impl LlmResult {
             ctx: job.ctx,
             generation: job.generation,
             best: None,
+            keep: Vec::new(),
             ghost: None,
             ghost_breaks: Vec::new(),
         }
@@ -92,6 +100,7 @@ mod tests {
             context: "今天天氣".into(),
             candidates: vec!["很好".into(), "很糟".into()],
             costs: vec![],
+            splits: vec![],
             want_prediction: true,
             completion: None,
         }

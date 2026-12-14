@@ -23,10 +23,12 @@ use std::sync::Arc;
 #[cfg_attr(not(feature = "llama"), allow(dead_code))]
 mod bench;
 mod ghost;
+mod keys;
 mod ngram;
 mod replay;
 
 use ghost::*;
+use keys::corpus_keys;
 use replay::*;
 
 const SAMPLE_LEX: &str = include_str!("../../../data/zh/lexicon.sample.tsv");
@@ -39,6 +41,8 @@ const USAGE: &str = "\
   ime-cli eval [--llm] <cases.tsv>
                                  跑評估集（按鍵<TAB>期望文字[<TAB>前文]），有失敗案例時結束碼為 1；
                                  --llm 透過完整輸入引擎與語言模型轉換（需 llama 功能）
+  ime-cli keys [N]               從 stdin 的文字取出 4–24 字的純漢字片段，轉成大千按鍵，
+                                 每 N 個輸出一個（預設 1）：按鍵<TAB>文字，可直接給 eval 當評估集
   ime-cli replay [--llm] [--show]
                                  用自己的輸入紀錄評估：把送出過的句子依詞庫讀音轉回大千按鍵重打，
                                  只印統計數字；--show 另外列出轉錯的句子（只輸出到終端機）；
@@ -72,6 +76,7 @@ const USAGE: &str = "\
   IME_LLAMA_MODEL  --llm 使用的 GGUF 模型
   IME_LLAMA_LOG    設定後顯示 llama.cpp 的日誌（預設靜音）
   IME_SWITCH_BIAS     覆寫非第一候選要多贏過的語言模型分數（nats）
+  IME_WORD_MARGIN     覆寫一次改多個詞時，每個詞至少要讓模型分數提高多少（nats，0 = 不逐詞檢查）
   IME_COST_WEIGHT     覆寫融合時解碼成本差的權重
   IME_SWITCH_MARGIN   覆寫沒有解碼成本時的語言模型切換門檻
   IME_GHOST_MIN_PROB  覆寫幽靈文字的機率門檻
@@ -369,6 +374,7 @@ fn load_predictor() -> CliResult<ime_predictor::Predictor> {
     for (var, field) in [
         ("IME_SWITCH_MARGIN", &mut cfg.switch_margin),
         ("IME_SWITCH_BIAS", &mut cfg.switch_bias),
+        ("IME_WORD_MARGIN", &mut cfg.word_margin),
         ("IME_COST_WEIGHT", &mut cfg.cost_weight),
     ] {
         if let Some(v) = std::env::var(var).ok().and_then(|v| v.parse::<f32>().ok()) {
@@ -725,6 +731,18 @@ fn run() -> CliResult<ExitCode> {
             nbest(&Ime::load()?, k, &rest[1..])
         }
         "jobs" => jobs(&Ime::load()?),
+        "keys" => {
+            let every = match rest {
+                [] => 1,
+                [n] => n
+                    .parse::<usize>()
+                    .ok()
+                    .filter(|&n| n > 0)
+                    .ok_or("用法：ime-cli keys [N]")?,
+                _ => return Err("用法：ime-cli keys [N]".into()),
+            };
+            corpus_keys(&Ime::load()?, every)
+        }
         #[cfg(feature = "llama")]
         "type" => type_sim(&Ime::load()?),
         "eval" => match rest {

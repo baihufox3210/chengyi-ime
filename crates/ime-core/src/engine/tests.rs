@@ -1838,3 +1838,54 @@ fn a_new_preedit_limit_applies_from_the_next_key() {
     assert_eq!(sent, ["你好你好你好你好"]);
     assert_eq!(e.composition(CTX), "你好s");
 }
+
+#[test]
+fn a_multi_word_change_lists_variants_and_applies_only_the_kept_words() {
+    let tied =
+        "你\tㄋㄧˇ\t100\n妳\tㄋㄧˇ\t100\n好\tㄏㄠˇ\t100\n嗎\tㄇㄚˋ\t100\n豪嗎\tㄏㄠˇ ㄇㄚˋ\t1\n";
+    let mut e = engine_with(
+        tied,
+        EngineConfig {
+            word_completion: None,
+            ..EngineConfig::default()
+        },
+    );
+    type_str(&mut e, "su3cl3a84");
+    let job = last_job(&mut e);
+    let shown = job.candidates[0].clone();
+    let both = (1..job.candidates.len())
+        .find(|&i| !job.split(i).is_empty())
+        .unwrap_or_else(|| panic!("候選應有改了兩個詞的句子：{:?}", job.candidates));
+    let variants = job.split(both).to_vec();
+    assert_eq!(variants.len(), 2);
+    assert!(
+        variants
+            .iter()
+            .all(|v| *v != shown && *v != job.candidates[both])
+    );
+    assert!(job.split(0).is_empty());
+
+    let res = LlmResult {
+        best: Some(both),
+        keep: vec![true, false],
+        ..LlmResult::empty(&job)
+    };
+    assert!(e.apply_llm(res).is_some());
+    assert_eq!(e.composition(CTX), variants[1]);
+}
+
+#[test]
+fn changes_that_share_a_shown_word_are_not_split() {
+    let tied = "你好\tㄋㄧˇ ㄏㄠˇ\t100\n嗎\tㄇㄚˋ\t100\n妳\tㄋㄧˇ\t100\n好嗎\tㄏㄠˇ ㄇㄚˋ\t100\n";
+    let mut e = engine_with(
+        tied,
+        EngineConfig {
+            word_completion: None,
+            ..EngineConfig::default()
+        },
+    );
+    type_str(&mut e, "su3cl3a84");
+    let job = last_job(&mut e);
+    assert!(job.candidates.len() > 1);
+    assert!(job.splits.iter().all(Vec::is_empty));
+}
