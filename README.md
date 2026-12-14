@@ -235,7 +235,7 @@ IME_LEXICON=~/.local/share/senti-ime/lexicon.tsv IME_ENGLISH=~/.local/share/sent
   cargo run --release -p ime-cli -- eval eval/homophones.tsv
 ```
 
-`ime-cli` reads `IME_LEXICON`, `IME_ENGLISH`, `IME_BIGRAM` (corpus word-pair bonuses, optional) and `IME_UNIGRAM` (corpus frequency corrections, optional) for the data files, `IME_LLAMA_MODEL` for `--llm`, and `IME_LLAMA_LOG` to show llama.cpp's log. `IME_SWITCH_MARGIN`, `IME_COST_WEIGHT` and `IME_GHOST_MIN_PROB` override the model thresholds for tuning (see `ime-cli --help`).
+`ime-cli` reads `IME_LEXICON`, `IME_ENGLISH`, `IME_BIGRAM` (corpus word-pair bonuses, optional) and `IME_UNIGRAM` (corpus frequency corrections, optional) for the data files, `IME_LLAMA_MODEL` for `--llm`, and `IME_LLAMA_LOG` to show llama.cpp's log. `IME_SWITCH_BIAS`, `IME_COST_WEIGHT`, `IME_SWITCH_MARGIN` and `IME_GHOST_MIN_PROB` override the model weights and thresholds for tuning (see `ime-cli --help`).
 
 The eval files are `keys<TAB>expected text[<TAB>text before the cursor]`. `eval/cases.tsv` and `eval/homophones.tsv` only hold cases that pass and guard against regressions; `eval/hard.tsv` lists everyday sentences the decoder alone still gets wrong, to track progress. Add `--llm` to run the cases through the full input engine with the language model:
 

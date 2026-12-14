@@ -65,9 +65,9 @@ const USAGE: &str = "\
   IME_UNIGRAM      語料詞頻修正檔（詞<TAB>加分），未設定時不使用
   IME_LLAMA_MODEL  --llm 使用的 GGUF 模型
   IME_LLAMA_LOG    設定後顯示 llama.cpp 的日誌（預設靜音）
-  IME_SWITCH_MARGIN   覆寫語言模型切換門檻
-  IME_COST_WEIGHT     覆寫切換門檻中解碼成本差的權重
-  IME_TIE_MARGIN      覆寫解碼成本幾乎相同時的切換門檻
+  IME_SWITCH_BIAS     覆寫非第一候選要多贏過的語言模型分數（nats）
+  IME_COST_WEIGHT     覆寫融合時解碼成本差的權重
+  IME_SWITCH_MARGIN   覆寫沒有解碼成本時的語言模型切換門檻
   IME_GHOST_MIN_PROB  覆寫幽靈文字的機率門檻";
 
 const GHOST_USAGE: &str = "用法：ime-cli ghost-replay [--no-phrases] [--no-model] [--complete 信心門檻 [--complete-first]] [--first N] [--out 檔案]";
@@ -332,25 +332,14 @@ fn load_model() -> CliResult<ime_predictor::llama::LlamaModel> {
 fn load_predictor() -> CliResult<ime_predictor::Predictor> {
     use ime_predictor::{Predictor, PredictorConfig};
     let mut cfg = PredictorConfig::default();
-    if let Some(m) = std::env::var("IME_SWITCH_MARGIN")
-        .ok()
-        .and_then(|v| v.parse::<f32>().ok())
-    {
-        cfg.switch_margin = m;
-        cfg.min_switch_margin = m;
-        cfg.tie_margin = cfg.tie_margin.min(m);
-    }
-    if let Some(m) = std::env::var("IME_TIE_MARGIN")
-        .ok()
-        .and_then(|v| v.parse::<f32>().ok())
-    {
-        cfg.tie_margin = m;
-    }
-    if let Some(w) = std::env::var("IME_COST_WEIGHT")
-        .ok()
-        .and_then(|v| v.parse::<f32>().ok())
-    {
-        cfg.cost_weight = w;
+    for (var, field) in [
+        ("IME_SWITCH_MARGIN", &mut cfg.switch_margin),
+        ("IME_SWITCH_BIAS", &mut cfg.switch_bias),
+        ("IME_COST_WEIGHT", &mut cfg.cost_weight),
+    ] {
+        if let Some(v) = std::env::var(var).ok().and_then(|v| v.parse::<f32>().ok()) {
+            *field = v;
+        }
     }
     if let Some(p) = std::env::var("IME_GHOST_MIN_PROB")
         .ok()

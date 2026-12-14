@@ -48,11 +48,12 @@ impl LanguageModel for NullModel {
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct PredictorConfig {
+    /// Nats the model must favour a candidate by when the job carries no decoder costs.
     pub switch_margin: f32,
-    pub min_switch_margin: f32,
+    /// Nats a candidate other than the decoder's first must make up before it can win.
+    pub switch_bias: f32,
+    /// Weight of the decoder cost (nats) against the model's log-probability.
     pub cost_weight: f32,
-    pub tie_cost: f32,
-    pub tie_margin: f32,
     pub ghost_max_chars: usize,
     pub ghost_min_prob: f32,
     pub completion_weight: f32,
@@ -65,10 +66,8 @@ impl Default for PredictorConfig {
     fn default() -> Self {
         PredictorConfig {
             switch_margin: 4.0,
-            min_switch_margin: 4.0,
-            cost_weight: 0.5,
-            tie_cost: 0.2,
-            tie_margin: 3.0,
+            switch_bias: 2.0,
+            cost_weight: 0.75,
             ghost_max_chars: 8,
             ghost_min_prob: 0.5,
             completion_weight: 0.45,
@@ -188,13 +187,18 @@ impl Predictor {
             })
     }
 
-    fn margin(&self, job: &LlmJob, i: usize) -> f32 {
+    /// Log-linear fusion: a candidate's score is its model log-probability minus its decoder
+    /// cost relative to the first candidate (scaled by `cost_weight`) and the switch bias.
+    /// The first candidate's score is its plain log-probability.
+    fn fused(&self, job: &LlmJob, scores: &[f32], i: usize) -> f32 {
+        if i == 0 {
+            return scores[0];
+        }
         match (job.cost(0), job.cost(i)) {
-            (Some(c0), Some(ci)) if (ci - c0).abs() <= self.cfg.tie_cost => self.cfg.tie_margin,
             (Some(c0), Some(ci)) => {
-                self.cfg.min_switch_margin + self.cfg.cost_weight * (ci - c0).max(0.0)
+                scores[i] - self.cfg.cost_weight * (ci - c0) - self.cfg.switch_bias
             }
-            _ => self.cfg.switch_margin,
+            _ => scores[i] - self.cfg.switch_margin,
         }
     }
 
@@ -207,12 +211,11 @@ impl Predictor {
         if scores.len() != candidates.len() || !scores[0].is_finite() {
             return None;
         }
-        scores
-            .iter()
-            .enumerate()
-            .skip(1)
-            .filter(|&(i, s)| s.is_finite() && s - scores[0] >= self.margin(job, i))
-            .max_by(|a, b| a.1.total_cmp(b.1))
+        (1..scores.len())
+            .filter(|&i| scores[i].is_finite())
+            .map(|i| (i, self.fused(job, &scores, i)))
+            .filter(|&(_, f)| f.is_finite() && f >= scores[0])
+            .max_by(|a, b| a.1.total_cmp(&b.1))
             .map(|(i, _)| i)
     }
 
