@@ -17,6 +17,14 @@ const PENDING_PENALTY: f32 = 0.3;
 const FUZZY_TONE_PENALTY: f32 = 8.0;
 const LONE_TONE_PENALTY: f32 = 14.0;
 const NEUTRAL_TONE_PENALTY: f32 = 2.0;
+/// Sentence-final particles are written with the neutral tone (嗎 ㄇㄚ˙), but people often type
+/// them with the tone of the full syllable (ㄇㄚˇ) or without one (ㄇㄚ). A lone syllable may reach
+/// a particle's neutral-tone reading for this much instead of `LONE_TONE_PENALTY`; the particle
+/// then only wins where the corpus pairs it with the end of a sentence, so 馬上 or 那匹馬 keep 馬.
+const PARTICLE_TONE_PENALTY: f32 = 4.0;
+const PARTICLES: &[&str] = &[
+    "嗎", "呢", "吧", "啊", "啦", "呀", "喔", "哦", "嘛", "囉", "耶", "欸", "唷", "咧", "唄",
+];
 const USER_WORD_FREQ: f64 = 1000.0;
 const COMMON_CHAR_FREQ: f64 = 100.0;
 const WORD_PENALTY: &str = "word-penalty";
@@ -504,6 +512,25 @@ impl Lexicon for MemLexicon {
                     continue;
                 };
                 self.accumulate(index.entries(g), penalty, &mut best);
+            }
+        }
+        if let [typed] = syls
+            && !typed.is_pending()
+            && typed.tone != Some(Tone::T5)
+            && !self.exact_tones
+        {
+            let neutral = [Syllable {
+                tone: Some(Tone::T5),
+                ..*typed
+            }];
+            let key = index::pack(&neutral);
+            for index in [&*self.index, &*self.user] {
+                if let Some(g) = index.get(&key) {
+                    let particles = index
+                        .entries(g)
+                        .filter(|(text, _)| PARTICLES.contains(text));
+                    self.accumulate(particles, PARTICLE_TONE_PENALTY, &mut best);
+                }
             }
         }
 

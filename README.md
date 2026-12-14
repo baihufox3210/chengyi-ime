@@ -88,7 +88,7 @@ scripts/fetch_lexicon.sh
 
 `scripts/fetch_lexicon.sh` installs the plain libchewing-data lexicon. Offline, `scripts/fetch_lexicon.sh --help` lists the three files to download elsewhere; then run `scripts/fetch_lexicon.sh --from FOLDER`.
 
-For the tables the package uses, save `lexicon-0e8a910.tsv` and `bigram-66d527b.tsv` from release [`data-stats-66d527b`](https://github.com/baihufox3210/chengyi-ime/releases/tag/data-stats-66d527b) as `~/.local/share/chengyi-ime/lexicon.tsv` and `bigram.tsv`, and remove any old `unigram.tsv`. To build them yourself, see [docs/data.md](docs/data.md).
+For the tables the package uses, save `lexicon-0e8a910.tsv` and `bigram-66d527b.tsv` from release [`data-stats-66d527b`](https://github.com/baihufox3210/chengyi-ime/releases/tag/data-stats-66d527b) as `~/.local/share/chengyi-ime/lexicon.tsv` and `bigram.tsv`, append [`data/zh/reading-adjust.tsv`](data/zh/reading-adjust.tsv) to `lexicon.tsv` as the package does, and remove any old `unigram.tsv`. To build them yourself, see [docs/data.md](docs/data.md).
 
 Put a model at `~/.local/share/chengyi-ime/models/model.gguf`: `chengyi-di-Q4_K_M.gguf` from [baihufox/chengyi-di](https://huggingface.co/baihufox/chengyi-di), or the larger, more accurate `chengyi-lan-Q4_K_M.gguf` from [baihufox/chengyi-lan](https://huggingface.co/baihufox/chengyi-lan). Other Qwen3.5-architecture GGUF files load too, but for Qwen3.5-0.8B use the unsloth build, not the ggml-org one. Without a model the input method still works, just without model assistance.
 

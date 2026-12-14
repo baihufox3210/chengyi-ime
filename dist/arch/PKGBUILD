@@ -64,7 +64,8 @@ package() {
   DESTDIR="$pkgdir" cmake --install "$srcdir/build-manager"
   install -Dm644 dist/systemd/chengyi-ime-daemon.service \
     "$pkgdir/usr/lib/systemd/user/chengyi-ime-daemon.service"
-  install -Dm644 "$srcdir/lexicon-$_lexicon.tsv" "$pkgdir/usr/share/chengyi-ime/lexicon.tsv"
+  cat "$srcdir/lexicon-$_lexicon.tsv" data/zh/reading-adjust.tsv >"$srcdir/lexicon.tsv"
+  install -Dm644 "$srcdir/lexicon.tsv" "$pkgdir/usr/share/chengyi-ime/lexicon.tsv"
   install -Dm644 "$srcdir/english.txt" "$pkgdir/usr/share/chengyi-ime/english.txt"
   install -Dm644 "$srcdir/bigram.bin" "$pkgdir/usr/share/chengyi-ime/bigram.bin"
   install -Dm644 "$srcdir/$_model-${_model_rev:0:7}.gguf" \

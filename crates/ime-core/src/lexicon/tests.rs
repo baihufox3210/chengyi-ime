@@ -480,3 +480,43 @@ fn word_penalty_must_be_a_non_negative_number() {
     }
     assert!(MemLexicon::from_tsv("# word-penalty x\n#! other 1\n天\tㄊㄧㄢ\t1\n").is_ok());
 }
+
+#[test]
+fn sentence_particles_take_a_smaller_penalty_for_a_typed_tone() {
+    let lex =
+        MemLexicon::from_tsv("嗎\tㄇㄚ˙\t10\n馬\tㄇㄚˇ\t100\n媽\tㄇㄚ\t100\n麻\tㄇㄚˊ\t100\n")
+            .unwrap();
+    let exact = lex.lookup(&syls("ㄇㄚ˙"))[0].cost;
+    let out = lex.lookup(&syls("ㄇㄚˇ"));
+    assert_eq!(texts(&out)[0], "馬");
+    let ma = out.iter().find(|e| e.text == "嗎").unwrap();
+    assert!(
+        (ma.cost - exact - PARTICLE_TONE_PENALTY).abs() < 1e-4,
+        "{}",
+        ma.cost
+    );
+    let ma = lex.lookup(&syls("ㄇㄚ"));
+    assert!(ma.iter().any(|e| e.text == "嗎"));
+    let mabi = lex.lookup(&syls("ㄇㄚˊ"));
+    let hemp = mabi.iter().find(|e| e.text == "嗎").unwrap();
+    assert!(hemp.cost - exact < LONE_TONE_PENALTY);
+    assert!(
+        lex.with_exact_tones(true)
+            .lookup(&syls("ㄇㄚˇ"))
+            .iter()
+            .all(|e| e.text != "嗎")
+    );
+}
+
+#[test]
+fn other_neutral_tone_words_keep_the_full_penalty() {
+    let lex = MemLexicon::from_tsv("的\tㄉㄜ˙\t100\n得\tㄉㄜˊ\t100\n").unwrap();
+    let exact = lex.lookup(&syls("ㄉㄜ˙"))[0].cost;
+    let de = lex.lookup(&syls("ㄉㄜˊ"));
+    let de = de.iter().find(|e| e.text == "的").unwrap();
+    assert!(
+        (de.cost - exact - LONE_TONE_PENALTY).abs() < 1e-4,
+        "{}",
+        de.cost
+    );
+}
