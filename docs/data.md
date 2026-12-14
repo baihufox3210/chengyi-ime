@@ -26,6 +26,7 @@ Examples: `data/zh/lexicon.sample.tsv`, `data/en/words.sample.txt`.
 | McBopomofo `phrase.occ`, `BPMFMappings.txt` | Word counts, extra words | MIT |
 | libchewing-data `chewing_v4/bigram_p50.arpa` | Word-pair probabilities | CC BY 4.0 |
 | `--ptt`: [Gossiping-Chinese-Corpus](https://github.com/zake7749/Gossiping-Chinese-Corpus) | Conversation counts (pinned, SHA-256 checked, about 60 MB; lines sharing 8 Han characters with `eval/` are dropped) | Apache-2.0 repository, PTT users' text |
+| `--corpus FILE` (from `scripts/fetch_corpus.sh`) | zhwiki dump (CC BY-SA, OpenCC `s2twp`), C4 zh-TW (ODC-By), Python and MDN zh-TW docs (the technical vocabulary; the packaged build repeats them 3 times) | Statistics only, nothing redistributed |
 | `--corpus FILE` | Your own text, one paragraph per line | Yours |
 
 ```sh
@@ -35,6 +36,27 @@ IME_CLI=$PWD/target/release/ime-cli scripts/build_stats.sh --base /tmp/chengyi-b
 ```
 
 Use the two output files together and leave `unigram.tsv` out; the corpus frequencies are already in the lexicon.
+
+### Wikipedia, web and technical text
+
+```sh
+scripts/fetch_corpus.sh /tmp/corpus
+O=/tmp/corpus/out
+IME_CLI=$PWD/target/release/ime-cli scripts/build_stats.sh --base /tmp/chengyi-base/lexicon.tsv --ptt \
+  --corpus $O/zhwiki.txt --corpus $O/c4.txt --corpus $O/mdn.txt --corpus $O/python-docs.txt /tmp/stats
+```
+
+Each source also writes `<name>.heldout.txt` (1 article in 50, never counted). `ime-cli keys [N] < heldout.txt > cases.tsv` turns it into keystrokes for `ime-cli eval`. Whole-sentence accuracy, decoder only, 4 to 24 Han characters without punctuation:
+
+| Held-out text | Previous tables | With zhwiki, C4, news, docs |
+|---|---|---|
+| Wikipedia (10,974) | 60.7% | 74.1% |
+| C4 (7,151) | 58.7% | 70.0% |
+| News (1,620) | 77.6% | 80.2% |
+| Technical docs (1,098) | 76.1% | 83.5% |
+| Common Voice + chat (4,536) | 84.3% | 84.3% |
+
+With the model, Common Voice + chat goes 87.3% to 86.7%, news 81.7%, docs 86.1%. The word pairs grow from 7.5 to 12 million (63 MB `bigram.bin`, memory-mapped); keeping only pairs with a bonus of at least 2 or 3 loses 3 and 6 points on Wikipedia. The news set (`--news`) is a dataset without a stated license; use it for local runs only.
 
 <details>
 <summary><b>How the tables are computed</b></summary>
