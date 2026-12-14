@@ -1,13 +1,15 @@
 use crate::syllable::{Syllable, Tone};
 use rustc_hash::FxHashMap;
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{HashMap, HashSet};
 use std::fmt;
-use std::ops::Bound;
 use std::sync::Arc;
 
 pub use pairs::PairTable;
 
+mod index;
 mod pairs;
+
+use index::{Index, Rows};
 
 pub const BOUNDARY: &str = "。";
 
@@ -44,13 +46,9 @@ impl fmt::Display for LexiconError {
 
 impl std::error::Error for LexiconError {}
 
-type Syllables = Box<[Syllable]>;
-
-fn char_participation(
-    counts: &HashMap<(Box<[Syllable]>, String), f64>,
-) -> HashMap<(char, Syllable), f64> {
+fn char_participation(rows: &Rows) -> HashMap<(char, Syllable), f64> {
     let mut out: HashMap<(char, Syllable), f64> = HashMap::new();
-    for ((syls, text), freq) in counts {
+    for (syls, text, freq) in rows.iter() {
         if syls.len() < 2 || text.chars().count() != syls.len() {
             continue;
         }
@@ -63,11 +61,11 @@ fn char_participation(
 
 fn apply_char_prior(
     syl: Syllable,
-    entries: &mut [Entry],
+    entries: &mut [(&str, f32)],
     participation: &HashMap<(char, Syllable), f64>,
 ) {
-    let score = |e: &Entry| {
-        let mut cs = e.text.chars();
+    let score = |text: &str| {
+        let mut cs = text.chars();
         match (cs.next(), cs.next()) {
             (Some(c), None) => {
                 Some((participation.get(&(c, syl)).copied().unwrap_or(0.0) + 1.0).ln() as f32)
@@ -75,18 +73,14 @@ fn apply_char_prior(
             _ => None,
         }
     };
-    let Some(best) = entries.iter().filter_map(score).reduce(f32::max) else {
+    let Some(best) = entries.iter().filter_map(|e| score(e.0)).reduce(f32::max) else {
         return;
     };
     for e in entries.iter_mut() {
-        if let Some(s) = score(e) {
-            e.cost += CHAR_PRIOR_WEIGHT * (best - s).min(CHAR_PRIOR_CAP);
+        if let Some(s) = score(e.0) {
+            e.1 += CHAR_PRIOR_WEIGHT * (best - s).min(CHAR_PRIOR_CAP);
         }
     }
-}
-
-fn toneless(syls: &[Syllable]) -> Syllables {
-    syls.iter().map(|s| Syllable { tone: None, ..*s }).collect()
 }
 
 fn bad(line: usize, reason: &'static str) -> LexiconError {
@@ -250,95 +244,39 @@ pub struct MemLexicon {
     exact_tones: bool,
 }
 
-#[derive(Debug, Default)]
-struct Index {
-    words: BTreeMap<Syllables, Vec<(Syllables, Vec<Entry>)>>,
-    max_len: usize,
-}
-
-impl Index {
-    fn entries_mut(&mut self, key: Syllables) -> &mut Vec<Entry> {
-        self.max_len = self.max_len.max(key.len());
-        let group = self.words.entry(toneless(&key)).or_default();
-        let i = match group.iter().position(|(k, _)| *k == key) {
-            Some(i) => i,
-            None => {
-                group.push((key, Vec::new()));
-                group.len() - 1
-            }
-        };
-        &mut group[i].1
-    }
-
-    fn get(&self, key: &[Syllable]) -> Option<&Vec<Entry>> {
-        self.words
-            .get(&*toneless(key))?
-            .iter()
-            .find(|(k, _)| **k == *key)
-            .map(|(_, v)| v)
-    }
-
-    fn sounding(&self, base: &[Syllable]) -> &[(Syllables, Vec<Entry>)] {
-        self.words.get(base).map_or(&[], Vec::as_slice)
-    }
-
-    fn longer<'a>(
-        &'a self,
-        base: &'a [Syllable],
-    ) -> impl Iterator<Item = &'a (Syllables, Vec<Entry>)> {
-        self.words
-            .range::<[Syllable], _>((Bound::Included(base), Bound::Unbounded))
-            .take_while(move |(k, _)| k.starts_with(base))
-            .flat_map(|(_, group)| group.iter())
-            .filter(move |(k, _)| k.len() > base.len())
-    }
-
-    fn has_prefix(&self, base: &[Syllable]) -> bool {
-        self.words
-            .range::<[Syllable], _>((Bound::Included(base), Bound::Unbounded))
-            .next()
-            .is_some_and(|(k, _)| k.starts_with(base))
-    }
-
-    fn iter(&self) -> impl Iterator<Item = (&Syllables, &Vec<Entry>)> {
-        self.words.values().flatten().map(|(k, v)| (k, v))
-    }
-}
-
 impl MemLexicon {
     pub fn from_tsv(src: &str) -> Result<Self, LexiconError> {
-        let mut counts: HashMap<(Box<[Syllable]>, String), f64> = HashMap::new();
+        let mut rows = Rows::default();
         for (line_no, line) in data_lines(src) {
             let (word, syls, freq) = parse_row(line_no, line)?;
-            *counts
-                .entry((syls.into_boxed_slice(), word.to_owned()))
-                .or_insert(0.0) += freq;
+            if !rows.push(&syls, word, freq) {
+                return Err(bad(line_no, "詞或讀音太長"));
+            }
         }
-        Ok(Self::build(counts, word_penalty(src)?))
+        Ok(Self::build(rows, word_penalty(src)?))
     }
 
-    fn build(counts: HashMap<(Box<[Syllable]>, String), f64>, penalty: f64) -> Self {
-        let total: f64 = counts.values().sum::<f64>() * penalty.exp();
-        let mut index = Index::default();
+    fn build(mut rows: Rows, penalty: f64) -> Self {
+        rows.merge(|a, b| a + b);
+        let total: f64 = rows.total() * penalty.exp();
+        let participation = char_participation(&rows);
         let mut common = HashSet::new();
-        let participation = char_participation(&counts);
-
-        for ((syls, text), freq) in counts {
-            if let [y] = *syls
+        for (syls, text, freq) in rows.iter() {
+            if let [y] = syls[..]
                 && freq >= COMMON_CHAR_FREQ
                 && text.chars().count() == 1
             {
                 common.insert(y);
             }
-            let cost = (total / freq).ln() as f32;
-            index.entries_mut(syls).push(Entry { text, cost });
         }
-        for (key, v) in index.words.values_mut().flatten() {
-            if let [y] = **key {
-                apply_char_prior(y, v, &participation);
-            }
-            v.sort_by(|a, b| a.cost.total_cmp(&b.cost).then_with(|| a.text.cmp(&b.text)));
-        }
+        let index = rows.into_index(
+            |freq| (total / freq).ln() as f32,
+            |key, entries| {
+                if let [code] = *key {
+                    apply_char_prior(Syllable::unpack(code), entries, &participation);
+                }
+            },
+        );
         MemLexicon {
             index: Arc::new(index),
             common: Arc::new(common),
@@ -360,14 +298,16 @@ impl MemLexicon {
         }
     }
 
-    fn tone_penalty(&self, typed: &[Syllable], key: &[Syllable]) -> Option<f32> {
+    fn tone_penalty(&self, typed: &[Syllable], key: &[u32]) -> Option<f32> {
         let mut total = 0.0;
         let mut wrong = 0;
-        for (q, k) in typed.iter().zip(key.iter()) {
+        for (q, &k) in typed.iter().zip(key.iter()) {
+            let key_tone = index::tone_of(k);
+            let typed_tone = q.tone.map_or(0, |t| t as u32 + 1);
             total += match () {
-                _ if q.tone == k.tone => 0.0,
+                _ if typed_tone == key_tone => 0.0,
                 _ if q.is_pending() => PENDING_PENALTY,
-                _ if key.len() > 1 && k.tone == Some(Tone::T5) => NEUTRAL_TONE_PENALTY,
+                _ if key.len() > 1 && key_tone == Tone::T5 as u32 + 1 => NEUTRAL_TONE_PENALTY,
                 _ if self.exact_tones || wrong > 0 => return None,
                 _ if key.len() == 1 => LONE_TONE_PENALTY,
                 _ => {
@@ -380,51 +320,55 @@ impl MemLexicon {
     }
 
     pub fn len(&self) -> usize {
-        self.index.iter().map(|(_, v)| v.len()).sum()
+        self.index.len()
     }
 
     pub fn word_readings(&self) -> HashMap<String, Vec<Syllable>> {
-        let mut best: HashMap<&str, (f32, &[Syllable])> = HashMap::new();
-        for (key, entries) in self.index.iter() {
-            for e in entries {
-                if e.text.chars().count() == key.len()
-                    && best
-                        .get(e.text.as_str())
-                        .is_none_or(|&(c, k)| (e.cost, &**key) < (c, k))
+        let mut best: HashMap<&str, (f32, &[u32])> = HashMap::new();
+        for g in 0..self.index.group_count() {
+            let key = self.index.key(g);
+            for (text, cost) in self.index.entries(g) {
+                if text.chars().count() == key.len()
+                    && best.get(text).is_none_or(|&(c, k)| (cost, key) < (c, k))
                 {
-                    best.insert(&e.text, (e.cost, key));
+                    best.insert(text, (cost, key));
                 }
             }
         }
         best.into_iter()
-            .map(|(text, (_, key))| (text.to_string(), key.to_vec()))
+            .map(|(text, (_, key))| {
+                (
+                    text.to_string(),
+                    key.iter().map(|&c| Syllable::unpack(c)).collect(),
+                )
+            })
             .collect()
     }
 
     pub fn readings(&self, text: &str) -> Option<Vec<Syllable>> {
         let wanted: HashSet<char> = text.chars().collect();
-        let mut best: HashMap<char, (f32, Syllable)> = HashMap::new();
-        for (key, entries) in self.index.iter() {
-            let [syl] = **key else {
+        let mut best: HashMap<char, (f32, u32)> = HashMap::new();
+        for g in 0..self.index.group_count() {
+            let &[syl] = self.index.key(g) else {
                 continue;
             };
-            for e in entries {
-                let mut cs = e.text.chars();
+            for (word, cost) in self.index.entries(g) {
+                let mut cs = word.chars();
                 let (Some(c), None) = (cs.next(), cs.next()) else {
                     continue;
                 };
-                if wanted.contains(&c) && best.get(&c).is_none_or(|(cost, _)| e.cost < *cost) {
-                    best.insert(c, (e.cost, syl));
+                if wanted.contains(&c) && best.get(&c).is_none_or(|(best, _)| cost < *best) {
+                    best.insert(c, (cost, syl));
                 }
             }
         }
         text.chars()
-            .map(|c| best.get(&c).map(|(_, syl)| *syl))
+            .map(|c| best.get(&c).map(|&(_, syl)| Syllable::unpack(syl)))
             .collect()
     }
 
     pub fn is_empty(&self) -> bool {
-        self.index.words.is_empty()
+        self.index.is_empty()
     }
 
     pub fn set_boost(&mut self, boost: HashMap<String, f32>) {
@@ -494,47 +438,46 @@ impl MemLexicon {
     }
 
     pub fn with_user_words(&self, words: &[(String, String, u32)]) -> Self {
-        let mut user = Index::default();
+        let mut rows = Rows::default();
         for (zhuyin, text, n) in words {
             let Some(key) = zhuyin
                 .split_whitespace()
                 .map(Syllable::parse)
-                .collect::<Option<Syllables>>()
+                .collect::<Option<Vec<_>>>()
             else {
                 continue;
             };
             if key.is_empty() || key.len() != text.chars().count() {
                 continue;
             }
-            let own = (self.total.max(1.0) / (USER_WORD_FREQ * f64::from(*n))).ln() as f32;
+            let own = (self.total.max(1.0) / (USER_WORD_FREQ * f64::from(*n))).ln();
             let top = self
                 .index
-                .get(&key)
-                .and_then(|v| v.first())
-                .map(|e| e.cost - 0.1);
+                .get(&index::pack(&key))
+                .and_then(|g| self.index.entries(g).next())
+                .map(|(_, cost)| f64::from(cost) - 0.1);
             let cost = top.map_or(own, |t| t.min(own));
-            user.entries_mut(key).push(Entry {
-                text: text.clone(),
-                cost,
-            });
+            rows.push(&key, text, cost);
         }
+        rows.merge(f64::min);
         MemLexicon {
-            user: Arc::new(user),
+            user: Arc::new(rows.into_index(|cost| cost as f32, |_, _| {})),
             ..self.clone()
         }
     }
 
-    fn accumulate<'a>(&self, entries: &'a [Entry], penalty: f32, best: &mut HashMap<&'a str, f32>) {
-        for e in entries {
-            let boost = self.boost.get(e.text.as_str()).copied().unwrap_or(0.0);
-            let weight = self.weights.get(e.text.as_str()).copied().unwrap_or(0.0)
-                + self
-                    .corpus_unigrams
-                    .get(e.text.as_str())
-                    .copied()
-                    .unwrap_or(0.0);
-            let cost = e.cost + penalty - boost - weight;
-            best.entry(e.text.as_str())
+    fn accumulate<'a>(
+        &self,
+        entries: impl Iterator<Item = (&'a str, f32)>,
+        penalty: f32,
+        best: &mut HashMap<&'a str, f32>,
+    ) {
+        for (text, entry_cost) in entries {
+            let boost = self.boost.get(text).copied().unwrap_or(0.0);
+            let weight = self.weights.get(text).copied().unwrap_or(0.0)
+                + self.corpus_unigrams.get(text).copied().unwrap_or(0.0);
+            let cost = entry_cost + penalty - boost - weight;
+            best.entry(text)
                 .and_modify(|c| *c = c.min(cost))
                 .or_insert(cost);
         }
@@ -543,23 +486,24 @@ impl MemLexicon {
 
 impl Lexicon for MemLexicon {
     fn reads_as_typed(&self, text: &str, typed: &[Syllable]) -> bool {
+        let key = index::pack(typed);
         typed.iter().any(Syllable::is_pending)
             || [&*self.index, &*self.user].iter().any(|index| {
                 index
-                    .get(typed)
-                    .is_some_and(|v| v.iter().any(|e| e.text == text))
+                    .get(&key)
+                    .is_some_and(|g| index.entries(g).any(|(t, _)| t == text))
             })
     }
 
     fn lookup(&self, syls: &[Syllable]) -> Vec<Entry> {
-        let base = toneless(syls);
+        let typed = index::pack(syls);
         let mut best: HashMap<&str, f32> = HashMap::new();
         for index in [&*self.index, &*self.user] {
-            for (key, entries) in index.sounding(&base) {
-                let Some(penalty) = self.tone_penalty(syls, key) else {
+            for g in index.sounding(&typed) {
+                let Some(penalty) = self.tone_penalty(syls, index.key(g)) else {
                     continue;
                 };
-                self.accumulate(entries, penalty, &mut best);
+                self.accumulate(index.entries(g), penalty, &mut best);
             }
         }
 
@@ -575,13 +519,12 @@ impl Lexicon for MemLexicon {
     }
 
     fn max_word_len(&self) -> usize {
-        self.index.max_len.max(self.user.max_len).max(1)
+        self.index.max_len().max(self.user.max_len()).max(1)
     }
 
     fn has_prefix(&self, syls: &[Syllable]) -> bool {
-        let base = toneless(syls);
-        let known = |q: &Syllables| self.index.has_prefix(q) || self.user.has_prefix(q);
-        syls.is_empty() || known(&base)
+        let base = index::pack(syls);
+        syls.is_empty() || self.index.has_prefix(&base) || self.user.has_prefix(&base)
     }
 
     fn is_common_syllable(&self, syl: &Syllable) -> bool {
@@ -592,15 +535,16 @@ impl Lexicon for MemLexicon {
         if typed.is_empty() {
             return Vec::new();
         }
-        let base = toneless(typed);
+        let base = index::pack(typed);
         let mut best: HashMap<&str, (f32, usize)> = HashMap::new();
         for index in [&*self.index, &*self.user] {
-            for (key, entries) in index.longer(&base) {
+            for g in index.longer(&base) {
+                let key = index.key(g);
                 let Some(penalty) = self.tone_penalty(typed, key) else {
                     continue;
                 };
                 let mut costs: HashMap<&str, f32> = HashMap::new();
-                self.accumulate(entries, penalty, &mut costs);
+                self.accumulate(index.entries(g), penalty, &mut costs);
                 for (text, cost) in costs {
                     if text.chars().count() == key.len()
                         && best.get(text).is_none_or(|&(c, _)| cost < c)
