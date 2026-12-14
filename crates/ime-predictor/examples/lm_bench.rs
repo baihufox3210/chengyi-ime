@@ -141,6 +141,7 @@ fn main() {
                 context: r.ctx.clone(),
                 candidates: r.cands.clone(),
                 costs: vec![],
+                splits: vec![],
                 want_prediction: false,
                 completion: None,
             };
@@ -167,6 +168,7 @@ fn main() {
                 context: g.ctx.clone(),
                 candidates: vec![String::new()],
                 costs: vec![],
+                splits: vec![],
                 want_prediction: true,
                 completion: None,
             };
