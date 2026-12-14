@@ -10,7 +10,7 @@ Last reviewed: 2026-12-13.
 |---|---|---|---|
 | [libchewing-data](https://github.com/chewing/libchewing-data) lexicon | LGPL-2.1-or-later | Data file `lexicon.tsv`, downloaded at install time | Keep the notice; the file stays replaceable by the user |
 | [FrequencyWords](https://github.com/hermitdave/FrequencyWords) word list | CC-BY-SA-4.0 | Data file `english.txt`, downloaded at install time | Credit the authors and keep the converted list under CC-BY-SA-4.0 |
-| [senti-ime-v2-0.26B](https://huggingface.co/baihufox/senti-ime-v2-0.26B) model | CC-BY-NC-SA-4.0 | Data file `model.gguf`, downloaded at install time | Non-commercial use only; credit and share alike |
+| [senti-ime-v4-19M](https://huggingface.co/baihufox/senti-ime-v4-19M) model | CC-BY-NC-SA-4.0 | Data file `model.gguf`, downloaded at install time | Non-commercial use only; credit and share alike |
 | Corpus word-pair and frequency tables | Statistics derived from ODC-By text, see below | Data files `bigram.tsv` and `unigram.tsv`, packaged with the PKGBUILD | Credit the source below |
 | Self-built statistics (`scripts/build_stats.sh`) | MIT, CC-BY-4.0 and (with `--ptt`) Apache-2.0 inputs, see below | Data files `lexicon.tsv` and `bigram.tsv`, built locally | Credit McBopomofo and libchewing-data |
 | [llama.cpp](https://github.com/ggml-org/llama.cpp) | MIT | Statically linked into the daemon (`llama` feature) | Include the MIT notice |
@@ -56,8 +56,8 @@ Nothing in the first three rows is compiled into a binary. The program reads the
 
 ### Language model
 
-- **Source**: `senti-ime-v2-0.26B-Q4_K_M.gguf` from [baihufox/senti-ime-v2-0.26B](https://huggingface.co/baihufox/senti-ime-v2-0.26B), pinned to revision `4bc4ea9`. A 264M-parameter model pretrained from scratch with the project's own tokenizer, then quantized.
-- **License**: CC-BY-NC-SA-4.0, because the pretraining corpus included Taiwan-Text-Excellence-2B, which forbids commercial use. The package as a whole therefore may not be used commercially while this model is the default. Replace `model.gguf` with another model to lift that limit.
+- **Source**: `senti-ime-v4-19M-Q4_K_M.gguf` from [baihufox/senti-ime-v4-19M](https://huggingface.co/baihufox/senti-ime-v4-19M), pinned to revision `dcded6a`. A 19M-parameter student distilled from [senti-ime-v2-0.26B](https://huggingface.co/baihufox/senti-ime-v2-0.26B) (264M parameters, pretrained from scratch with the project's own tokenizer) on the same corpus, then quantized.
+- **License**: CC-BY-NC-SA-4.0, because the training corpus, and the teacher model, included Taiwan-Text-Excellence-2B, which forbids commercial use. The package as a whole therefore may not be used commercially while this model is the default. Replace `model.gguf` with another model to lift that limit.
 - **Not derived from Qwen weights**: the architecture follows Qwen3.5 (Gated DeltaNet), but the weights are trained from scratch.
 
 ## Linked code

@@ -13,8 +13,10 @@
 
 namespace {
 
-constexpr auto kRepo = "https://huggingface.co/baihufox/senti-ime-v2-0.26B/resolve/"
-                       "4bc4ea98f2ab6f974f117e6a0219be5a5fd110d5/";
+constexpr auto kRepoV4 = "https://huggingface.co/baihufox/senti-ime-v4-19M/resolve/"
+                         "dcded6a6b22f745da02ea768e9a579eeb3bb2a36/";
+constexpr auto kRepoV2 = "https://huggingface.co/baihufox/senti-ime-v2-0.26B/resolve/"
+                         "4bc4ea98f2ab6f974f117e6a0219be5a5fd110d5/";
 
 QString canonical(const QString &path) {
     const QString c = QFileInfo(path).canonicalFilePath();
@@ -24,6 +26,7 @@ QString canonical(const QString &path) {
 }
 
 struct CatalogItem {
+    const char *repo;
     const char *file;
     const char *title;
     const char *detail;
@@ -31,12 +34,16 @@ struct CatalogItem {
     const char *sha256;
 };
 
-static const std::array<CatalogItem, 3> kCatalog{{
-    {"senti-ime-v2-0.26B-Q4_K_M.gguf", "senti-ime v2 · Q4_K_M", "速度最快、最省記憶體，套件內建的版本",
+static const std::array<CatalogItem, 5> kCatalog{{
+    {kRepoV4, "senti-ime-v4-19M-Q4_K_M.gguf", "senti-ime v4 · Q4_K_M", "速度最快、最省記憶體，套件內建的版本",
+     15058272, "407844af936a89a8d9d946112878046c753ab2272b640fe9d60f93417df440a3"},
+    {kRepoV4, "senti-ime-v4-19M-Q8_0.gguf", "senti-ime v4 · Q8_0", "比 Q4_K_M 更接近原始精度，大 7 MB",
+     21982048, "b050f3cc1fb6e078c6954a990cc55844200e8535f4a9bbae507c37d20255f954"},
+    {kRepoV2, "senti-ime-v2-0.26B-Q4_K_M.gguf", "senti-ime v2 · Q4_K_M", "書面語與幽靈文字較準，記憶體多約 300 MB",
      171187872, "e38f243c6f6549a914bfbad6db95a6060ff729b035e51247b4a14c0e4d7d64f2"},
-    {"senti-ime-v2-0.26B-Q8_0.gguf", "senti-ime v2 · Q8_0", "比 Q4_K_M 更接近原始精度，稍慢",
+    {kRepoV2, "senti-ime-v2-0.26B-Q8_0.gguf", "senti-ime v2 · Q8_0", "比 Q4_K_M 更接近原始精度，稍慢",
      282865312, "106fdc6afa1cada5dc9c57ce16e10a2365d187c1a9169de6b158652aaf27f83e"},
-    {"senti-ime-v2-0.26B-BF16.gguf", "senti-ime v2 · BF16", "原始精度，最慢、最占記憶體",
+    {kRepoV2, "senti-ime-v2-0.26B-BF16.gguf", "senti-ime v2 · BF16", "原始精度，最慢、最占記憶體",
      530529952, "f40f4fa2a19b63a428d8981c236bd16393bb53927855508b5bdfe77f353df13e"},
 }};
 
@@ -218,7 +225,7 @@ void Models::download(const QString &file) {
     progress_ = 0;
     emit downloadChanged();
 
-    QNetworkRequest request(QUrl(QString::fromLatin1(kRepo) + file));
+    QNetworkRequest request(QUrl(QString::fromLatin1(entry->repo) + file));
     request.setAttribute(QNetworkRequest::RedirectPolicyAttribute,
                          QNetworkRequest::NoLessSafeRedirectPolicy);
     reply_ = network_.get(request);

@@ -1,6 +1,6 @@
 pkgname=senti-ime
 pkgver=0.3.0
-pkgrel=1
+pkgrel=2
 pkgdesc='Chinese-English zhuyin input method for fcitx5 with an on-device language model'
 arch=('x86_64')
 url='https://github.com/baihufox3210/senti-ime'
@@ -12,20 +12,21 @@ install=senti-ime.install
 
 _chewing=v2026.3.22
 _freqwords=525f9b560de45753a5ea01069454e72e9aa541c6
-_model_rev=4bc4ea98f2ab6f974f117e6a0219be5a5fd110d5
-_model=senti-ime-v2-0.26B-Q4_K_M
+_model_repo=senti-ime-v4-19M
+_model_rev=dcded6a6b22f745da02ea768e9a579eeb3bb2a36
+_model=senti-ime-v4-19M-Q4_K_M
 _bigram=610b008
 _unigram=3f95c51
 source=("tsi-$_chewing.csv::https://raw.githubusercontent.com/chewing/libchewing-data/$_chewing/dict/chewing/tsi.csv"
         "word-$_chewing.csv::https://raw.githubusercontent.com/chewing/libchewing-data/$_chewing/dict/chewing/word.csv"
         "en_50k-${_freqwords:0:7}.txt::https://raw.githubusercontent.com/hermitdave/FrequencyWords/$_freqwords/content/2018/en/en_50k.txt"
-        "$_model-${_model_rev:0:7}.gguf::https://huggingface.co/baihufox/senti-ime-v2-0.26B/resolve/$_model_rev/$_model.gguf"
+        "$_model-${_model_rev:0:7}.gguf::https://huggingface.co/baihufox/$_model_repo/resolve/$_model_rev/$_model.gguf"
         "bigram-$_bigram.tsv::https://github.com/baihufox3210/senti-ime/releases/download/data-bigram-$_bigram/bigram-$_bigram.tsv"
         "unigram-$_unigram.tsv::https://github.com/baihufox3210/senti-ime/releases/download/data-unigram-$_unigram/unigram-$_unigram.tsv")
 sha256sums=('c889a1ac3ae1901b3f8f62748bc41b958f010bf995f7f88dbaf9e3494f341428'
             'da55b8e599c1389bc486453554f3410cf9c621d0ffff0ce38855698d26b3892a'
             '5351ff405b1126ef555791dd4d9798a48e3e9a501a9fc481a9da957752cfb458'
-            'e38f243c6f6549a914bfbad6db95a6060ff729b035e51247b4a14c0e4d7d64f2'
+            '407844af936a89a8d9d946112878046c753ab2272b640fe9d60f93417df440a3'
             '610b0089e315fc7dccdaa0ab7c790889149b0ce0f1d0d09daad8dcc549e684f4'
             '3f95c5132914d493e8cd9304dcebdb544f9f9c8308c095ad9cfc2e09781d6aaf')
 
