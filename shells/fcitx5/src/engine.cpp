@@ -57,6 +57,14 @@ std::optional<bool> parseSwitch(std::string v) {
 
 const char *onOff(bool on) { return on ? "on" : "off"; }
 
+std::optional<int> parseCount(const std::string &v) {
+    auto digit = [](unsigned char c) { return std::isdigit(c) != 0; };
+    if (v.empty() || v.size() > 3 || !std::all_of(v.begin(), v.end(), digit)) return std::nullopt;
+    int n = std::stoi(v);
+    if (n > 50) return std::nullopt;
+    return n;
+}
+
 std::filesystem::path daemonConfigPath() {
     const char *xdg = std::getenv("XDG_CONFIG_HOME");
     std::filesystem::path base;
@@ -199,14 +207,20 @@ void SentiImeEngine::reloadConfig() {
     for (auto *opt : {&config_.wrongTones, &config_.typoFixing}) {
         opt->setValue(opt->defaultValue());
     }
+    config_.preeditChars.setValue(config_.preeditChars.defaultValue());
     std::ifstream in(daemonConfigPath());
     for (std::string line; std::getline(in, line);) {
         line = line.substr(0, line.find('#'));
         auto eq = line.find('=');
         if (eq == std::string::npos) continue;
-        auto value = parseSwitch(trim(line.substr(eq + 1)));
-        if (!value) continue;
         auto key = trim(line.substr(0, eq));
+        auto raw = trim(line.substr(eq + 1));
+        if (key == "preedit_chars") {
+            if (auto n = parseCount(raw)) config_.preeditChars.setValue(*n);
+            continue;
+        }
+        auto value = parseSwitch(raw);
+        if (!value) continue;
         if (key == "wrong_tones") config_.wrongTones.setValue(*value);
         else if (key == "typo_fixing") config_.typoFixing.setValue(*value);
     }
@@ -215,7 +229,8 @@ void SentiImeEngine::reloadConfig() {
 void SentiImeEngine::setConfig(const fcitx::RawConfig &raw) {
     config_.load(raw, true);
     std::string text = std::string("wrong_tones = ") + onOff(*config_.wrongTones) +
-                       "\ntypo_fixing = " + onOff(*config_.typoFixing) + "\n";
+                       "\ntypo_fixing = " + onOff(*config_.typoFixing) +
+                       "\npreedit_chars = " + std::to_string(*config_.preeditChars) + "\n";
     saveAtomically(daemonConfigPath(), text);
 }
 

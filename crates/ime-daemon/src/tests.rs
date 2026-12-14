@@ -729,6 +729,35 @@ fn settings_are_reapplied_when_the_config_file_changes() {
     assert_eq!(type_and_clear(&shared, 1, "s3"), "s3");
     assert!(!lock(&shared.config.as_ref().unwrap().state).0.wrong_tones);
 
+    // 預選字數不必重啟就生效：改成 1 字後，打第二個字時第一個字就送出。
+    write(
+        "typo_fixing = off\nwrong_tones = off\npreedit_chars = 1\n",
+        4,
+    );
+    reload_settings(&shared);
+    let committed = {
+        let mut e = lock(&shared.engine);
+        let mut out = Vec::new();
+        for c in "su3su3su3".chars() {
+            let r = e.handle(ShellMsg::Key {
+                ctx: 1,
+                key: KeyEvent::char(c),
+            });
+            out.extend(r.actions.into_iter().filter_map(|a| match a {
+                Action::Commit(t) => Some(t),
+                _ => None,
+            }));
+        }
+        e.handle(ShellMsg::Key {
+            ctx: 1,
+            key: KeyEvent::named(NamedKey::Escape),
+        });
+        out
+    };
+    assert!(!committed.is_empty(), "{committed:?}");
+    write("typo_fixing = off\nwrong_tones = off\n", 5);
+    reload_settings(&shared);
+
     let weights = dir.0.join(WEIGHTS_FILE);
     std::fs::write(&weights, "擬 100\n").unwrap();
     std::fs::File::options()

@@ -26,8 +26,8 @@ use window::*;
 
 #[derive(Debug, Clone)]
 pub struct EngineConfig {
-    /// Hard cap on the keys kept in the preedit; past it leading words are committed even when
-    /// the cursor is not at the end.
+    /// Hard cap on the keys kept in the preedit (raised to five per `preedit_chars` character);
+    /// past it leading words are committed even when the cursor is not at the end.
     pub max_raw_keys: usize,
     /// How many characters the preedit holds while typing at its end. Once a key makes it longer,
     /// the fewest whole leading words that bring it back within the limit are committed, so the
@@ -119,7 +119,9 @@ const WORD_COMPLETION_CONF: f32 = 0.15;
 const WORD_KEYS_PER_SYLLABLE: f32 = 3.0;
 const WORD_ATTENTION: f32 = 0.5;
 const WORD_TAIL_SEGMENTS: usize = 3;
-const PREEDIT_CHARS: usize = 8;
+const PREEDIT_CHARS: usize = 20;
+/// Keys kept per character of `preedit_chars` before the key cap applies.
+const KEYS_PER_PREEDIT_CHAR: usize = 5;
 
 fn rejected(reverted: &HashMap<(String, String), u32>, original: &str, corrected: &str) -> bool {
     reverted
@@ -226,6 +228,12 @@ impl Engine {
 
     pub fn set_typo_fix(&mut self, on: bool) {
         self.cfg.costs.typo_fix = on;
+    }
+
+    /// Changes the preedit length limit; it applies from the next key, without touching what is
+    /// already composing.
+    pub fn set_preedit_chars(&mut self, n: usize) {
+        self.cfg.preedit_chars = n;
     }
 
     pub fn set_llm(&mut self, on: bool) {
@@ -471,7 +479,8 @@ impl Engine {
     /// After a key is inserted: slide the preedit when it has grown past `preedit_chars` (cursor
     /// at the end) or past `max_raw_keys` (anywhere), committing whole leading words.
     fn typed(&mut self, ctx: CtxId) -> Vec<Action> {
-        let (max_chars, max_keys) = (self.cfg.preedit_chars, self.cfg.max_raw_keys);
+        let max_chars = self.cfg.preedit_chars;
+        let max_keys = self.cfg.max_raw_keys.max(max_chars * KEYS_PER_PREEDIT_CHAR);
         let s = self.ctxs.get_mut(&ctx).unwrap();
         Self::recompute(s, &*self.keymap, &*self.lex, &self.en, &self.cfg.costs);
         let mut cut = None;

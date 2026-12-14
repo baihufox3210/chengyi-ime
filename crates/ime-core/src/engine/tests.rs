@@ -320,6 +320,7 @@ fn composition_length_is_bounded() {
         LEX,
         EngineConfig {
             max_raw_keys: 3,
+            preedit_chars: 0,
             ..EngineConfig::default()
         },
     );
@@ -1681,6 +1682,7 @@ fn type_collect(e: &mut Engine, keys: &str) -> Vec<String> {
 #[test]
 fn preedit_slides_by_whole_leading_words_once_it_passes_the_limit() {
     let mut e = engine();
+    e.set_preedit_chars(8);
     let sent = type_collect(&mut e, "su3cl3su3cl3su3cl3su3cl3");
     assert!(sent.is_empty());
     assert_eq!(e.composition(CTX), "你好你好你好你好");
@@ -1704,6 +1706,7 @@ fn sliding_commits_a_whole_word_rather_than_its_first_character() {
             ..EngineConfig::default()
         },
     );
+    e.set_preedit_chars(8);
     let sent = type_collect(&mut e, "vu,4vu,4su3cl3su3cl3su3cl3s");
     assert_eq!(sent, ["謝謝你"]);
     assert_eq!(e.composition(CTX), "好你好你好s");
@@ -1718,6 +1721,7 @@ fn characters_picked_together_go_out_together() {
             ..EngineConfig::default()
         },
     );
+    e.set_preedit_chars(8);
     type_str(&mut e, "su3cl3");
     named(&mut e, NamedKey::Home);
     named(&mut e, NamedKey::Down);
@@ -1733,6 +1737,7 @@ fn characters_picked_together_go_out_together() {
 #[test]
 fn typing_inside_the_preedit_does_not_slide() {
     let mut e = engine();
+    e.set_preedit_chars(8);
     type_str(&mut e, "su3cl3su3cl3su3cl3su3cl3");
     named(&mut e, NamedKey::Left);
     let sent = type_collect(&mut e, "su3");
@@ -1758,6 +1763,7 @@ fn zero_preedit_chars_keeps_the_whole_sentence_composing() {
 #[test]
 fn english_counts_half_and_a_space_goes_out_with_the_word_before_it() {
     let mut e = engine_en();
+    e.set_preedit_chars(8);
     let sent = type_collect(&mut e, "su3cl3 Hello World");
     assert!(sent.is_empty(), "{sent:?}");
     let sent = type_collect(&mut e, "su3");
@@ -1779,5 +1785,16 @@ fn the_key_cap_commits_only_the_words_needed() {
     type_str(&mut e, "su3cl3su3cl3");
     let sent = type_collect(&mut e, "s");
     assert_eq!(sent, ["你好"]);
+    assert_eq!(e.composition(CTX), "你好s");
+}
+
+#[test]
+fn a_new_preedit_limit_applies_from_the_next_key() {
+    let mut e = engine();
+    type_str(&mut e, &"su3cl3".repeat(5));
+    assert_eq!(e.composition(CTX), "你好".repeat(5));
+    e.set_preedit_chars(4);
+    let sent = type_collect(&mut e, "s");
+    assert_eq!(sent, ["你好你好你好你好"]);
     assert_eq!(e.composition(CTX), "你好s");
 }

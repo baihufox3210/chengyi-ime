@@ -410,12 +410,16 @@ fn reload_settings(shared: &Shared) {
         if new != state.0 {
             let old = std::mem::replace(&mut state.0, new);
             log!(
-                "套用新設定：聲調容錯 {}、鍵盤鄰近鍵容錯 {}",
+                "套用新設定：聲調容錯 {}、鍵盤鄰近鍵容錯 {}、預選最多 {} 字",
                 on_off(new.wrong_tones),
-                on_off(new.typo_fixing)
+                on_off(new.typo_fixing),
+                new.preedit_chars
             );
             if old.typo_fixing != new.typo_fixing {
                 lock(&shared.engine).set_typo_fix(new.typo_fixing);
+            }
+            if old.preedit_chars != new.preedit_chars {
+                lock(&shared.engine).set_preedit_chars(new.preedit_chars);
             }
             changed |= old.wrong_tones != new.wrong_tones;
         }
@@ -857,6 +861,7 @@ fn run(args: Args) -> io::Result<()> {
             typo_fix: settings.typo_fixing,
             ..Costs::default()
         },
+        preedit_chars: settings.preedit_chars,
         ..EngineConfig::default()
     };
     log!("詞庫 {} 筆，語言模型：{}", base.len(), model.name());

@@ -22,7 +22,10 @@
 
 FCITX_CONFIGURATION(SentiImeConfig,
     fcitx::Option<bool> wrongTones{this, "WrongTones", "容許聲調打錯", true};
-    fcitx::Option<bool> typoFixing{this, "TypoFixing", "鍵盤鄰近鍵容錯（按到隔壁鍵時自動修正）", false};);
+    fcitx::Option<bool> typoFixing{this, "TypoFixing", "鍵盤鄰近鍵容錯（按到隔壁鍵時自動修正）", false};
+    fcitx::Option<int, fcitx::IntConstrain> preeditChars{
+        this, "PreeditChars", "預選最多字數（超過時自動送出最前面的詞，0 為不自動送出）", 20,
+        fcitx::IntConstrain(0, 50)};);
 
 class SentiImeEngine : public fcitx::InputMethodEngineV2 {
 public:

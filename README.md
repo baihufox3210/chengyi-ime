@@ -15,7 +15,7 @@ A mixed Chinese–English Zhuyin (Bopomofo) input method for fcitx5, using the D
 
 - **Mixed typing**: typing `hello su3cl3` gives "hello 你好". The engine decides which keys are English words and which are Zhuyin.
 - **Whole-sentence conversion**: picks the most fluent sentence from word frequencies and context, and remembers the characters you choose.
-- **Sliding preedit**: once the preedit holds more than eight characters (English counts as half), the first whole word is committed as you keep typing, so long sentences flow into the text instead of being cut off. Committed words stay as context for the next ones. Moving the cursor back into the preedit pauses this.
+- **Sliding preedit**: once the preedit holds more than 20 characters (English counts as half; adjustable in the settings), the first whole word is committed as you keep typing, so long sentences flow into the text instead of being cut off. Committed words stay as context for the next ones. Moving the cursor back into the preedit pauses this.
 - **Context-aware candidates** (no language model needed): the candidate list is ordered by the words around the one you are fixing, including text already in the document, and by what you chose recently. Homophones with the same dictionary frequency (在/再) are told apart by how many dictionary words use each character. Recent choices count more than old ones (the weight halves every 60 days).
 - **Language model assistance** (optional): runs a GGUF model locally through llama.cpp (on the CPU; a Vulkan GPU build is optional) to refine character choices, and shows a gray ghost-text hint after the cursor for what you may type next. A hint appears only when the model is confident enough. Phrases you have typed at least three times the same way are suggested straight from your own history, without waiting for the model. Pressing Backspace on an automatic fix twice for the same change stops that fix from being made again.
 - **English candidates**: ships with a frequency-ranked word list of about 47,000 words. Press `↓` on an English word to list spelling fixes (teh → the), inflections (go → went) and completions (hel → hello).
@@ -145,11 +145,12 @@ To change the systemd service arguments, run `systemctl --user edit senti-ime-da
 
 ### Settings file
 
-The typo tolerance switches can be changed in the fcitx5 configuration tool (Senti 注音 → Configure), which writes `~/.config/senti-ime/config`. The file can also be edited by hand:
+The typo tolerance switches and the preedit length can be changed in the fcitx5 configuration tool (Senti 注音 → Configure), which writes `~/.config/senti-ime/config`. The file can also be edited by hand:
 
 ```
 wrong_tones = on      # accept a syllable typed with the wrong tone
 typo_fixing = off     # adjacent-key slips and one extra or missing key
+preedit_chars = 20    # 0 to 50; past this many characters the first word is committed (0 = never)
 ```
 
 The values above are the defaults. The daemon notices a changed file the next time a text field gets focus, so no restart is needed. Lines starting with `#` are comments (saving from the configuration tool rewrites the file without them). A line the daemon cannot understand is ignored and reported in a notification.

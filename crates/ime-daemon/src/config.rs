@@ -5,13 +5,19 @@ use std::path::Path;
 pub struct Settings {
     pub wrong_tones: bool,
     pub typo_fixing: bool,
+    pub preedit_chars: usize,
 }
+
+/// Most characters the preedit holds before its first word is committed; 0 never commits early.
+pub const PREEDIT_CHARS_DEFAULT: usize = 20;
+pub const PREEDIT_CHARS_MAX: usize = 50;
 
 impl Default for Settings {
     fn default() -> Self {
         Settings {
             wrong_tones: true,
             typo_fixing: false,
+            preedit_chars: PREEDIT_CHARS_DEFAULT,
         }
     }
 }
@@ -38,13 +44,24 @@ pub fn parse(src: &str) -> (Settings, Vec<String>) {
             continue;
         };
         let (key, value) = (key.trim(), value.trim());
-        let Some(flag) = parse_bool(value) else {
-            problems.push(format!("第 {at} 行的值不是 on 或 off：{value}"));
-            continue;
-        };
         match key {
-            "wrong_tones" => settings.wrong_tones = flag,
-            "typo_fixing" => settings.typo_fixing = flag,
+            "wrong_tones" | "typo_fixing" => {
+                let Some(flag) = parse_bool(value) else {
+                    problems.push(format!("第 {at} 行的值不是 on 或 off：{value}"));
+                    continue;
+                };
+                if key == "wrong_tones" {
+                    settings.wrong_tones = flag;
+                } else {
+                    settings.typo_fixing = flag;
+                }
+            }
+            "preedit_chars" => match value.parse::<usize>() {
+                Ok(n) if n <= PREEDIT_CHARS_MAX => settings.preedit_chars = n,
+                _ => problems.push(format!(
+                    "第 {at} 行的預選字數必須是 0 到 {PREEDIT_CHARS_MAX} 的整數：{value}"
+                )),
+            },
             _ => problems.push(format!("第 {at} 行有不認得的設定：{key}")),
         }
     }
@@ -134,8 +151,23 @@ mod tests {
             Settings {
                 wrong_tones: false,
                 typo_fixing: true,
+                ..Settings::default()
             }
         );
+    }
+
+    #[test]
+    fn preedit_chars_defaults_to_twenty_and_takes_a_number_within_range() {
+        assert_eq!(Settings::default().preedit_chars, 20);
+        let (s, problems) = parse("preedit_chars = 12\n");
+        assert!(problems.is_empty());
+        assert_eq!(s.preedit_chars, 12);
+        let (s, problems) = parse("preedit_chars = 0\n");
+        assert!(problems.is_empty());
+        assert_eq!(s.preedit_chars, 0);
+        let (s, problems) = parse("preedit_chars = 51\npreedit_chars = many\npreedit_chars = on\n");
+        assert_eq!(problems.len(), 3);
+        assert_eq!(s.preedit_chars, 20);
     }
 
     #[test]
