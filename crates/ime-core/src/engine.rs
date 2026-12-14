@@ -972,6 +972,88 @@ impl Engine {
         matches!(c, '\u{3400}'..='\u{9fff}' | '\u{f900}'..='\u{faff}')
     }
 
+    fn word_diffs(s: &CtxState, alts: Vec<WordEdit>) -> Vec<WordEdit> {
+        alts.into_iter()
+            .filter(|(r, t)| !s.segments.iter().any(|g| g.raw == *r && g.text == *t))
+            .filter(|(r, _)| {
+                !s.overrides
+                    .iter()
+                    .any(|(&(b, e), o)| o.locked && overlaps(&(b..e), r))
+            })
+            .collect()
+    }
+
+    fn diff_units(s: &CtxState, diffs: &[WordEdit]) -> Vec<usize> {
+        let mut unit: Vec<usize> = (0..diffs.len()).collect();
+        for g in &s.segments {
+            let mut hits = (0..diffs.len()).filter(|&i| overlaps(&g.raw, &diffs[i].0));
+            if let Some(first) = hits.next() {
+                for i in hits {
+                    let (from, to) = (unit[i], unit[first]);
+                    unit.iter_mut()
+                        .filter(|u| **u == from)
+                        .for_each(|u| *u = to);
+                }
+            }
+        }
+        let mut order: Vec<usize> = Vec::new();
+        unit.iter()
+            .map(|u| match order.iter().position(|o| o == u) {
+                Some(p) => p,
+                None => {
+                    order.push(*u);
+                    order.len() - 1
+                }
+            })
+            .collect()
+    }
+
+    fn apply_diffs(
+        s: &CtxState,
+        parts: &[String],
+        diffs: &[WordEdit],
+        units: &[usize],
+        reverted: Option<usize>,
+    ) -> String {
+        let mut out = String::new();
+        let mut done = vec![false; diffs.len()];
+        for (g, part) in s.segments.iter().zip(parts) {
+            let hits: Vec<usize> = (0..diffs.len())
+                .filter(|&i| overlaps(&g.raw, &diffs[i].0))
+                .collect();
+            let live: Vec<usize> = hits
+                .iter()
+                .copied()
+                .filter(|&i| Some(units[i]) != reverted)
+                .collect();
+            if live.is_empty() {
+                out.push_str(part);
+            }
+            for i in live {
+                if !std::mem::replace(&mut done[i], true) {
+                    out.push_str(&diffs[i].1);
+                }
+            }
+        }
+        out
+    }
+
+    fn split_variants(
+        s: &CtxState,
+        parts: &[String],
+        diffs: &[WordEdit],
+        full: &str,
+    ) -> Vec<String> {
+        let units = Self::diff_units(s, diffs);
+        let count = units.iter().max().map_or(0, |m| m + 1);
+        if count < 2 || Self::apply_diffs(s, parts, diffs, &units, None) != full {
+            return Vec::new();
+        }
+        (0..count)
+            .map(|u| Self::apply_diffs(s, parts, diffs, &units, Some(u)))
+            .collect()
+    }
+
     fn make_job(
         ctx: CtxId,
         s: &mut CtxState,
@@ -982,6 +1064,7 @@ impl Engine {
         let mut candidates = vec![s.text()];
         let mut costs = vec![None];
         let mut job_alts = vec![None];
+        let mut splits: Vec<Vec<String>> = vec![Vec::new()];
         if max > 1 {
             let parts: Vec<String> = s.segments.iter().map(|g| s.seg_text(g)).collect();
             costs[0] = Some(0.0);
@@ -998,6 +1081,12 @@ impl Engine {
                     continue;
                 }
                 spent += cost;
+                splits.push(Self::split_variants(
+                    s,
+                    &parts,
+                    &Self::word_diffs(s, e.alts.clone()),
+                    &e.text,
+                ));
                 candidates.push(e.text);
                 costs.push(Some(e.delta));
                 job_alts.push(Some(e.alts));
@@ -1023,6 +1112,7 @@ impl Engine {
                     }
                     candidates.push(text);
                     costs.push(None);
+                    splits.push(Vec::new());
                     job_alts.push(Some(vec![(g.raw.clone(), alt)]));
                     added += 1;
                 }
@@ -1040,7 +1130,7 @@ impl Engine {
             .rev()
             .collect();
         if !typing.is_empty() {
-            for c in &mut candidates {
+            for c in candidates.iter_mut().chain(splits.iter_mut().flatten()) {
                 if let Some(head) = c.strip_suffix(typing.as_str()) {
                     c.truncate(head.len());
                 }
@@ -1053,6 +1143,7 @@ impl Engine {
             context: s.context.text().to_string(),
             candidates,
             costs,
+            splits,
             want_prediction: s.at_end()
                 && s.text().chars().last().is_some_and(Self::is_han)
                 && !s.segments.last().is_some_and(|g| g.pending),
@@ -1072,15 +1163,15 @@ impl Engine {
             .filter(|&b| b > 0)
             .and_then(|b| s.job_alts.get(b).cloned())
         {
-            let diffs: Vec<(Range<usize>, String)> = chosen
-                .into_iter()
-                .filter(|(r, t)| !s.segments.iter().any(|g| g.raw == *r && g.text == *t))
-                .filter(|(r, _)| {
-                    !s.overrides
-                        .iter()
-                        .any(|(&(b, e), o)| o.locked && overlaps(&(b..e), r))
-                })
-                .collect();
+            let mut diffs = Self::word_diffs(s, chosen);
+            let units = Self::diff_units(s, &diffs);
+            if !res.keep.is_empty() && res.keep.len() == units.iter().max().map_or(0, |m| m + 1) {
+                let mut at = 0;
+                diffs.retain(|_| {
+                    at += 1;
+                    res.keep[units[at - 1]]
+                });
+            }
             let original: Vec<(Range<usize>, String)> = s
                 .segments
                 .iter()

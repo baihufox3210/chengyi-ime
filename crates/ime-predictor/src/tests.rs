@@ -38,6 +38,7 @@ fn job(c: &[&str]) -> LlmJob {
         context: String::new(),
         candidates: c.iter().map(|s| s.to_string()).collect(),
         costs: vec![],
+        splits: vec![],
         want_prediction: false,
         completion: None,
     }
@@ -858,4 +859,52 @@ fn reload_swaps_the_model_and_a_failed_reload_keeps_the_old_one() {
     worker.handle().reload();
     drained(0);
     assert_eq!(best(3), Some(2));
+}
+
+fn two_change_job(costs: Vec<Option<f32>>) -> LlmJob {
+    let mut j = job(&["甲乙", "子丑"]);
+    j.costs = costs;
+    j.splits = vec![vec![], vec!["甲丑".into(), "子乙".into()]];
+    j
+}
+
+#[test]
+fn a_weak_word_of_a_multi_word_change_is_not_overwritten() {
+    let j = two_change_job(vec![Some(0.0), Some(0.0)]);
+    let r = fake(&[("子", 5.0), ("丑", 0.2)], None).run(&j);
+    assert_eq!(r.best, Some(1));
+    assert_eq!(r.keep, vec![true, false]);
+}
+
+#[test]
+fn a_multi_word_change_with_confident_words_is_applied_whole() {
+    let j = two_change_job(vec![Some(0.0), Some(0.0)]);
+    let r = fake(&[("子", 5.0), ("丑", 4.0)], None).run(&j);
+    assert_eq!(r.best, Some(1));
+    assert!(r.keep.is_empty());
+}
+
+#[test]
+fn nothing_is_applied_when_no_word_of_the_change_is_confident() {
+    let j = two_change_job(vec![Some(0.0), Some(-2.0)]);
+    let r = fake(&[("子", 0.9), ("丑", 0.9)], None).run(&j);
+    assert_eq!(r.best, None);
+}
+
+#[test]
+fn the_word_margin_can_be_turned_off() {
+    let j = two_change_job(vec![Some(0.0), Some(0.0)]);
+    let mut p = Predictor::new(
+        Box::new(FakeModel {
+            prefer: vec![("子".into(), 5.0), ("丑".into(), 0.2)],
+            ghost: None,
+        }),
+        PredictorConfig {
+            word_margin: 0.0,
+            ..PredictorConfig::default()
+        },
+    );
+    let r = p.run(&j);
+    assert_eq!(r.best, Some(1));
+    assert!(r.keep.is_empty());
 }

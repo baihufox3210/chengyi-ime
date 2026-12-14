@@ -209,6 +209,7 @@ fn real_model_fixes_english_word_choice_in_context() {
             context: String::new(),
             candidates: strings(cands),
             costs: vec![],
+            splits: vec![],
             want_prediction: false,
             completion: None,
         };
