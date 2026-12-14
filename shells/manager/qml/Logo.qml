@@ -18,14 +18,14 @@ Item {
         preferredRendererType: Shape.CurveRenderer
 
         ShapePath {
-            fillColor: Theme.brandInk
-            strokeColor: Theme.dark ? Theme.alpha("#ffffff", 0.08) : "transparent"
-            strokeWidth: Theme.dark ? 4 : 0
+            fillColor: Theme.brandOrange
+            strokeColor: "transparent"
+            strokeWidth: 0
             PathRectangle { x: 4; y: 4; width: 120; height: 120; radius: 30 }
         }
         ShapePath {
             fillColor: "transparent"
-            strokeColor: Theme.brandBlue
+            strokeColor: Theme.brandCream
             strokeWidth: 8
             capStyle: ShapePath.RoundCap
             joinStyle: ShapePath.RoundJoin
@@ -33,7 +33,7 @@ Item {
         }
         ShapePath {
             fillColor: "transparent"
-            strokeColor: "#f3f6fb"
+            strokeColor: Theme.brandInk
             strokeWidth: 8
             capStyle: ShapePath.RoundCap
             PathSvg { path: "M85 63a13 13 0 1 1 0 26a13 13 0 1 1 0-26Z M98 63V89" }

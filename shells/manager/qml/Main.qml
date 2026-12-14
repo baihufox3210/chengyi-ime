@@ -234,14 +234,14 @@ ApplicationWindow {
                 name: toastBox.error ? "alert" : "check"
                 size: 16
                 weight: 1.6
-                color: toastBox.error ? "#ff8a8a" : Theme.brandBlue
+                color: toastBox.error ? "#ff7a93" : Theme.brandGlow
             }
             Text {
                 id: toastText
                 anchors.verticalCenter: parent.verticalCenter
                 width: Math.min(implicitWidth, pages.width - 100)
                 elide: Text.ElideRight
-                color: Theme.dark ? Theme.text : "#f3f6fb"
+                color: Theme.dark ? Theme.text : Theme.brandCream
                 font.pixelSize: 13
                 font.weight: Font.Medium
             }
