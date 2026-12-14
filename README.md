@@ -174,13 +174,13 @@ The daemon looks for these files in `~/.local/share/senti-ime/` and then `/usr/s
 |---|---|---|
 | `lexicon.tsv` | Chinese lexicon: `word<TAB>zhuyin<TAB>frequency` | Built-in sample (a few dozen words) |
 | `english.txt` | English word list: one word per line, optional `<TAB>frequency` | Built-in sample (a few dozen words) |
-| `bigram.tsv` | Corpus word-pair bonuses: `previous<TAB>next<TAB>bonus`, where `。` stands for the start or end of a sentence | Not used |
+| `bigram.tsv` | Corpus word-pair bonuses: `previous<TAB>next<TAB>bonus`, where `。` stands for the start or end of a sentence; a row with an empty next word, `previous<TAB><TAB>cost`, is the back-off cost every word after `previous` pays | Not used |
 | `unigram.tsv` | Corpus frequency corrections: `word<TAB>bonus` | Not used |
 | `models/model.gguf` | Language model (unless another one is chosen in the manager) | Language model disabled |
 
 See `data/zh/lexicon.sample.tsv` and `data/en/words.sample.txt` for the formats.
 
-A lexicon may start with `#! word-penalty <ln>`, which adds that cost to every word. The tables built by `scripts/build_stats.sh` (below) use it; older versions read the line as a comment.
+A lexicon may start with `#! word-penalty <ln>`, which adds that cost to every word; older versions read the line as a comment.
 
 ### Building the statistics from open sources
 
@@ -194,7 +194,7 @@ A lexicon may start with `#! word-penalty <ln>`, which adds that cost to every w
 
 The corpora are segmented and counted by `ime-cli ngram --counts`.
 
-Word frequencies are a weighted mix of McBopomofo and the corpus (2:1). Word-pair probabilities are a weighted mix of chewing_v4 and the corpus (3:3), interpolated as 0.7 × P(word | previous) + 0.3 × P(word). Use the two files together and leave `unigram.tsv` out, because the corpus frequencies are already in the lexicon.
+Word frequencies are a weighted mix of McBopomofo and the corpus (2:1). The word pairs form an interpolated bigram model, P(word | previous) = P\*(word | previous) + left(previous) × P(word), where P\* is chewing_v4's listed probabilities or the corpus counts after absolute discounting (D = 0.75), and left(previous) is the probability mass they leave over. The two sources are mixed linearly (3:3); a source that has never seen `previous` contributes P(word) alone. `bigram.tsv` stores ln(1 + P\* / (left × P(word))) for each pair and −ln left for each previous word, so the decoder's cost is exactly −ln P(word | previous), including the end of the sentence. Use the two files together and leave `unigram.tsv` out, because the corpus frequencies are already in the lexicon.
 
 ```sh
 scripts/fetch_lexicon.sh /tmp/senti-base
@@ -209,9 +209,9 @@ Measured with `ime-cli eval`, decoder only (no language model), whole-sentence a
 | Data | Common Voice | Held-out |
 |---|---|---|
 | Release tables (`data-bigram-610b008`, `data-unigram-3f95c51`) | 79.8% | 80.9% |
-| `build_stats.sh` without a corpus | 81.6% | 83.7% |
-| `build_stats.sh` with the placeholder corpus | 82.0% | 83.7% |
-| `build_stats.sh --ptt` | 83.4% | 86.5% |
+| `build_stats.sh` without a corpus | 81.5% | 79.4% |
+| `build_stats.sh` with the placeholder corpus | 81.4% | 83.7% |
+| `build_stats.sh --ptt` | 83.8% | 85.1% |
 
 ### History key
 

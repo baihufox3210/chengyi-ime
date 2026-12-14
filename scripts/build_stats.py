@@ -4,20 +4,24 @@
 兩個子指令（通常由 scripts/build_stats.sh 依序呼叫）：
 
   build_stats.py lexicon --base 詞庫.tsv --mcbopomofo 資料夾
-                 [--unigram-counts 檔案] [--mcbopomofo-weight 2] [--corpus-weight 1] [--mu 0.7]
+                 [--unigram-counts 檔案] [--mcbopomofo-weight 2] [--corpus-weight 1]
       以 scripts/convert_chewing.py 產生的詞庫為底（讀音與破音字比例沿用新酷音），
       把每個詞的頻率換成混合詞頻 P(詞)：
         小麥注音 phrase.occ（MIT）與自備語料的詞次（ime-cli ngram --counts）依權重加權平均；
       再補上小麥注音 BPMFMappings.txt 有、新酷音沒有的詞。
-      輸出開頭有 `#! word-penalty ln(1/(1-μ))`，讓每個詞多付內插 bigram 需要的成本。
+      詞的成本是 -ln P(詞)，也就是內插 bigram 的低階分布。
 
   build_stats.py bigram --lexicon 上一步的詞庫 [--arpa bigram_p50.arpa] [--counts bigram-counts.tsv
                  --unigram-counts unigram-counts.tsv] [--arpa-weight 3] [--corpus-weight 3]
-                 [--mu 0.7] [--keep 12000000]
-      把各來源的 P(詞|前詞) 依權重平均成 P_bi，換成 senti-ime 的加分格式：
-        加分 = ln((μ·P_bi + (1-μ)·P(詞)) / ((1-μ)·P(詞)))
-      加上詞庫的 word-penalty 後，解碼成本正好是 -ln(μ·P_bi + (1-μ)·P(詞))。
-      依 P(前詞)·P_bi·加分 留下前 keep 組；`。` 代表句首。
+                 [--discount 0.75] [--keep 12000000]
+      建內插 bigram：P(詞|前詞) = P*(詞|前詞) + 剩餘質量(前詞) × P(詞)。
+        ARPA 的 P* 是它列出的機率，剩餘質量是 1 減掉這些機率的總和；
+        語料的 P* 是絕對折扣後的次數比例 (c - D) / c(前詞)，剩餘質量是被折掉與沒寫出的部分。
+        各來源是完整的模型（不認得的前詞就整個退到 P(詞)），再依權重線性平均。
+      換成 senti-ime 的格式：
+        加分 = ln(1 + P*(詞|前詞) / (剩餘質量 × P(詞)))，退避成本 = -ln 剩餘質量；
+        解碼成本 -ln P(詞) + 退避成本 - 加分 正好是 -ln P(詞|前詞)。
+      依 P(前詞)·P*·加分 留下前 keep 組；`。` 代表句首與句尾。
 
   build_stats.py ptt --csv Gossiping-QA-Dataset-2_0.csv [--exclude 評估檔]...
       把 PTT 八卦版問答語料（zake7749/Gossiping-Chinese-Corpus）的標題與推文各當一行語料輸出：
@@ -44,6 +48,8 @@ BOUNDARY = "。"
 SOURCE_STARTS = ("<s>",)
 SOURCE_ENDS = ("</s>",)
 MIN_BONUS = 0.05
+MIN_BACKOFF = 1e-3
+LEFTOVER_FLOOR = 1e-3
 BOUNDARY_PROB = 1e-2
 
 
@@ -138,13 +144,11 @@ def cmd_lexicon(a):
         seen.add(w)
         added += 1
 
-    penalty = math.log(1 / (1 - a.mu))
     w = sys.stdout.write
     w("# 由 scripts/build_stats.py lexicon 產生：新酷音詞庫（LGPL-2.1-or-later）的詞與讀音，\n")
     w("# 詞頻混合小麥注音 phrase.occ（MIT）")
     w("與自備語料詞次" if a.unigram_counts else "")
-    w(f"；μ={a.mu}\n")
-    w(f"#! word-penalty {penalty:.4f}\n")
+    w("\n")
     for word, reading, f in out:
         w(f"{word}\t{reading}\t{f:.6g}\n")
     print(f"詞庫 {len(out)} 筆，補上小麥注音 {added} 個詞", file=sys.stderr)
@@ -159,8 +163,11 @@ def word_probs(lexicon_path):
 
 
 def read_arpa(path, vocab):
-    """讀 ARPA 的 \\2-grams：「log10 機率 前詞 後詞 [退避]」，只留兩個詞都在詞庫的詞對。"""
-    rows = {}
+    """讀 ARPA 的 \\2-grams：「log10 機率 前詞 後詞 [退避]」，回傳 前詞 → {後詞: P(後詞|前詞)}。
+
+    `<s>` 與 `</s>` 都換成 `。`；只留兩個詞都在詞庫（或是 `。`）的詞對。
+    """
+    rows = collections.defaultdict(dict)
     section = None
     with open(path, encoding="utf-8") as f:
         for line in f:
@@ -176,30 +183,51 @@ def read_arpa(path, vocab):
             prev, word = cols[1], cols[2]
             if prev in SOURCE_STARTS:
                 prev = BOUNDARY
-            if word in SOURCE_ENDS or word in SOURCE_STARTS:
+            if word in SOURCE_ENDS:
+                word = BOUNDARY
+            if prev in SOURCE_ENDS or word in SOURCE_STARTS:
                 continue
-            if (prev != BOUNDARY and prev not in vocab) or word not in vocab:
+            if not known(prev, vocab) or not known(word, vocab) or prev == word == BOUNDARY:
                 continue
-            rows[(prev, word)] = 10 ** float(cols[0])
+            rows[prev][word] = 10 ** float(cols[0])
     return rows
 
 
-def read_counts(bigram_path, unigram_path, vocab):
+def read_counts(bigram_path, unigram_path, vocab, discount):
+    """語料詞對次數做絕對折扣：P*(後詞|前詞) = (c - D) / c(前詞)，回傳 前詞 → {後詞: P*}。
+
+    次數低於 --min-count 而沒寫出的詞對，機率自然留在剩餘質量裡。
+    """
     history = {}
     for line in data_lines(unigram_path):
         w, n = line.split("\t")[:2]
         history[w] = float(n)
-    rows = {}
+    rows = collections.defaultdict(dict)
     for line in data_lines(bigram_path):
         prev, word, n = line.split("\t")[:3]
-        if word == BOUNDARY or word not in vocab:
-            continue
-        if prev != BOUNDARY and prev not in vocab:
+        if not known(prev, vocab) or not known(word, vocab) or prev == word == BOUNDARY:
             continue
         h = history.get(prev)
-        if h:
-            rows[(prev, word)] = float(n) / h
+        n = float(n) - discount
+        if h and n > 0:
+            rows[prev][word] = n / h
     return rows
+
+
+def known(w, vocab):
+    return w == BOUNDARY or w in vocab
+
+
+def boundary_prob(unigram_path):
+    """句尾 `。` 的單詞機率：語料的段落數除以詞次；沒有語料時用 1/10。"""
+    if not unigram_path:
+        return 0.1
+    counts = {}
+    for line in data_lines(unigram_path):
+        w, n = line.split("\t")[:2]
+        counts[w] = float(n)
+    total = sum(counts.values())
+    return counts.get(BOUNDARY, 0.0) / total if total > 0 else 0.1
 
 
 def cmd_bigram(a):
@@ -211,29 +239,48 @@ def cmd_bigram(a):
     if a.counts:
         if not a.unigram_counts:
             sys.exit("--counts 需要搭配 --unigram-counts")
-        sources.append((read_counts(a.counts, a.unigram_counts, vocab), a.corpus_weight))
+        sources.append((read_counts(a.counts, a.unigram_counts, vocab, a.discount), a.corpus_weight))
     if not sources:
         sys.exit("至少要給 --arpa 或 --counts")
     for rows, _ in sources:
-        print(f"來源詞對 {len(rows)} 組", file=sys.stderr)
-    p_bi = mix(sources)
+        print(f"來源詞對 {sum(map(len, rows.values()))} 組，前詞 {len(rows)} 個", file=sys.stderr)
+    p_end = boundary_prob(a.unigram_counts)
 
-    mu = a.mu
     scored = []
-    for (prev, word), pb in p_bi.items():
-        pw = p_word[word]
-        bonus = math.log((mu * pb + (1 - mu) * pw) / ((1 - mu) * pw))
-        if bonus < MIN_BONUS:
-            continue
+    backoff = {}
+    total_w = sum(w for _, w in sources)
+    for prev in set().union(*(rows.keys() for rows, _ in sources)):
+        p_star = collections.defaultdict(float)
+        left = 0.0
+        for rows, w in sources:
+            dist = rows.get(prev)
+            if not dist:
+                left += w / total_w
+                continue
+            seen = sum(dist.values())
+            left += max(1.0 - seen, LEFTOVER_FLOOR) * w / total_w
+            scale = min(1.0, (1.0 - LEFTOVER_FLOOR) / seen) * w / total_w
+            for word, p in dist.items():
+                p_star[word] += p * scale
+        backoff[prev] = -math.log(left)
         p_prev = BOUNDARY_PROB if prev == BOUNDARY else p_word.get(prev, 0.0)
-        scored.append((p_prev * pb * bonus, prev, word, bonus))
+        for word, ps in p_star.items():
+            pw = p_end if word == BOUNDARY else p_word[word]
+            bonus = math.log1p(ps / (left * pw))
+            if bonus >= MIN_BONUS:
+                scored.append((p_prev * ps * bonus, prev, word, bonus))
     kept = heapq.nlargest(a.keep, scored)
     kept.sort(key=lambda r: (r[1], r[2]))
     w = sys.stdout.write
-    w(f"# 由 scripts/build_stats.py bigram 產生（μ={mu}，{BOUNDARY} 為句首）：前詞<TAB>後詞<TAB>加分(ln)\n")
+    w(f"# 由 scripts/build_stats.py bigram 產生的內插 bigram（{BOUNDARY} 為句首與句尾）：\n")
+    w("#   前詞<TAB>後詞<TAB>加分 ln(1 + P*(後詞|前詞) / (剩餘質量 × P(後詞)))\n")
+    w("#   前詞<TAB><TAB>退避成本 -ln 剩餘質量（每個接在前詞後面的詞都要付）\n")
+    for prev in sorted(backoff):
+        if backoff[prev] >= MIN_BACKOFF:
+            w(f"{prev}\t\t{backoff[prev]:.4f}\n")
     for _, prev, word, bonus in kept:
         w(f"{prev}\t{word}\t{bonus:.4f}\n")
-    print(f"詞對 {len(kept)} 組（候選 {len(scored)} 組）", file=sys.stderr)
+    print(f"詞對 {len(kept)} 組（候選 {len(scored)} 組），退避 {len(backoff)} 個前詞", file=sys.stderr)
 
 
 HAN = re.compile(r"[^\u4e00-\u9fff]")
@@ -285,7 +332,6 @@ def main():
     lx.add_argument("--unigram-counts", help="ime-cli ngram --counts 的 unigram-counts.tsv")
     lx.add_argument("--mcbopomofo-weight", type=float, default=2.0)
     lx.add_argument("--corpus-weight", type=float, default=1.0)
-    lx.add_argument("--mu", type=float, default=0.7)
     lx.add_argument("--scale", type=float, default=0.0, help="輸出頻率的總和（預設沿用底稿詞庫）")
     bg = sub.add_parser("bigram")
     bg.add_argument("--lexicon", required=True)
@@ -294,14 +340,14 @@ def main():
     bg.add_argument("--unigram-counts", help="ime-cli ngram --counts 的 unigram-counts.tsv")
     bg.add_argument("--arpa-weight", type=float, default=3.0)
     bg.add_argument("--corpus-weight", type=float, default=3.0)
-    bg.add_argument("--mu", type=float, default=0.7)
+    bg.add_argument("--discount", type=float, default=0.75, help="語料詞對次數的絕對折扣 D")
     bg.add_argument("--keep", type=int, default=12_000_000)
     pt = sub.add_parser("ptt")
     pt.add_argument("--csv", required=True, help="Gossiping-QA-Dataset-2_0.csv")
     pt.add_argument("--exclude", action="append", default=[], help="評估檔，與其重疊的行會略過（可重複）")
     a = ap.parse_args()
-    if a.cmd != "ptt" and not 0 < a.mu < 1:
-        sys.exit("--mu 必須介於 0 與 1")
+    if a.cmd == "bigram" and not 0 <= a.discount < 2:
+        sys.exit("--discount 必須介於 0 與 2")
     {"lexicon": cmd_lexicon, "bigram": cmd_bigram, "ptt": cmd_ptt}[a.cmd](a)
 
 

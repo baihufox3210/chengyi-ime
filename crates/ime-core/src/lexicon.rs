@@ -177,6 +177,12 @@ pub trait Lexicon: Send + Sync {
         Some(f32::INFINITY)
     }
 
+    /// Back-off cost of an interpolated bigram model: `-ln` of the probability mass `prev` leaves
+    /// to the lower-order distribution, paid by every word that follows `prev`.
+    fn backoff(&self, _prev: &str) -> f32 {
+        0.0
+    }
+
     fn completions(&self, _typed: &[Syllable], _before: &str, _n: usize) -> Vec<Completion> {
         Vec::new()
     }
@@ -228,7 +234,8 @@ pub fn bigram_before(lex: &dyn Lexicon, prev: &str, after: &str) -> f32 {
 
 /// Read-only word-pair table, compact enough for millions of pairs: words are interned once and
 /// each pair is a next id inside its previous word's sorted block with an f32 bonus (8 bytes per
-/// pair, versus roughly 100 for nested string maps).
+/// pair, versus roughly 100 for nested string maps). A row with an empty next word
+/// (`prev<TAB><TAB>cost`) gives the back-off cost of `prev` instead of a pair.
 #[derive(Debug, Default)]
 pub struct PairTable {
     ids: FxHashMap<Box<str>, u32>,
@@ -236,12 +243,14 @@ pub struct PairTable {
     next: Vec<u32>,
     bonus: Vec<f32>,
     caps: Vec<Option<f32>>,
+    backoff: Vec<f32>,
 }
 
 impl PairTable {
     pub fn from_tsv(text: &str) -> Result<Self, String> {
         let mut ids: FxHashMap<Box<str>, u32> = FxHashMap::default();
         let mut rows: Vec<(u64, f32)> = Vec::new();
+        let mut backoffs: Vec<(u32, f32)> = Vec::new();
         let id = |w: &str, ids: &mut FxHashMap<Box<str>, u32>| {
             let n = ids.len() as u32;
             *ids.entry(w.into()).or_insert(n)
@@ -258,6 +267,16 @@ impl PairTable {
                 .trim()
                 .parse()
                 .map_err(|_| format!("bigram 第 {} 行加分不是數字", i + 1))?;
+            if next.is_empty() {
+                if !(w >= 0.0 && w.is_finite()) {
+                    return Err(format!(
+                        "bigram 第 {} 行退避成本必須是不小於 0 的數字",
+                        i + 1
+                    ));
+                }
+                backoffs.push((id(prev, &mut ids), w));
+                continue;
+            }
             let key = (u64::from(id(prev, &mut ids)) << 32) | u64::from(id(next, &mut ids));
             rows.push((key, w));
         }
@@ -274,12 +293,17 @@ impl PairTable {
         for i in 0..ids.len() {
             starts[i + 1] += starts[i];
         }
+        let mut backoff = vec![0.0; if backoffs.is_empty() { 0 } else { ids.len() }];
+        for (prev, w) in backoffs {
+            backoff[prev as usize] = w;
+        }
         Ok(PairTable {
             ids,
             starts,
             next: rows.iter().map(|r| r.0 as u32).collect(),
             bonus: rows.iter().map(|r| r.1).collect(),
             caps,
+            backoff,
         })
     }
 
@@ -298,6 +322,14 @@ impl PairTable {
 
     pub fn cap(&self, prev: &str) -> Option<f32> {
         self.ids.get(prev).and_then(|&a| self.caps[a as usize])
+    }
+
+    pub fn backoff(&self, prev: &str) -> f32 {
+        self.ids
+            .get(prev)
+            .and_then(|&a| self.backoff.get(a as usize))
+            .copied()
+            .unwrap_or(0.0)
     }
 
     pub fn len(&self) -> usize {
@@ -720,6 +752,10 @@ impl Lexicon for MemLexicon {
             (None, None) => None,
             (u, c) => Some(u.unwrap_or(0.0) + c.unwrap_or(0.0)),
         }
+    }
+
+    fn backoff(&self, prev: &str) -> f32 {
+        self.corpus_bigrams.backoff(prev)
     }
 }
 

@@ -300,6 +300,25 @@ fn corpus_bigrams_add_to_user_bigrams_and_survive_user_refresh() {
 }
 
 #[test]
+fn corpus_bigrams_read_back_off_rows() {
+    let base = MemLexicon::from_tsv("他\tㄊㄚ\t10\n在\tㄗㄞˋ\t10\n").unwrap();
+    let lex = base
+        .with_corpus_bigrams_tsv("他\t\t0.7\n他\t在\t0.5\n")
+        .unwrap();
+    assert!((lex.backoff("他") - 0.7).abs() < 1e-6);
+    assert!((lex.bigram("他", "在") - 0.5).abs() < 1e-6);
+    assert_eq!(lex.backoff("在"), 0.0);
+    assert_eq!(lex.bigram("他", ""), 0.0);
+    assert_eq!(
+        base.with_corpus_bigrams_tsv("他\t在\t1\n")
+            .unwrap()
+            .backoff("他"),
+        0.0
+    );
+    assert!(base.with_corpus_bigrams_tsv("他\t\t-1\n").is_err());
+}
+
+#[test]
 fn bigrams_are_looked_up_by_previous_and_next_word() {
     let base = MemLexicon::from_tsv("在\tㄗㄞˋ\t1\n").unwrap();
     let lex = base.with_bigrams(HashMap::from([(("他".into(), "在".into()), 1.5)]));

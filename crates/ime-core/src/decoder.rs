@@ -304,15 +304,15 @@ impl Decoder {
                 .into_iter()
                 .find(|e| e.text == g.text)?
                 .cost;
-            let bonus = match prev {
-                Some(p) => lex.bigram(p, &g.text),
-                None => before.bonus(lex, &g.text),
+            let link = match prev {
+                Some(p) => lex.backoff(p) - lex.bigram(p, &g.text),
+                None => -before.bonus(lex, &g.text),
             };
-            total += cost + self.cfg.segment_penalty - bonus;
+            total += cost + self.cfg.segment_penalty + link;
             prev = Some(&g.text);
         }
         if let (Some(p), Some(w)) = (prev, next) {
-            total -= lex.bigram(p, w);
+            total += lex.backoff(p) - lex.bigram(p, w);
         }
         Some(total)
     }
@@ -392,11 +392,18 @@ struct Node {
     count: usize,
     back: usize,
     cap: Option<f32>,
+    /// Back-off cost every following word pays (see [`Lexicon::backoff`]).
+    out: f32,
 }
 
 impl Node {
-    fn beats(&self, best: f32, count: usize) -> bool {
-        better(self.best, self.count, best, count)
+    /// Best cost so far plus the back-off cost of leaving this node.
+    fn exit(&self) -> f32 {
+        self.best + self.out
+    }
+
+    fn beats(&self, exit: f32, count: usize) -> bool {
+        better(self.exit(), self.count, exit, count)
     }
 }
 
@@ -414,7 +421,7 @@ impl Order {
     fn new(nodes: &[Node]) -> Order {
         let pick = |it: &mut dyn Iterator<Item = usize>| {
             it.fold(None, |acc: Option<usize>, i| match acc {
-                Some(b) if !nodes[i].beats(nodes[b].best, nodes[b].count) => Some(b),
+                Some(b) if !nodes[i].beats(nodes[b].exit(), nodes[b].count) => Some(b),
                 _ => Some(i),
             })
         };
@@ -423,7 +430,7 @@ impl Order {
         let mut capped: Vec<usize> = (0..nodes.len())
             .filter(|&i| nodes[i].cap.is_some())
             .collect();
-        let bound = |i: usize| nodes[i].best - nodes[i].cap.unwrap_or(0.0);
+        let bound = |i: usize| nodes[i].exit() - nodes[i].cap.unwrap_or(0.0);
         capped.sort_by(|&a, &b| bound(a).total_cmp(&bound(b)));
         Order { any, plain, capped }
     }
@@ -454,9 +461,11 @@ impl Lattice {
         }
     }
 
+    /// Bonus minus back-off cost for the word after the last node (subtracted from its cost).
     fn tail(&self, lex: &dyn Lexicon, n: usize, node: &Node, next: Option<&str>) -> f32 {
         match next {
-            Some(w) if n > 0 && node.cap.is_some() => lex.bigram(self.text(n, node), w),
+            Some(w) if n > 0 && node.cap.is_some() => lex.bigram(self.text(n, node), w) - node.out,
+            Some(_) if n > 0 => -node.out,
             _ => 0.0,
         }
     }
@@ -478,21 +487,21 @@ impl Lattice {
         next: &str,
     ) -> (usize, f32, usize) {
         let nodes = &self.nodes[k];
-        let mut best = order.plain.map(|i| (i, nodes[i].best, nodes[i].count));
+        let mut best = order.plain.map(|i| (i, nodes[i].exit(), nodes[i].count));
         for &i in &order.capped {
             let p = &nodes[i];
-            let bound = p.best - p.cap.unwrap_or(0.0);
+            let bound = p.exit() - p.cap.unwrap_or(0.0);
             if let Some((_, v, _)) = best
                 && bound > v + EPS
             {
                 break;
             }
-            let v = p.best - self.link(lex, before, k, p, next);
+            let v = p.exit() - self.link(lex, before, k, p, next);
             if best.is_none_or(|(_, bv, bc)| better(v, p.count, bv, bc)) {
                 best = Some((i, v, p.count));
             }
         }
-        best.unwrap_or((order.any, nodes[order.any].best, nodes[order.any].count))
+        best.unwrap_or((order.any, nodes[order.any].exit(), nodes[order.any].count))
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -522,6 +531,7 @@ impl Lattice {
                 count: 0,
                 back: usize::MAX,
                 cap: before.cap(),
+                out: 0.0,
             }];
             self.spans[0].clear();
         }
@@ -561,10 +571,11 @@ impl Lattice {
                         cost: cfg.segment_penalty,
                         locked: true,
                         span: self.spans[l.end].len(),
-                        best: pred.best + cfg.segment_penalty,
+                        best: pred.exit() + cfg.segment_penalty,
                         count: pred.count + 1,
                         back: order.any,
                         cap: lex.bigram_cap(&l.text),
+                        out: lex.backoff(&l.text),
                     };
                     self.spans[l.end].push(vec![Entry {
                         text: l.text.clone(),
@@ -611,6 +622,7 @@ impl Lattice {
                                 count: count + 1,
                                 back,
                                 cap: lex.bigram_cap(&e.text),
+                                out: lex.backoff(&e.text),
                             }
                         })
                         .collect();
@@ -780,7 +792,7 @@ impl Lattice {
                     _ if lazy => p.cap.unwrap_or(0.0),
                     _ => self.link(lex, before, node.from, p, text),
                 };
-                let g2 = g + node.cost - bonus;
+                let g2 = g + node.cost - bonus + p.out;
                 arena.push((ptr, node.from, j));
                 heap.push(Ranked {
                     cost: p.best + g2,

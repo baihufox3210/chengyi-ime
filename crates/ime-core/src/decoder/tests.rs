@@ -601,3 +601,23 @@ fn sentence_boundaries_pick_the_word_that_starts_or_ends_a_sentence() {
     let best = d.nbest_scored(&end, &bounded, &[], 1);
     assert_eq!(texts(&best[0].1), ["好", "的"]);
 }
+
+#[test]
+fn back_off_cost_is_paid_by_the_word_after() {
+    let base = lex("假乙\tㄐㄧㄚˇ ㄧˇ\t20\n甲\tㄐㄧㄚˇ\t100\n乙\tㄧˇ\t100\n");
+    let run = zh_run(&["ㄐㄧㄚˇ", "ㄧˇ"]);
+    assert_eq!(texts(&decode(&run, &base)), ["甲", "乙"]);
+    let backed = base.with_corpus_bigrams_tsv("甲\t\t2.0\n").unwrap();
+    assert_eq!(texts(&decode(&run, &backed)), ["假乙"]);
+    let d = Decoder::default();
+    let paths = d.nbest_scored(&run, &backed, &[], 2);
+    assert_eq!(texts(&paths[1].1), ["甲", "乙"]);
+    let cost = d
+        .path_cost(&paths[1].1, &backed, Before::Nothing, None)
+        .unwrap();
+    assert!((paths[1].0 - cost).abs() < 1e-4);
+    let unbacked = d
+        .path_cost(&paths[1].1, &base, Before::Nothing, None)
+        .unwrap();
+    assert!((cost - unbacked - 2.0).abs() < 1e-4);
+}
