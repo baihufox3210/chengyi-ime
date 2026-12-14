@@ -277,8 +277,8 @@ IME_LLAMA_MODEL=/usr/share/senti-ime/models/model.gguf \
 Pushing a tag `v<version>` that matches `pkgver` in `dist/arch/PKGBUILD` makes the `release` workflow build the package in an Arch Linux container and publish it with its checksum as a GitHub release:
 
 ```sh
-git tag v0.3.0
-git push origin v0.3.0
+git tag v1.0.0
+git push origin v1.0.0
 ```
 
 Running the workflow by hand from the Actions page builds the package without publishing it and keeps it as a workflow artifact. The lexicon and word-pair tables are not in the repository; the PKGBUILD downloads them from the release `data-stats-<hash>`, which holds the output of `scripts/build_stats.sh --ptt`. The older corpus tables (`data-bigram-<hash>`, `data-unigram-<hash>`) are no longer packaged.
