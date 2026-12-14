@@ -16,16 +16,16 @@ _freqwords=525f9b560de45753a5ea01069454e72e9aa541c6
 _model_repo=chengyi-di
 _model_rev=2be7348f6615f973af769b45f7f85d08d032c78f
 _model=chengyi-di-Q4_K_M
-_stats=66d527b
-_lexicon=0e8a910
+_stats=9f0b7c9
+_lexicon=f6f4f55
 source=("en_50k-${_freqwords:0:7}.txt::https://raw.githubusercontent.com/hermitdave/FrequencyWords/$_freqwords/content/2018/en/en_50k.txt"
         "$_model-${_model_rev:0:7}.gguf::https://huggingface.co/baihufox/$_model_repo/resolve/$_model_rev/$_model.gguf"
         "lexicon-$_lexicon.tsv::https://github.com/baihufox3210/chengyi-ime/releases/download/data-stats-$_stats/lexicon-$_lexicon.tsv"
         "bigram-$_stats.tsv::https://github.com/baihufox3210/chengyi-ime/releases/download/data-stats-$_stats/bigram-$_stats.tsv")
 sha256sums=('5351ff405b1126ef555791dd4d9798a48e3e9a501a9fc481a9da957752cfb458'
             '407844af936a89a8d9d946112878046c753ab2272b640fe9d60f93417df440a3'
-            '0e8a9102bc9fdf259b455b9fad4956232b65e5b204fecf9288bf94c40abf0374'
-            '66d527b2eeccb6b276979cf9857cfa64122e49e76f952b1919353fe00f3f5813')
+            'f6f4f551f7909d8d910618938730b8301fc1b668a93bbf0654e6e87a36f787dc'
+            '9f0b7c91ff1c96e17442e695a3cf36eef14db08bddb56ff567a58e87b1f4607a')
 
 _root=$(realpath "$startdir/../..")
 _march=${CHENGYI_MARCH:-native}
