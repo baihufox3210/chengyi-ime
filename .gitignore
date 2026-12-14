@@ -36,3 +36,5 @@ Thumbs.db
 /eval/lm/results/
 /eval/bench/results/
 /eval/bench/corpora/chat.txt
+
+__pycache__/
