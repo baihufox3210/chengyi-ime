@@ -97,7 +97,8 @@ uint32_t namedKey(fcitx::KeySym s) {
     case FcitxKey_Return:
     case FcitxKey_KP_Enter: return IME_KEY_ENTER;
     case FcitxKey_Escape: return IME_KEY_ESCAPE;
-    case FcitxKey_Tab: return IME_KEY_TAB;
+    case FcitxKey_Tab:
+    case FcitxKey_ISO_Left_Tab: return IME_KEY_TAB;
     case FcitxKey_Left: return IME_KEY_LEFT;
     case FcitxKey_Right: return IME_KEY_RIGHT;
     case FcitxKey_Up: return IME_KEY_UP;

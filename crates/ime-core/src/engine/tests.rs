@@ -672,6 +672,46 @@ fn shift_right_without_breaks_accepts_the_whole_ghost() {
 }
 
 #[test]
+fn tab_accepts_the_whole_ghost() {
+    let mut e = engine();
+    with_ghost(&mut e, "明天去", vec![2]);
+    assert_eq!(commits(&named(&mut e, NamedKey::Tab)), ["你明天去"]);
+    assert_eq!(e.ghost(CTX), None);
+}
+
+#[test]
+fn shift_tab_accepts_one_word_and_tab_takes_the_rest() {
+    let mut e = engine();
+    with_ghost(&mut e, "明天去吃飯", vec![2]);
+    let r = press(
+        &mut e,
+        KeyEvent {
+            mods: mods::SHIFT,
+            ..KeyEvent::named(NamedKey::Tab)
+        },
+    );
+    assert_eq!(commits(&r), ["你明天"]);
+    let r = named(&mut e, NamedKey::Tab);
+    assert!(r.handled);
+    assert_eq!(commits(&r), ["去吃飯"]);
+    assert_eq!(e.ghost(CTX), None);
+}
+
+#[test]
+fn tab_accepts_a_phrase_the_user_types_often() {
+    let mut e = engine();
+    e.set_phrases(PhraseBook::new(&["你好嗎朋友"; 3]));
+    type_str(&mut e, "su3cl3");
+    assert_eq!(commits(&named(&mut e, NamedKey::Tab)), ["你好嗎朋友"]);
+}
+
+#[test]
+fn tab_without_a_ghost_still_reaches_the_app() {
+    let mut e = engine();
+    assert!(!named(&mut e, NamedKey::Tab).handled);
+}
+
+#[test]
 fn typing_after_a_partial_accept_drops_the_rest_of_the_ghost() {
     let mut e = engine();
     with_ghost(&mut e, "明天去", vec![2]);

@@ -346,7 +346,7 @@ impl Engine {
         let empty = s.raw.is_empty();
 
         if empty && s.ghost.is_some() {
-            if key.named == NamedKey::Right {
+            if matches!(key.named, NamedKey::Right | NamedKey::Tab) {
                 return eat(self.accept_ghost(ctx, key.mods & mods::SHIFT != 0));
             }
             s.ghost = None;
@@ -432,11 +432,11 @@ impl Engine {
                 s.remove_keys(r);
                 return eat(self.changed(ctx));
             }
-            NamedKey::Tab => return eat(self.toggle_lang(ctx)),
-            NamedKey::Down => return eat(self.open_cands(ctx)),
-            NamedKey::Right if s.at_end() && s.ghost.is_some() => {
+            NamedKey::Right | NamedKey::Tab if s.at_end() && s.ghost.is_some() => {
                 return eat(self.accept_ghost(ctx, key.mods & mods::SHIFT != 0));
             }
+            NamedKey::Tab => return eat(self.toggle_lang(ctx)),
+            NamedKey::Down => return eat(self.open_cands(ctx)),
             NamedKey::Left | NamedKey::Right | NamedKey::Home | NamedKey::End => {
                 s.cursor = match key.named {
                     NamedKey::Left => s.prev_stop(),

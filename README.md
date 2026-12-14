@@ -85,12 +85,12 @@ Put the language model at `~/.local/share/chengyi-ime/models/model.gguf`. Use `c
 |---|---|
 | Zhuyin keys (Dachen) | Type Zhuyin; pressing a tone key converts the syllable to Chinese |
 | Uppercase letter | Force English |
-| `Tab` | Toggle the word before the cursor between Chinese and English; after punctuation, toggle full-width/half-width |
+| `Tab` | Accept the gray hint when one is shown at the end; otherwise toggle the word before the cursor between Chinese and English, or after punctuation toggle full-width/half-width |
 | `↓` | Open candidates (Chinese or English): with the cursor at the end it selects the word before the cursor, elsewhere the word after it. The last Chinese candidate is the Zhuyin itself (such as ㄅㄚˋ), for typing the symbols; it is not recorded in the input history. Choose with `1`–`9`, Space or `Enter`; `PageUp`/`PageDown` change page |
 | `←` `→` (in candidates) | Previous/next page; the top of the window shows "page a/b". `↑` `↓` move the highlight one by one |
 | `←` `→` `Home` `End` | Move the cursor by syllable (when candidates are closed) |
-| `→` (at the end) | Accept the gray hint |
-| `Shift` + `→` (at the end) | Accept only the next word of the gray hint; the rest stays shown |
+| `Tab` or `→` (at the end) | Accept the gray hint |
+| `Shift` + `Tab` or `Shift` + `→` (at the end) | Accept only the next word of the gray hint; the rest stays shown |
 | `Backspace` `Delete` | Delete one character at a time for converted text, one key at a time for Zhuyin and English still being typed |
 | `Enter` | Commit |
 | `Esc` | Clear the whole input |
