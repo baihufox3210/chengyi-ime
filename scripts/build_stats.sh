@@ -13,13 +13,14 @@ SUMS="a58542861974bb1284988e989c1ef3cf28a358a5461ebf57e1b21db916fd3f47  phrase.o
 0972cc95cce2fe50fb933a304305203def87e09361f0f7b9b23195cda7801a78  BPMFMappings.txt"
 
 usage() {
-    echo "用法：$0 --base 詞庫.tsv [--from 資料夾] [--ptt] [--corpus 語料.txt]... 目標目錄" >&2
+    echo "用法：$0 --base 詞庫.tsv [--from 資料夾] [--ptt] [--kn] [--corpus 語料.txt]... 目標目錄" >&2
     echo "  以 fetch_lexicon.sh 產生的新酷音詞庫為底，混合小麥注音 phrase.occ（MIT）的詞頻，" >&2
     echo "  加上新酷音 chewing_v4 bigram_p50.arpa（CC BY 4.0）與自備語料的詞對統計，" >&2
     echo "  在目標目錄寫出 lexicon.tsv 與 bigram.tsv（搭配這兩個檔時不要再設定 unigram.tsv）" >&2
     echo "  --corpus：一行一段文字的語料，可重複；# 開頭的行會略過" >&2
     echo "  --ptt：加入 PTT 八卦版問答語料（zake7749/Gossiping-Chinese-Corpus，約 60 MB），" >&2
     echo "         略過和 eval/ 評估檔重疊的行" >&2
+    echo "  --kn：有語料時，詞頻裡語料那一份改用 Kneser-Ney 接續機率（幾個不同前詞接過這個詞）" >&2
     echo "  --from 資料夾：不連網，改用該資料夾裡事先下載好的 phrase.occ、BPMFMappings.txt、bigram_p50.arpa" >&2
     echo "         （加 --ptt 時還要 Gossiping-QA-Dataset-2_0.csv）" >&2
     echo "  IME_CLI：ime-cli 執行檔（預設為 PATH 裡的 ime-cli）" >&2
@@ -34,6 +35,7 @@ usage() {
 base=
 offline=
 ptt=
+kn=
 corpora=()
 while [[ $# -gt 0 ]]; do
     case $1 in
@@ -49,6 +51,10 @@ while [[ $# -gt 0 ]]; do
         ;;
     --ptt)
         ptt=1
+        shift
+        ;;
+    --kn)
+        kn=1
         shift
         ;;
     --corpus)
@@ -105,8 +111,9 @@ bigram_args=(--arpa "$tmp/bigram_p50.arpa")
 if [[ ${#corpora[@]} -gt 0 ]]; then
     grep -hv '^#' "${corpora[@]}" |
         IME_LEXICON="$tmp/lexicon.tsv" "$ime_cli" ngram --counts "$tmp/counts" --min-count 2
-    "${stats[@]}" lexicon --base "$base" --mcbopomofo "$tmp" \
-        --unigram-counts "$tmp/counts/unigram-counts.tsv" >"$tmp/lexicon.tsv"
+    word_counts=(--unigram-counts "$tmp/counts/unigram-counts.tsv")
+    [[ -n $kn ]] && word_counts=(--continuation "$tmp/counts/bigram-counts.tsv")
+    "${stats[@]}" lexicon --base "$base" --mcbopomofo "$tmp" "${word_counts[@]}" >"$tmp/lexicon.tsv"
     bigram_args+=(--counts "$tmp/counts/bigram-counts.tsv" --unigram-counts "$tmp/counts/unigram-counts.tsv")
 fi
 "${stats[@]}" bigram --lexicon "$tmp/lexicon.tsv" "${bigram_args[@]}" >"$tmp/bigram.tsv"

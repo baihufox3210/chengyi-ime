@@ -196,6 +196,8 @@ The corpora are segmented and counted by `ime-cli ngram --counts`.
 
 Word frequencies are a weighted mix of McBopomofo and the corpus (2:1). Word-pair probabilities are a weighted mix of chewing_v4 and the corpus (3:3), interpolated as 0.7 × P(word | previous) + 0.3 × P(word). Use the two files together and leave `unigram.tsv` out, because the corpus frequencies are already in the lexicon.
 
+With `--kn`, the corpus share of the word frequencies uses Kneser-Ney continuation counts (how many different words come before a word) in place of raw counts. On these interpolation weights it measures slightly lower than raw counts (`--ptt --kn`: 83.2% / 86.5%), so it is off by default.
+
 ```sh
 scripts/fetch_lexicon.sh /tmp/senti-base
 IME_CLI=$PWD/target/release/ime-cli scripts/build_stats.sh --base /tmp/senti-base/lexicon.tsv \
