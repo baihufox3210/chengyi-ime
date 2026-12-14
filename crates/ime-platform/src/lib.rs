@@ -2,7 +2,7 @@ use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 use zeroize::Zeroizing;
 
-pub const APP: &str = "senti-ime";
+pub const APP: &str = "chengyi-ime";
 
 pub mod paths {
     use super::*;
@@ -533,8 +533,11 @@ mod tests {
         let dir = TempDir::new();
         std::fs::create_dir_all(&dir.0).unwrap();
         let full = dir.0.join("full");
-        std::fs::write(&full, b"senti").unwrap();
-        assert_eq!(mapped::MappedFile::open(&full).unwrap().as_ref(), b"senti");
+        std::fs::write(&full, b"chengyi").unwrap();
+        assert_eq!(
+            mapped::MappedFile::open(&full).unwrap().as_ref(),
+            b"chengyi"
+        );
         let empty = dir.0.join("empty");
         std::fs::write(&empty, b"").unwrap();
         assert!(

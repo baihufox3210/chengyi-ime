@@ -31,8 +31,9 @@ const SAMPLE_LEX: &str = include_str!("../../../data/zh/lexicon.sample.tsv");
 const SAMPLE_EN: &str = include_str!("../../../data/en/words.sample.txt");
 
 const SAMPLE_DATA_NOTICE: &str = "目前使用的是內建範例詞庫，只有幾十個詞，幾乎無法正常輸入。請執行 scripts/fetch_lexicon.sh 安裝完整詞庫，或改用安裝套件。";
-const HISTORY_OFF_NOTICE: &str = "輸入紀錄已停用（無法取得金鑰或開啟紀錄檔），個人詞頻不會累積。原因請看 journalctl --user -u senti-ime-daemon。";
-const FIRST_RUN_TIP: &str = "Senti 注音快速說明：按 ↓ 開啟選字；Tab 切換中英；Ctrl 加標點鍵輸入全形標點；大寫字母強制英文。";
+const HISTORY_OFF_NOTICE: &str = "輸入紀錄已停用（無法取得金鑰或開啟紀錄檔），個人詞頻不會累積。原因請看 journalctl --user -u chengyi-ime-daemon。";
+const FIRST_RUN_TIP: &str =
+    "澄意注音快速說明：按 ↓ 開啟選字；Tab 切換中英；Ctrl 加標點鍵輸入全形標點；大寫字母強制英文。";
 const TIPS_MARKER: &str = "tips-shown";
 const CONFIG_FILE: &str = "config";
 const WEIGHTS_FILE: &str = "weights.tsv";
@@ -49,7 +50,7 @@ const ADMIN_TIMEOUT: Duration = Duration::from_secs(10);
 const WORD_MAX_CHARS: usize = 6;
 
 const USAGE: &str = "\
-用法：senti-ime-daemon [選項]
+用法：chengyi-ime-daemon [選項]
 
   --lexicon FILE      中文詞庫（預設在資料目錄找 lexicon.tsv，找不到用內建範例）
   --bigram FILE       語料詞 bigram 加分（bigram.bin 或 bigram.tsv；預設在資料目錄先找
@@ -70,7 +71,7 @@ const USAGE: &str = "\
 
 macro_rules! log {
     ($($t:tt)*) => {
-        eprintln!("[senti-ime] {}", format_args!($($t)*))
+        eprintln!("[chengyi-ime] {}", format_args!($($t)*))
     };
 }
 

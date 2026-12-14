@@ -1,6 +1,6 @@
 import QtQuick
 import QtCore
-import SentiManager
+import ChengyiManager
 import QtQuick.Controls.Basic
 import QtQuick.Layouts
 
@@ -12,7 +12,7 @@ ApplicationWindow {
     minimumWidth: 720
     minimumHeight: 540
     visible: true
-    title: "Senti 注音"
+    title: "澄意注音"
     color: Theme.bg
     font.pixelSize: Theme.sizeBody
 
@@ -82,7 +82,7 @@ ApplicationWindow {
                 ColumnLayout {
                     spacing: 0
                     Text {
-                        text: "Senti 注音"
+                        text: "澄意注音"
                         color: Theme.text
                         font.pixelSize: Theme.sizeHeading
                         font.weight: Font.DemiBold

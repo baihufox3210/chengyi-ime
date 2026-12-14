@@ -1,6 +1,6 @@
 import QtQuick
 import QtQuick.Layouts
-import SentiManager
+import ChengyiManager
 
 Item {
     id: header

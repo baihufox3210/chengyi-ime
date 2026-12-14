@@ -1,5 +1,5 @@
 import QtQuick
-import SentiManager
+import ChengyiManager
 
 Rectangle {
     id: root

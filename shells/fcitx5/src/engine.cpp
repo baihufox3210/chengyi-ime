@@ -73,7 +73,7 @@ std::filesystem::path daemonConfigPath() {
     } else if (const char *home = std::getenv("HOME")) {
         base = std::filesystem::path(home) / ".config";
     }
-    return base / "senti-ime" / "config";
+    return base / "chengyi-ime" / "config";
 }
 
 bool saveAtomically(const std::filesystem::path &path, const std::string &text) {
@@ -162,21 +162,21 @@ fcitx::TextFormatFlags formatOf(uint32_t style) {
     return f;
 }
 
-class SentiCandidate : public fcitx::CandidateWord {
+class ChengyiCandidate : public fcitx::CandidateWord {
 public:
-    SentiCandidate(SentiImeEngine *engine, std::string text, int index)
+    ChengyiCandidate(ChengyiImeEngine *engine, std::string text, int index)
         : fcitx::CandidateWord(fcitx::Text(std::move(text))), engine_(engine), index_(index) {}
 
     void select(fcitx::InputContext *ic) const override { engine_->selectCandidate(ic, index_); }
 
 private:
-    SentiImeEngine *engine_;
+    ChengyiImeEngine *engine_;
     int index_;
 };
 
 }
 
-SentiImeEngine::SentiImeEngine(fcitx::Instance *instance)
+ChengyiImeEngine::ChengyiImeEngine(fcitx::Instance *instance)
     : instance_(instance), client_(ime_client_new(nullptr)) {
     reloadConfig();
     watchers_.emplace_back(instance_->watchEvent(
@@ -197,13 +197,13 @@ SentiImeEngine::SentiImeEngine(fcitx::Instance *instance)
     watchFd();
 }
 
-SentiImeEngine::~SentiImeEngine() {
+ChengyiImeEngine::~ChengyiImeEngine() {
     watchers_.clear();
     ioEvent_.reset();
     ime_client_free(client_);
 }
 
-void SentiImeEngine::reloadConfig() {
+void ChengyiImeEngine::reloadConfig() {
     for (auto *opt : {&config_.wrongTones, &config_.typoFixing}) {
         opt->setValue(opt->defaultValue());
     }
@@ -226,7 +226,7 @@ void SentiImeEngine::reloadConfig() {
     }
 }
 
-void SentiImeEngine::setConfig(const fcitx::RawConfig &raw) {
+void ChengyiImeEngine::setConfig(const fcitx::RawConfig &raw) {
     config_.load(raw, true);
     std::string text = std::string("wrong_tones = ") + onOff(*config_.wrongTones) +
                        "\ntypo_fixing = " + onOff(*config_.typoFixing) +
@@ -234,14 +234,14 @@ void SentiImeEngine::setConfig(const fcitx::RawConfig &raw) {
     saveAtomically(daemonConfigPath(), text);
 }
 
-void SentiImeEngine::notify(const std::string &text) {
+void ChengyiImeEngine::notify(const std::string &text) {
     auto *addon = instance_->addonManager().addon("notifications", true);
     if (!addon) return;
-    addon->call<fcitx::INotifications::showTip>("senti-ime-notice", "Senti 注音", "senti-ime", "Senti 注音", text,
+    addon->call<fcitx::INotifications::showTip>("chengyi-ime-notice", "澄意注音", "chengyi-ime", "澄意注音", text,
                                                 12000);
 }
 
-uint64_t SentiImeEngine::idFor(fcitx::InputContext *ic) {
+uint64_t ChengyiImeEngine::idFor(fcitx::InputContext *ic) {
     auto [it, inserted] = ids_.try_emplace(ic->uuid(), nextId_);
     if (inserted) {
         uuids_.emplace(nextId_, ic->uuid());
@@ -250,26 +250,26 @@ uint64_t SentiImeEngine::idFor(fcitx::InputContext *ic) {
     return it->second;
 }
 
-std::optional<uint64_t> SentiImeEngine::knownId(fcitx::InputContext *ic) const {
+std::optional<uint64_t> ChengyiImeEngine::knownId(fcitx::InputContext *ic) const {
     auto it = ids_.find(ic->uuid());
     if (it == ids_.end()) return std::nullopt;
     return it->second;
 }
 
-void SentiImeEngine::forget(fcitx::InputContext *ic) {
+void ChengyiImeEngine::forget(fcitx::InputContext *ic) {
     auto it = ids_.find(ic->uuid());
     if (it == ids_.end()) return;
     uuids_.erase(it->second);
     ids_.erase(it);
 }
 
-fcitx::InputContext *SentiImeEngine::find(uint64_t id) {
+fcitx::InputContext *ChengyiImeEngine::find(uint64_t id) {
     auto it = uuids_.find(id);
     if (it == uuids_.end()) return nullptr;
     return instance_->inputContextManager().findByUUID(it->second);
 }
 
-void SentiImeEngine::sendSurrounding(fcitx::InputContext *ic, uint64_t id) {
+void ChengyiImeEngine::sendSurrounding(fcitx::InputContext *ic, uint64_t id) {
     if (isPrivate(ic) || !ic->capabilityFlags().test(fcitx::CapabilityFlag::SurroundingText)) return;
     const auto &st = ic->surroundingText();
     if (!st.isValid()) return;
@@ -277,7 +277,7 @@ void SentiImeEngine::sendSurrounding(fcitx::InputContext *ic, uint64_t id) {
     apply();
 }
 
-void SentiImeEngine::activate(const fcitx::InputMethodEntry &, fcitx::InputContextEvent &event) {
+void ChengyiImeEngine::activate(const fcitx::InputMethodEntry &, fcitx::InputContextEvent &event) {
     auto *ic = event.inputContext();
     uint64_t id = idFor(ic);
     ime_focus_in(client_, id, ic->program().c_str(), capsOf(ic));
@@ -286,7 +286,7 @@ void SentiImeEngine::activate(const fcitx::InputMethodEntry &, fcitx::InputConte
     watchFd();
 }
 
-void SentiImeEngine::deactivate(const fcitx::InputMethodEntry &, fcitx::InputContextEvent &event) {
+void ChengyiImeEngine::deactivate(const fcitx::InputMethodEntry &, fcitx::InputContextEvent &event) {
     auto *ic = event.inputContext();
     if (auto id = knownId(ic)) {
         ime_focus_out(client_, *id);
@@ -297,14 +297,14 @@ void SentiImeEngine::deactivate(const fcitx::InputMethodEntry &, fcitx::InputCon
     ic->updateUserInterface(fcitx::UserInterfaceComponent::InputPanel);
 }
 
-void SentiImeEngine::reset(const fcitx::InputMethodEntry &, fcitx::InputContextEvent &event) {
+void ChengyiImeEngine::reset(const fcitx::InputMethodEntry &, fcitx::InputContextEvent &event) {
     if (auto id = knownId(event.inputContext())) {
         ime_reset(client_, *id);
         apply();
     }
 }
 
-void SentiImeEngine::keyEvent(const fcitx::InputMethodEntry &, fcitx::KeyEvent &keyEvent) {
+void ChengyiImeEngine::keyEvent(const fcitx::InputMethodEntry &, fcitx::KeyEvent &keyEvent) {
     if (keyEvent.isRelease()) return;
     auto *ic = keyEvent.inputContext();
     if (isPassword(ic)) return;
@@ -320,16 +320,16 @@ void SentiImeEngine::keyEvent(const fcitx::InputMethodEntry &, fcitx::KeyEvent &
     if (handled) keyEvent.filterAndAccept();
 }
 
-void SentiImeEngine::selectCandidate(fcitx::InputContext *ic, int index) {
+void ChengyiImeEngine::selectCandidate(fcitx::InputContext *ic, int index) {
     if (index < 0 || index >= kPageSize) return;
     ime_key(client_, idFor(ic), static_cast<uint32_t>('1' + index), IME_KEY_NONE, 0);
     apply();
     watchFd();
 }
 
-void SentiImeEngine::apply() { ime_client_drain(client_, &SentiImeEngine::onAction, this); }
+void ChengyiImeEngine::apply() { ime_client_drain(client_, &ChengyiImeEngine::onAction, this); }
 
-void SentiImeEngine::watchFd() {
+void ChengyiImeEngine::watchFd() {
     int fd = ime_client_fd(client_);
     if (fd == watchedFd_ && ioEvent_ && ioEvent_->isEnabled()) return;
     ioEvent_.reset();
@@ -345,8 +345,8 @@ void SentiImeEngine::watchFd() {
         });
 }
 
-void SentiImeEngine::onAction(void *user, const ImeAction *a) {
-    auto *self = static_cast<SentiImeEngine *>(user);
+void ChengyiImeEngine::onAction(void *user, const ImeAction *a) {
+    auto *self = static_cast<ChengyiImeEngine *>(user);
     auto *ic = self->find(a->ctx);
     if (!ic) return;
 
@@ -399,7 +399,7 @@ void SentiImeEngine::onAction(void *user, const ImeAction *a) {
             list->setLayoutHint(fcitx::CandidateLayoutHint::Vertical);
             list->setLabels({"1. ", "2. ", "3. ", "4. ", "5. ", "6. ", "7. ", "8. ", "9. "});
             for (int i = 0; i < n; ++i) {
-                list->append<SentiCandidate>(self, padToColumns(self->cands_[base + i]), i);
+                list->append<ChengyiCandidate>(self, padToColumns(self->cands_[base + i]), i);
             }
             list->setGlobalCursorIndex(sel - base);
             ic->inputPanel().setAuxUp(
@@ -413,10 +413,10 @@ void SentiImeEngine::onAction(void *user, const ImeAction *a) {
     }
 }
 
-class SentiImeFactory : public fcitx::AddonFactory {
+class ChengyiImeFactory : public fcitx::AddonFactory {
     fcitx::AddonInstance *create(fcitx::AddonManager *manager) override {
-        return new SentiImeEngine(manager->instance());
+        return new ChengyiImeEngine(manager->instance());
     }
 };
 
-FCITX_ADDON_FACTORY(SentiImeFactory);
+FCITX_ADDON_FACTORY(ChengyiImeFactory);

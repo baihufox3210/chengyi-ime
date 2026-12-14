@@ -1,5 +1,5 @@
 import QtQuick
-import SentiManager
+import ChengyiManager
 
 Rectangle {
     property bool focused: false

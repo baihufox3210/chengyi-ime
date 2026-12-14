@@ -4,8 +4,8 @@ cd "$(dirname "$0")/../.."
 [ $# -ge 2 ] || { echo "用法：eval/bench/run.sh <名稱> <model.gguf> [句數，預設 1500；0 = 不用輸入紀錄]" >&2; exit 2; }
 name="$1"; model="$2"; n="${3:-1500}"
 export IME_LLAMA_MODEL="$model"
-export IME_LEXICON="${IME_LEXICON:-/usr/share/senti-ime/lexicon.tsv}"
-export IME_ENGLISH="${IME_ENGLISH:-/usr/share/senti-ime/english.txt}"
+export IME_LEXICON="${IME_LEXICON:-/usr/share/chengyi-ime/lexicon.tsv}"
+export IME_ENGLISH="${IME_ENGLISH:-/usr/share/chengyi-ime/english.txt}"
 [ -f "$IME_LEXICON" ] || { echo "需要完整詞庫：請設定 IME_LEXICON（scripts/fetch_lexicon.sh）" >&2; exit 2; }
 out="eval/bench/results/$name"
 mkdir -p "$out"

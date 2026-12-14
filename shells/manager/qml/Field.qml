@@ -1,5 +1,5 @@
 import QtQuick
-import SentiManager
+import ChengyiManager
 import QtQuick.Controls.Basic
 
 TextField {

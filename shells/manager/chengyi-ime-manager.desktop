@@ -1,12 +1,12 @@
 [Desktop Entry]
 Type=Application
-Name=Senti 注音 個人詞庫
-Name[en]=Senti Zhuyin Personal Dictionary
+Name=澄意注音 個人詞庫
+Name[en]=Chengyi Zhuyin Personal Dictionary
 Comment=管理自動學到的詞、新增詞彙與測試輸入法
 Comment[en]=Manage learned words, add words and test the input method
-Exec=senti-ime-manager
-Icon=senti-ime
+Exec=chengyi-ime-manager
+Icon=chengyi-ime
 Terminal=false
 Categories=Utility;
 Keywords=注音;輸入法;詞庫;Zhuyin;Bopomofo;IME;
-StartupWMClass=senti-ime-manager
+StartupWMClass=chengyi-ime-manager

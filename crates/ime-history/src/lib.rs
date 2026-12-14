@@ -196,7 +196,7 @@ impl Default for PrivacyPolicy {
                 "1password",
                 "gnome-keyring",
                 "seahorse",
-                "senti-ime-manager",
+                "chengyi-ime-manager",
             ]
             .map(String::from)
             .to_vec(),

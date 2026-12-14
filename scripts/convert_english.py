@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""把 FrequencyWords 的 en_50k.txt 轉成 senti-ime 的 english.txt。
+"""把 FrequencyWords 的 en_50k.txt 轉成 chengyi-ime 的 english.txt。
 
 來源：https://github.com/hermitdave/FrequencyWords （content/2018/en/，CC-BY-SA-4.0）
 用法：convert_english.py en_50k.txt > english.txt

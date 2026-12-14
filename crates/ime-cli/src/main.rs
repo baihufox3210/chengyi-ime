@@ -463,7 +463,7 @@ fn json_str(s: &str) -> String {
 }
 
 /// stdin: keys<TAB>context ; stdout: one JSON per line with the LLM job candidates and costs
-/// (candidates[0] is the engine default). Used to build senti-ime v3 training/eval data.
+/// (candidates[0] is the engine default). Used to build chengyi-ime v3 training/eval data.
 fn jobs(ime: &Ime) -> CliResult<ExitCode> {
     // enable_llm = true so the engine emits LLM jobs; built without the llama feature, no model is loaded.
     let mut typist = Typist::new(ime, true)?;

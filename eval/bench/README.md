@@ -8,7 +8,7 @@ eval/bench/run.sh senti-v2 data/models/v2-0.26B/senti-ime-v2-0.26B-Q8_0.gguf
 python3 -I eval/bench/compare.py qwen3.5-0.8B senti-v2
 ```
 
-需要完整詞庫（`IME_LEXICON`，預設 `/usr/share/senti-ime/lexicon.tsv`）。第三個參數是輸入紀錄的句數（預設 1500，0 = 不用輸入紀錄）。
+需要完整詞庫（`IME_LEXICON`，預設 `/usr/share/chengyi-ime/lexicon.tsv`）。第三個參數是輸入紀錄的句數（預設 1500，0 = 不用輸入紀錄）。
 
 ## 指標
 

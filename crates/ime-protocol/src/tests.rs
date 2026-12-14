@@ -195,7 +195,7 @@ fn admin_frames_roundtrip() {
         Frame::AdminReply {
             id: 4,
             reply: AdminReply::Model(ModelInfo {
-                path: "/usr/share/senti-ime/models/model.gguf".into(),
+                path: "/usr/share/chengyi-ime/models/model.gguf".into(),
                 state: ModelState::Failed,
                 device: "CPU".into(),
                 error: "檔案損壞".into(),

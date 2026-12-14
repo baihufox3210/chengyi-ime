@@ -599,7 +599,10 @@ const ZY: &str = "ㄨㄤˊ ㄒㄧㄠˇ ㄇㄧㄥˊ";
 fn the_manager_test_box_is_never_recorded() {
     let dir = TempDir::new();
     let mut r = recorder(&dir);
-    assert!(!r.record(&chosen("senti-ime-manager", "敢"), true).unwrap());
+    assert!(
+        !r.record(&chosen("chengyi-ime-manager", "敢"), true)
+            .unwrap()
+    );
     assert!(r.record(&chosen("kate", "敢"), true).unwrap());
 }
 

@@ -1,0 +1,16 @@
+post_install() {
+  cat <<'EOF'
+==> 啟用 daemon（每個使用者各自執行一次）：
+      systemctl --user enable --now chengyi-ime-daemon
+==> 在 fcitx5 設定中加入「澄意注音」輸入法
+==> 可在應用程式選單搜尋「澄意注音」開啟個人詞庫管理視窗
+==> 從 senti-ime 升級時，先搬移個人資料再啟用 daemon：
+      systemctl --user disable --now senti-ime-daemon
+      mv ~/.local/share/senti-ime ~/.local/share/chengyi-ime
+      mv ~/.config/senti-ime ~/.config/chengyi-ime
+EOF
+}
+
+post_upgrade() {
+  echo '==> 重新啟動 daemon：systemctl --user restart chengyi-ime-daemon'
+}

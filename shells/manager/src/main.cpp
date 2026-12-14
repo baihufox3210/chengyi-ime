@@ -12,13 +12,13 @@ int main(int argc, char *argv[]) {
         qputenv("QT_WAYLAND_DECORATION", "adwaita");
     }
     QGuiApplication app(argc, argv);
-    app.setOrganizationName("senti-ime");
-    app.setApplicationName("senti-ime-manager");
-    app.setApplicationDisplayName(QStringLiteral("Senti 注音"));
-    app.setWindowIcon(QIcon::fromTheme("senti-ime"));
+    app.setOrganizationName("chengyi-ime");
+    app.setApplicationName("chengyi-ime-manager");
+    app.setApplicationDisplayName(QStringLiteral("澄意注音"));
+    app.setWindowIcon(QIcon::fromTheme("chengyi-ime"));
     QQuickStyle::setStyle("Basic");
 
-    const QByteArray endpoint = qgetenv("SENTI_IME_ENDPOINT");
+    const QByteArray endpoint = qgetenv("CHENGYI_IME_ENDPOINT");
     Backend backend(endpoint.isEmpty() ? nullptr : endpoint.constData());
     Models models(endpoint.isEmpty() ? nullptr : endpoint.constData());
     QQmlApplicationEngine engine;
@@ -26,7 +26,7 @@ int main(int argc, char *argv[]) {
     engine.rootContext()->setContextProperty("models", &models);
     QObject::connect(&engine, &QQmlApplicationEngine::objectCreationFailed, &app,
                      [] { QCoreApplication::exit(1); }, Qt::QueuedConnection);
-    engine.loadFromModule("SentiManager", "Main");
+    engine.loadFromModule("ChengyiManager", "Main");
     backend.refresh();
     return app.exec();
 }

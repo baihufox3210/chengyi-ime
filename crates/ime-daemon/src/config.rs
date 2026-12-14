@@ -181,7 +181,7 @@ mod tests {
 
     #[test]
     fn a_missing_file_means_defaults_without_complaint() {
-        let (s, problems) = load(Path::new("/nonexistent/senti-ime/config"));
+        let (s, problems) = load(Path::new("/nonexistent/chengyi-ime/config"));
         assert_eq!(s, Settings::default());
         assert!(problems.is_empty());
     }

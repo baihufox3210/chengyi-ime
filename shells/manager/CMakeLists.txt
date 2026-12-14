@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.21)
-project(senti-ime-manager LANGUAGES CXX)
+project(chengyi-ime-manager LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -29,15 +29,15 @@ add_custom_target(ime_client_ffi_manager ALL
   USES_TERMINAL
   COMMENT "Building ime-client-ffi")
 
-qt_add_executable(senti-ime-manager src/main.cpp src/backend.cpp src/backend.h src/session.cpp src/session.h src/models.cpp src/models.h)
-add_dependencies(senti-ime-manager ime_client_ffi_manager)
-target_include_directories(senti-ime-manager PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src" "${REPO_ROOT}/shells/fcitx5/src")
-target_compile_options(senti-ime-manager PRIVATE -Wall -Wextra)
+qt_add_executable(chengyi-ime-manager src/main.cpp src/backend.cpp src/backend.h src/session.cpp src/session.h src/models.cpp src/models.h)
+add_dependencies(chengyi-ime-manager ime_client_ffi_manager)
+target_include_directories(chengyi-ime-manager PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src" "${REPO_ROOT}/shells/fcitx5/src")
+target_compile_options(chengyi-ime-manager PRIVATE -Wall -Wextra)
 
 qt_policy(SET QTP0001 NEW)
 set_source_files_properties(qml/Theme.qml PROPERTIES QT_QML_SINGLETON_TYPE TRUE)
-qt_add_qml_module(senti-ime-manager
-  URI SentiManager
+qt_add_qml_module(chengyi-ime-manager
+  URI ChengyiManager
   VERSION 1.0
   QML_FILES
     qml/Main.qml
@@ -59,9 +59,9 @@ qt_add_qml_module(senti-ime-manager
     qml/ModelsPage.qml
     qml/TestPage.qml)
 
-target_link_libraries(senti-ime-manager PRIVATE
+target_link_libraries(chengyi-ime-manager PRIVATE
   Qt6::Core Qt6::Gui Qt6::Network Qt6::Qml Qt6::Quick Qt6::QuickControls2
   "${FFI_LIB}" pthread dl m)
 
-install(TARGETS senti-ime-manager RUNTIME DESTINATION "${CMAKE_INSTALL_BINDIR}")
-install(FILES senti-ime-manager.desktop DESTINATION "${CMAKE_INSTALL_DATADIR}/applications")
+install(TARGETS chengyi-ime-manager RUNTIME DESTINATION "${CMAKE_INSTALL_BINDIR}")
+install(FILES chengyi-ime-manager.desktop DESTINATION "${CMAKE_INSTALL_DATADIR}/applications")

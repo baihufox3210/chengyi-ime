@@ -20,17 +20,17 @@
 #include <unordered_map>
 #include <vector>
 
-FCITX_CONFIGURATION(SentiImeConfig,
+FCITX_CONFIGURATION(ChengyiImeConfig,
     fcitx::Option<bool> wrongTones{this, "WrongTones", "容許聲調打錯", true};
     fcitx::Option<bool> typoFixing{this, "TypoFixing", "鍵盤鄰近鍵容錯（按到隔壁鍵時自動修正）", false};
     fcitx::Option<int, fcitx::IntConstrain> preeditChars{
         this, "PreeditChars", "預選最多字數（超過時自動送出最前面的詞，0 為不自動送出）", 20,
         fcitx::IntConstrain(0, 50)};);
 
-class SentiImeEngine : public fcitx::InputMethodEngineV2 {
+class ChengyiImeEngine : public fcitx::InputMethodEngineV2 {
 public:
-    explicit SentiImeEngine(fcitx::Instance *instance);
-    ~SentiImeEngine() override;
+    explicit ChengyiImeEngine(fcitx::Instance *instance);
+    ~ChengyiImeEngine() override;
 
     void activate(const fcitx::InputMethodEntry &entry, fcitx::InputContextEvent &event) override;
     void deactivate(const fcitx::InputMethodEntry &entry, fcitx::InputContextEvent &event) override;
@@ -55,7 +55,7 @@ private:
     static void onAction(void *user, const ImeAction *a);
 
     fcitx::Instance *instance_;
-    SentiImeConfig config_;
+    ChengyiImeConfig config_;
     ImeClient *client_;
     int watchedFd_ = -1;
     uint64_t nextId_ = 1;

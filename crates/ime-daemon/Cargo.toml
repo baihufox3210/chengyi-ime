@@ -5,7 +5,7 @@ edition.workspace = true
 license.workspace = true
 
 [[bin]]
-name = "senti-ime-daemon"
+name = "chengyi-ime-daemon"
 path = "src/main.rs"
 
 [dependencies]

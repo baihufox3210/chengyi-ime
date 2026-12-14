@@ -1,6 +1,6 @@
 import QtQuick
 import QtQuick.Effects
-import SentiManager
+import ChengyiManager
 
 Item {
     id: root

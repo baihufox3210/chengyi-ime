@@ -230,7 +230,7 @@ impl ImeClient {
     pub fn admin(&mut self, req: AdminReq) -> Result<AdminReply, String> {
         self.last_attempt = None;
         if !self.connect(None) {
-            return Err("無法連線到輸入法服務，請確認 senti-ime-daemon 已啟動".to_string());
+            return Err("無法連線到輸入法服務，請確認 chengyi-ime-daemon 已啟動".to_string());
         }
         let id = self.next_id;
         self.next_id = self.next_id.wrapping_add(1);

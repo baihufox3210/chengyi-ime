@@ -1,5 +1,5 @@
 import QtQuick
-import SentiManager
+import ChengyiManager
 import QtQuick.Controls.Basic
 import QtQuick.Layouts
 
@@ -148,7 +148,7 @@ Item {
                 Text {
                     Layout.alignment: Qt.AlignHCenter
                     Layout.topMargin: 6
-                    text: "固定使用 Senti 注音，並以語言模型輔助選字。"
+                    text: "固定使用 澄意注音，並以語言模型輔助選字。"
                     color: Theme.textDim
                     font.pixelSize: 13
                 }

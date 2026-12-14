@@ -1,5 +1,5 @@
 import QtQuick
-import SentiManager
+import ChengyiManager
 import QtQuick.Controls.Basic
 import QtQuick.Layouts
 
@@ -264,7 +264,7 @@ Item {
                     Layout.topMargin: 6
                     horizontalAlignment: Text.AlignHCenter
                     text: backend.connected ? "在上方新增，或打字時選字組成新詞，就會出現在這裡。"
-                                            : "確認 senti-ime-daemon 已啟動後，再按上方的重新整理按鈕。"
+                                            : "確認 chengyi-ime-daemon 已啟動後，再按上方的重新整理按鈕。"
                     color: Theme.textDim
                     font.pixelSize: 13
                     wrapMode: Text.Wrap

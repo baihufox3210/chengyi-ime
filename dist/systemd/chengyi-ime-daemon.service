@@ -1,20 +1,20 @@
 [Unit]
-Description=Senti IME daemon
-Documentation=https://github.com/baihufox3210/senti-ime
+Description=Chengyi IME daemon
+Documentation=https://github.com/baihufox3210/chengyi-ime
 PartOf=graphical-session.target
 After=graphical-session.target
 
 [Service]
 Type=simple
-ExecStartPre=+/usr/bin/mkdir -p -m 700 %h/.local/share/senti-ime %h/.config/senti-ime
+ExecStartPre=+/usr/bin/mkdir -p -m 700 %h/.local/share/chengyi-ime %h/.config/chengyi-ime
 Environment=GGML_VK_DISABLE_HOST_VISIBLE_VIDMEM=1
-ExecStart=/usr/bin/senti-ime-daemon
+ExecStart=/usr/bin/chengyi-ime-daemon
 Restart=on-failure
 RestartSec=2
 NoNewPrivileges=yes
 ProtectSystem=strict
 ProtectHome=read-only
-ReadWritePaths=%h/.local/share/senti-ime %h/.config/senti-ime %t
+ReadWritePaths=%h/.local/share/chengyi-ime %h/.config/chengyi-ime %t
 ReadWritePaths=-%C/nvidia -%C/mesa_shader_cache -%C/mesa_shader_cache_db
 MemoryDenyWriteExecute=yes
 LockPersonality=yes

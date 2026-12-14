@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""把 libchewing-data 的 tsi.csv / word.csv 轉成 senti-ime 的 lexicon.tsv。
+"""把 libchewing-data 的 tsi.csv / word.csv 轉成 chengyi-ime 的 lexicon.tsv。
 
 來源：https://github.com/chewing/libchewing-data （dict/chewing/，LGPL-2.1-or-later）
 用法：convert_chewing.py tsi.csv word.csv > lexicon.tsv

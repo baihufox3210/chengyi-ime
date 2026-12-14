@@ -14,8 +14,8 @@ usage() {
     echo "  下載 libchewing-data $CHEWING（LGPL-2.1-or-later）與 FrequencyWords（CC-BY-SA-4.0）" >&2
     echo "  轉換成 lexicon.tsv 與 english.txt 後安裝" >&2
     echo "  --from 資料夾：不連網，改用該資料夾裡事先下載好的 tsi.csv、word.csv、en_50k.txt" >&2
-    echo "  未指定目錄時安裝到 \${XDG_DATA_HOME:-~/.local/share}/senti-ime" >&2
-    echo "  打包時可指定 \"\$pkgdir/usr/share/senti-ime\"" >&2
+    echo "  未指定目錄時安裝到 \${XDG_DATA_HOME:-~/.local/share}/chengyi-ime" >&2
+    echo "  打包時可指定 \"\$pkgdir/usr/share/chengyi-ime\"" >&2
     echo "  需要的檔案網址：" >&2
     echo "    $CHEWING_BASE/tsi.csv" >&2
     echo "    $CHEWING_BASE/word.csv" >&2
@@ -37,7 +37,7 @@ if [[ $# -eq 1 ]]; then
     dest=$1
     install -d -m 755 "$dest"
 else
-    dest=${XDG_DATA_HOME:-$HOME/.local/share}/senti-ime
+    dest=${XDG_DATA_HOME:-$HOME/.local/share}/chengyi-ime
     [[ -d $dest ]] || install -d -m 700 "$dest"
 fi
 

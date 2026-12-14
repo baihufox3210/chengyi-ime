@@ -1,6 +1,6 @@
 import QtQuick
 import QtQuick.Shapes
-import SentiManager
+import ChengyiManager
 
 Item {
     id: root

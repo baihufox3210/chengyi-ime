@@ -13,10 +13,10 @@
 
 namespace {
 
-constexpr auto kRepoV4 = "https://huggingface.co/baihufox/senti-ime-v4-19M/resolve/"
-                         "dcded6a6b22f745da02ea768e9a579eeb3bb2a36/";
-constexpr auto kRepoV2 = "https://huggingface.co/baihufox/senti-ime-v2-0.26B/resolve/"
-                         "4bc4ea98f2ab6f974f117e6a0219be5a5fd110d5/";
+constexpr auto kRepoDi = "https://huggingface.co/baihufox/chengyi-di/resolve/"
+                         "2be7348f6615f973af769b45f7f85d08d032c78f/";
+constexpr auto kRepoLan = "https://huggingface.co/baihufox/chengyi-lan/resolve/"
+                          "63ba3b4a1c76da3fdd767452b6083ceb09a027ac/";
 
 QString canonical(const QString &path) {
     const QString c = QFileInfo(path).canonicalFilePath();
@@ -35,15 +35,15 @@ struct CatalogItem {
 };
 
 static const std::array<CatalogItem, 5> kCatalog{{
-    {kRepoV4, "senti-ime-v4-19M-Q4_K_M.gguf", "senti-ime v4 · Q4_K_M", "速度最快、最省記憶體，套件內建的版本",
+    {kRepoDi, "chengyi-di-Q4_K_M.gguf", "滴 chengyi-di · Q4_K_M", "速度最快、最省記憶體，套件內建的版本",
      15058272, "407844af936a89a8d9d946112878046c753ab2272b640fe9d60f93417df440a3"},
-    {kRepoV4, "senti-ime-v4-19M-Q8_0.gguf", "senti-ime v4 · Q8_0", "比 Q4_K_M 更接近原始精度，大 7 MB",
+    {kRepoDi, "chengyi-di-Q8_0.gguf", "滴 chengyi-di · Q8_0", "比 Q4_K_M 更接近原始精度，大 7 MB",
      21982048, "b050f3cc1fb6e078c6954a990cc55844200e8535f4a9bbae507c37d20255f954"},
-    {kRepoV2, "senti-ime-v2-0.26B-Q4_K_M.gguf", "senti-ime v2 · Q4_K_M", "書面語與幽靈文字較準，記憶體多約 300 MB",
+    {kRepoLan, "chengyi-lan-Q4_K_M.gguf", "瀾 chengyi-lan · Q4_K_M", "書面語與幽靈文字較準，記憶體多約 300 MB",
      171187872, "e38f243c6f6549a914bfbad6db95a6060ff729b035e51247b4a14c0e4d7d64f2"},
-    {kRepoV2, "senti-ime-v2-0.26B-Q8_0.gguf", "senti-ime v2 · Q8_0", "比 Q4_K_M 更接近原始精度，稍慢",
+    {kRepoLan, "chengyi-lan-Q8_0.gguf", "瀾 chengyi-lan · Q8_0", "比 Q4_K_M 更接近原始精度，稍慢",
      282865312, "106fdc6afa1cada5dc9c57ce16e10a2365d187c1a9169de6b158652aaf27f83e"},
-    {kRepoV2, "senti-ime-v2-0.26B-BF16.gguf", "senti-ime v2 · BF16", "原始精度，最慢、最占記憶體",
+    {kRepoLan, "chengyi-lan-BF16.gguf", "瀾 chengyi-lan · BF16", "原始精度，最慢、最占記憶體",
      530529952, "f40f4fa2a19b63a428d8981c236bd16393bb53927855508b5bdfe77f353df13e"},
 }};
 
@@ -121,7 +121,7 @@ void Models::poll() {
 
 QString Models::userDir() const {
     return QStandardPaths::writableLocation(QStandardPaths::GenericDataLocation) +
-           QStringLiteral("/senti-ime/models");
+           QStringLiteral("/chengyi-ime/models");
 }
 
 QString Models::activeName() const {
@@ -136,7 +136,7 @@ void Models::scan() {
     const QString active = activePath_.isEmpty() ? QString() : canonical(activePath_);
     QStringList dirs{userDir()};
     for (const QString &d : QStandardPaths::standardLocations(QStandardPaths::GenericDataLocation))
-        dirs.append(d + QStringLiteral("/senti-ime/models"));
+        dirs.append(d + QStringLiteral("/chengyi-ime/models"));
 
     QVariantList local;
     QSet<QString> seen;

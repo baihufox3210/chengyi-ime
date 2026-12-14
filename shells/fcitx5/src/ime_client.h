@@ -1,5 +1,5 @@
-#ifndef SENTI_IME_CLIENT_H
-#define SENTI_IME_CLIENT_H
+#ifndef CHENGYI_IME_CLIENT_H
+#define CHENGYI_IME_CLIENT_H
 
 #include <stddef.h>
 #include <stdint.h>

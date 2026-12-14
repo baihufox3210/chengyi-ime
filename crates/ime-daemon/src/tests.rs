@@ -82,7 +82,7 @@ fn effects_map_to_history_events() {
 
 #[test]
 fn refuses_to_steal_a_live_endpoint() {
-    let dir = std::env::temp_dir().join(format!("senti-daemon-test-{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("chengyi-daemon-test-{}", std::process::id()));
     let ep = dir
         .join("run")
         .join("d.sock")
@@ -322,7 +322,7 @@ impl TempDir {
     fn new() -> Self {
         static N: AtomicUsize = AtomicUsize::new(0);
         TempDir(std::env::temp_dir().join(format!(
-            "senti-daemon-hist-{}-{}",
+            "chengyi-daemon-hist-{}-{}",
             std::process::id(),
             N.fetch_add(1, Ordering::Relaxed)
         )))

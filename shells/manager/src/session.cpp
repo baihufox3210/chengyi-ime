@@ -5,7 +5,7 @@
 namespace {
 
 constexpr uint64_t kCtx = 1;
-constexpr const char *kProgram = "senti-ime-manager";
+constexpr const char *kProgram = "chengyi-ime-manager";
 
 uint32_t namedOf(int key) {
     switch (key) {
@@ -55,7 +55,7 @@ int charsInBytes(const QString &text, int bytes) {
 }
 
 ImeSession::ImeSession(QObject *parent) : QObject(parent) {
-    const QByteArray endpoint = qgetenv("SENTI_IME_ENDPOINT");
+    const QByteArray endpoint = qgetenv("CHENGYI_IME_ENDPOINT");
     client_ = ime_client_new(endpoint.isEmpty() ? nullptr : endpoint.constData());
     retry_.setInterval(1000);
     connect(&retry_, &QTimer::timeout, this, [this] { watch(); });

@@ -24,13 +24,13 @@ jobs:
       - run: cargo clippy --workspace --all-targets -- -D warnings
       - run: cargo test --workspace --locked
       - run: cargo clippy --workspace --all-targets --locked --features ime-daemon/llama -- -D warnings
-      - run: scripts/fetch_lexicon.sh "$RUNNER_TEMP/senti-ime"
+      - run: scripts/fetch_lexicon.sh "$RUNNER_TEMP/chengyi-ime"
       - run: |
           cargo run --release --locked -q -p ime-cli -- eval eval/cases.tsv
           cargo run --release --locked -q -p ime-cli -- eval eval/homophones.tsv
         env:
-          IME_LEXICON: ${{ runner.temp }}/senti-ime/lexicon.tsv
-          IME_ENGLISH: ${{ runner.temp }}/senti-ime/english.txt
+          IME_LEXICON: ${{ runner.temp }}/chengyi-ime/lexicon.tsv
+          IME_ENGLISH: ${{ runner.temp }}/chengyi-ime/english.txt
 
   audit:
     runs-on: ubuntu-latest
