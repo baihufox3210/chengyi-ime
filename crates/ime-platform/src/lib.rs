@@ -64,6 +64,13 @@ pub mod paths {
             .find(|p| p.exists())
     }
 
+    pub fn find_data_any(names: &[&str]) -> Option<PathBuf> {
+        system_data_dirs()
+            .into_iter()
+            .flat_map(|d| names.iter().map(move |n| d.join(n)))
+            .find(|p| p.exists())
+    }
+
     /// daemon 監聽的位址。
     pub fn ipc_endpoint() -> String {
         #[cfg(unix)]
@@ -79,6 +86,86 @@ pub mod paths {
         #[cfg(windows)]
         {
             format!(r"\\.\pipe\{APP}")
+        }
+    }
+}
+
+pub mod mapped {
+    use std::io;
+    use std::path::Path;
+
+    pub struct MappedFile {
+        #[cfg(unix)]
+        ptr: *mut libc::c_void,
+        #[cfg(unix)]
+        len: usize,
+        #[cfg(not(unix))]
+        data: Vec<u8>,
+    }
+
+    unsafe impl Send for MappedFile {}
+    unsafe impl Sync for MappedFile {}
+
+    impl MappedFile {
+        #[cfg(unix)]
+        pub fn open(path: &Path) -> io::Result<Self> {
+            use std::os::fd::AsRawFd;
+            let file = std::fs::File::open(path)?;
+            let len = usize::try_from(file.metadata()?.len())
+                .map_err(|_| io::Error::other("檔案太大，無法映射"))?;
+            if len == 0 {
+                return Ok(MappedFile {
+                    ptr: std::ptr::null_mut(),
+                    len: 0,
+                });
+            }
+            let ptr = unsafe {
+                libc::mmap(
+                    std::ptr::null_mut(),
+                    len,
+                    libc::PROT_READ,
+                    libc::MAP_PRIVATE,
+                    file.as_raw_fd(),
+                    0,
+                )
+            };
+            if ptr == libc::MAP_FAILED {
+                return Err(io::Error::last_os_error());
+            }
+            unsafe { libc::madvise(ptr, len, libc::MADV_RANDOM) };
+            Ok(MappedFile { ptr, len })
+        }
+
+        #[cfg(not(unix))]
+        pub fn open(path: &Path) -> io::Result<Self> {
+            Ok(MappedFile {
+                data: std::fs::read(path)?,
+            })
+        }
+    }
+
+    impl AsRef<[u8]> for MappedFile {
+        fn as_ref(&self) -> &[u8] {
+            #[cfg(unix)]
+            {
+                if self.len == 0 {
+                    return &[];
+                }
+                unsafe { std::slice::from_raw_parts(self.ptr.cast::<u8>(), self.len) }
+            }
+            #[cfg(not(unix))]
+            {
+                &self.data
+            }
+        }
+    }
+
+    #[cfg(unix)]
+    impl Drop for MappedFile {
+        fn drop(&mut self) {
+            if self.len > 0 {
+                unsafe { libc::munmap(self.ptr, self.len) };
+            }
         }
     }
 }
@@ -439,6 +526,24 @@ mod tests {
         fn drop(&mut self) {
             std::fs::remove_dir_all(&self.0).ok();
         }
+    }
+
+    #[test]
+    fn mapped_files_read_back_their_bytes() {
+        let dir = TempDir::new();
+        std::fs::create_dir_all(&dir.0).unwrap();
+        let full = dir.0.join("full");
+        std::fs::write(&full, b"senti").unwrap();
+        assert_eq!(mapped::MappedFile::open(&full).unwrap().as_ref(), b"senti");
+        let empty = dir.0.join("empty");
+        std::fs::write(&empty, b"").unwrap();
+        assert!(
+            mapped::MappedFile::open(&empty)
+                .unwrap()
+                .as_ref()
+                .is_empty()
+        );
+        assert!(mapped::MappedFile::open(&dir.0.join("missing")).is_err());
     }
 
     #[test]

@@ -134,3 +134,23 @@ fn ngram_trainer_writes_unigram_corrections_and_boundary_bigrams() {
     assert!(ime_core::Lexicon::bigram(&lex, "。", "再") > 0.0);
     std::fs::remove_dir_all(dir).unwrap();
 }
+
+#[test]
+fn compiled_bigrams_load_back_through_a_mapped_file() {
+    let dir = std::env::temp_dir().join(format!("compile-bigram-test-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let tsv = dir.join("bigram.tsv");
+    let bin = dir.join("bigram.bin");
+    let text = "# t\n。\t\t0.4\n。\t再\t1.2345\n好\t再\t0.05\n";
+    std::fs::write(&tsv, text).unwrap();
+    compile_bigram(&tsv, &bin).unwrap();
+    let mapped = PairTable::load(Arc::new(MappedFile::open(&bin).unwrap())).unwrap();
+    let plain = PairTable::from_tsv(text).unwrap();
+    for (a, b) in [("。", "再"), ("好", "再"), ("再", "好")] {
+        assert_eq!(mapped.get(a, b).to_bits(), plain.get(a, b).to_bits());
+    }
+    assert_eq!(mapped.backoff("。"), 0.4);
+    std::fs::write(&tsv, "他\t在\t0.12345\n").unwrap();
+    assert!(compile_bigram(&tsv, &bin).is_err());
+    std::fs::remove_dir_all(dir).unwrap();
+}
