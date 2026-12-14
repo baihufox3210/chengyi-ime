@@ -146,12 +146,12 @@ fn switches_only_beyond_the_margin() {
 }
 
 #[test]
-fn decoder_cost_gap_raises_the_margin() {
+fn fuses_model_score_with_decoder_cost() {
     let scores = Some(vec![-28.5, -23.0, -22.0]);
     let mut j = job(&["片你的", "騙你的", "遍你的"]);
     let cases = [
         (vec![Some(10.0), Some(10.1), Some(16.0)], Some(1)),
-        (vec![Some(10.0), Some(13.5), Some(16.0)], None),
+        (vec![Some(10.0), Some(15.0), Some(17.0)], None),
         (vec![Some(10.0), Some(10.1), Some(11.0)], Some(2)),
     ];
     for (costs, want) in cases {
@@ -166,17 +166,26 @@ fn decoder_cost_gap_raises_the_margin() {
 }
 
 #[test]
-fn a_decoder_tie_lowers_the_margin() {
+fn a_small_cost_gap_needs_little_more_than_the_bias() {
     let scores = Some(vec![-20.0, -16.5]);
     let mut j = job(&["資料級", "資料集"]);
     for (costs, want) in [
         (vec![Some(0.0), Some(0.01)], Some(1)),
-        (vec![Some(0.0), Some(0.5)], None),
+        (vec![Some(0.0), Some(0.5)], Some(1)),
+        (vec![Some(0.0), Some(2.5)], None),
     ] {
         j.costs = costs;
         let (mut p, _) = scripted(scores.clone(), None);
         assert_eq!(p.run(&j).best, want, "{:?}", j.costs);
     }
+}
+
+#[test]
+fn a_cheaper_candidate_needs_less_from_the_model() {
+    let (mut p, _) = scripted(Some(vec![-20.0, -19.0]), None);
+    let mut j = job(&["甲", "乙"]);
+    j.costs = vec![Some(1.0), Some(-1.0)];
+    assert_eq!(p.run(&j).best, Some(1));
 }
 
 #[test]
