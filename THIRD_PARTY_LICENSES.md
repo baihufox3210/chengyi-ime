@@ -2,17 +2,15 @@
 
 senti-ime itself is released under the [MIT License](LICENSE). This file lists everything else that is downloaded, linked or loaded when you build, package or run it, and what each license asks of you.
 
-Last reviewed: 2026-12-13.
+Last reviewed: 2026-12-14.
 
 ## At a glance
 
 | Component | License | Ships as | Obligation when redistributing |
 |---|---|---|---|
-| [libchewing-data](https://github.com/chewing/libchewing-data) lexicon | LGPL-2.1-or-later | Data file `lexicon.tsv`, downloaded at install time | Keep the notice; the file stays replaceable by the user |
 | [FrequencyWords](https://github.com/hermitdave/FrequencyWords) word list | CC-BY-SA-4.0 | Data file `english.txt`, downloaded at install time | Credit the authors and keep the converted list under CC-BY-SA-4.0 |
 | [senti-ime-v4-19M](https://huggingface.co/baihufox/senti-ime-v4-19M) model | CC-BY-NC-SA-4.0 | Data file `model.gguf`, downloaded at install time | Non-commercial use only; credit and share alike |
-| Corpus word-pair and frequency tables | Statistics derived from ODC-By text, see below | Data files `bigram.tsv` and `unigram.tsv`, packaged with the PKGBUILD | Credit the source below |
-| Self-built statistics (`scripts/build_stats.sh`) | MIT, CC-BY-4.0 and (with `--ptt`) Apache-2.0 inputs, see below | Data files `lexicon.tsv` and `bigram.tsv`, built locally | Credit McBopomofo and libchewing-data |
+| Self-built statistics (`scripts/build_stats.sh --ptt`) | LGPL-2.1-or-later lexicon, with MIT, CC-BY-4.0 and Apache-2.0 inputs, see below | Data files `lexicon.tsv` and `bigram.tsv`, downloaded at install time from the release `data-stats-66d527b` | Keep the libchewing-data notice; credit McBopomofo, libchewing-data chewing_v4 and the Gossiping-Chinese-Corpus |
 | [llama.cpp](https://github.com/ggml-org/llama.cpp) | MIT | Statically linked into the daemon (`llama` feature) | Include the MIT notice |
 | Rust crates (151) | Permissive, see below | Statically linked into every binary | Include each crate's notice |
 | Qt 6 | LGPL-3.0 or commercial | Dynamically linked by `senti-ime-manager` | Link dynamically; allow relinking |
@@ -28,7 +26,7 @@ Nothing in the first three rows is compiled into a binary. The program reads the
 - **License**: LGPL-2.1-or-later, Copyright (c) libchewing Core Team.
 - **How it was checked**: the `dc:license` and `dc:rights` header lines of the downloaded `tsi.csv`. The repository has no separate license file.
 - **Conversion**: `scripts/convert_chewing.py` produces `lexicon.tsv`. The converted file keeps the original license.
-- **Integrity**: `scripts/fetch_lexicon.sh` and the PKGBUILD pin the tag and verify SHA-256.
+- **Integrity**: `scripts/fetch_lexicon.sh` pins the tag and verifies SHA-256. The packaged `lexicon.tsv` is the self-built one below, which starts from this lexicon and keeps its license.
 
 ### English word list
 
@@ -39,20 +37,20 @@ Nothing in the first three rows is compiled into a binary. The program reads the
 
 ### Self-built statistics
 
-- **Built by**: `scripts/build_stats.sh` and `scripts/build_stats.py`, which write `lexicon.tsv` and `bigram.tsv`. Nothing is committed; you run it yourself.
+- **Built by**: `scripts/build_stats.sh` and `scripts/build_stats.py`, which write `lexicon.tsv` and `bigram.tsv`. The files are not committed. The output of `--ptt` is published as `lexicon-0e8a910.tsv` and `bigram-66d527b.tsv` in the GitHub release `data-stats-66d527b`, which the PKGBUILD downloads, checks by SHA-256 and installs as `/usr/share/senti-ime/lexicon.tsv` and `/usr/share/senti-ime/bigram.tsv`. They hold only word frequencies and word-pair numbers, no corpus text.
 - **McBopomofo**: `Source/Data/phrase.occ` and `Source/Data/BPMFMappings.txt` from [openvanilla/McBopomofo](https://github.com/openvanilla/McBopomofo), pinned to commit `34fad82` and checked by SHA-256. MIT License, Copyright (c) 2011-2026 Mengjuei Hsieh et al. Used for word frequencies and for words the libchewing lexicon lacks.
-- **libchewing-data chewing_v4**: `dict/chewing_v4/bigram_p50.arpa` from [libchewing-data on Codeberg](https://codeberg.org/chewing/libchewing-data), pinned to commit `e5d726d`. CC BY 4.0, libchewing Core Team. Used for word-pair probabilities. Its SHA-256 is not pinned yet: the script prints the hash it downloaded so it can be filled in.
-- **PTT Gossiping corpus** (only with `--ptt`): `data/Gossiping-QA-Dataset-2_0.csv` from [zake7749/Gossiping-Chinese-Corpus](https://github.com/zake7749/Gossiping-Chinese-Corpus), pinned to commit `65b7e36` and checked by SHA-256. The repository is under the Apache License 2.0 (Kai-Chou Yang); the text itself was written by PTT users. It is downloaded at build time, never committed, and only word and word-pair counts end up in the built files. Cite the dataset (DOI 10.34740/DVS/676336) when you ship tables built with it.
+- **libchewing-data chewing_v4**: `dict/chewing_v4/bigram_p50.arpa` from [libchewing-data on Codeberg](https://codeberg.org/chewing/libchewing-data), pinned to commit `e5d726d`. CC BY 4.0, libchewing Core Team. Used for word-pair probabilities. Its SHA-256 is not pinned yet: the script prints the hash it downloaded so it can be filled in. The tables in `data-stats-66d527b` were built where Codeberg could not be reached, from the filtered copy `bigram/chewing-v4.tsv` in the [0c-ime-data](https://github.com/0c-biggo/0c-ime-data) release `bigram-20261019` (SHA-256 `67fc25d67d002bb45421ba725d9f815df829adf521e1274f5248fa52916eecec`), which keeps only the pairs of this same file whose two words are both in 0c's lexicon and is likewise CC BY 4.0, credited to libchewing-data.
+- **PTT Gossiping corpus** (only with `--ptt`): `data/Gossiping-QA-Dataset-2_0.csv` from [zake7749/Gossiping-Chinese-Corpus](https://github.com/zake7749/Gossiping-Chinese-Corpus), pinned to commit `65b7e36` and checked by SHA-256. The repository is under the Apache License 2.0 (Kai-Chou Yang); the text itself was written by PTT users. It is downloaded at build time, never committed, never packaged, and only word and word-pair counts end up in the built files. The release `data-stats-66d527b` is built with it, so this notice serves as its citation: Gossiping-Chinese-Corpus, Kai-Chou Yang, DOI 10.34740/DVS/676336, Apache License 2.0.
 - **Corpus**: whatever you pass with `--corpus`; its license decides what the resulting tables may be used for. The bundled `data/zh/corpus/placeholder-generated.txt` was generated for this repository (see its README) and is under the repository's MIT License.
 - **Libchewing lexicon**: words and readings come from the lexicon above (LGPL-2.1-or-later), so the built `lexicon.tsv` keeps that license.
 - **Obligation**: when you ship the built files, credit McBopomofo (MIT notice) and libchewing-data chewing_v4 (CC BY 4.0), and with `--ptt` the Gossiping-Chinese-Corpus (Apache-2.0 notice).
 
-### Corpus word pairs and frequency corrections
+### Older corpus word pairs and frequency corrections (no longer packaged)
 
-- **Files**: `bigram.tsv`, about 2.8 million word pairs with a log-ratio bonus (`。` marks the start or end of a sentence), and `unigram.tsv`, about 110,000 words with the log ratio between their corpus and lexicon frequencies. Both are built by `ime-cli ngram` (pairs seen at least 5 times, weight 0.8) and packaged as `/usr/share/senti-ime/bigram.tsv` and `/usr/share/senti-ime/unigram.tsv`.
+- **Files**: `bigram.tsv`, about 2.8 million word pairs with a log-ratio bonus (`。` marks the start or end of a sentence), and `unigram.tsv`, about 110,000 words with the log ratio between their corpus and lexicon frequencies. Both are built by `ime-cli ngram` (pairs seen at least 5 times, weight 0.8) and were packaged as `/usr/share/senti-ime/bigram.tsv` and `/usr/share/senti-ime/unigram.tsv`.
 - **What they contain**: only counts-derived numbers for lexicon words and pairs of them. They hold no sentences and no text from the corpus beyond the one or two words of each row.
 - **Built from**: native Traditional Chinese web text, the first two shards of [erhwenkuo/c4-chinese-zhtw](https://huggingface.co/datasets/erhwenkuo/c4-chinese-zhtw) (zh-TW C4, ODC-By 1.0, which asks for attribution).
-- **Not reproducible from this repository**: the corpus is about a gigabyte and lives outside it, so the files are not committed. They are published as assets of the GitHub releases `data-bigram-610b008` and `data-unigram-3f95c51`, which the PKGBUILD downloads and checks by SHA-256.
+- **Not reproducible from this repository**: the corpus is about a gigabyte and lives outside it, so the files are not committed. They are published as assets of the GitHub releases `data-bigram-610b008` and `data-unigram-3f95c51`, which earlier versions of the PKGBUILD downloaded. The package now uses the self-built statistics above instead.
 
 ### Language model
 

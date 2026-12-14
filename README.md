@@ -48,7 +48,7 @@ cd senti-ime/dist/arch
 makepkg -si
 ```
 
-The package contains the daemon (with llama.cpp, running on the CPU), the fcitx5 addon, the systemd user service, the Chewing lexicon and the English word list (downloaded from libchewing-data and FrequencyWords at build time and converted), and the language model senti-ime-v4-19M Q4_K_M (about 15 MB, CC-BY-NC-SA-4.0, non-commercial use only). Every download is pinned to a fixed version and verified by SHA-256.
+The package contains the daemon (with llama.cpp, running on the CPU), the fcitx5 addon, the systemd user service, the Chinese lexicon and word-pair table built by `scripts/build_stats.sh --ptt` (downloaded from the GitHub release `data-stats-66d527b`; only word frequencies and word-pair numbers, no corpus text), the English word list (downloaded from FrequencyWords at build time and converted), and the language model senti-ime-v4-19M Q4_K_M (about 15 MB, CC-BY-NC-SA-4.0, non-commercial use only). Every download is pinned to a fixed version and verified by SHA-256.
 
 ### Manual installation
 
@@ -73,6 +73,8 @@ scripts/fetch_lexicon.sh
 ```
 
 On a machine without network access, download the three files listed by `scripts/fetch_lexicon.sh --help` on another machine, copy them into one folder and run `scripts/fetch_lexicon.sh --from FOLDER`. The checksums are still verified.
+
+`scripts/fetch_lexicon.sh` installs the plain libchewing-data lexicon. For the more accurate lexicon and word pairs that the package uses, download `lexicon-0e8a910.tsv` and `bigram-66d527b.tsv` from the release [`data-stats-66d527b`](https://github.com/baihufox3210/senti-ime/releases/tag/data-stats-66d527b) and save them as `~/.local/share/senti-ime/lexicon.tsv` and `~/.local/share/senti-ime/bigram.tsv`, or build them yourself (see [Building the statistics from open sources](#building-the-statistics-from-open-sources)). Remove any older `~/.local/share/senti-ime/unigram.tsv`, because these frequencies already include the corpus.
 
 Put the language model at `~/.local/share/senti-ime/models/model.gguf`. Use `senti-ime-v4-19M-Q4_K_M.gguf` from [baihufox/senti-ime-v4-19M](https://huggingface.co/baihufox/senti-ime-v4-19M), or the larger and more accurate `senti-ime-v2-0.26B-Q4_K_M.gguf` from [baihufox/senti-ime-v2-0.26B](https://huggingface.co/baihufox/senti-ime-v2-0.26B) (both CC-BY-NC-SA-4.0, non-commercial use only). Other Qwen3.5-architecture GGUF files also load, but the ggml-org build of Qwen3.5-0.8B merges `ssm_alpha` and `ssm_beta` into a single tensor, which the bundled llama.cpp cannot load; use the unsloth build of it instead. Without a model the input method still works, just without model assistance.
 
@@ -204,18 +206,20 @@ IME_CLI=$PWD/target/release/ime-cli scripts/build_stats.sh --base /tmp/senti-bas
   --ptt ~/.local/share/senti-ime
 ```
 
+The package ships the output of this command as the release `data-stats-66d527b`. One input differs from a local run: the cloud machine that built it could not reach Codeberg, so its chewing_v4 word pairs come from the filtered copy `bigram/chewing-v4.tsv` in the 0c-ime-data release `bigram-20261019` (only pairs whose two words are both in 0c's lexicon, SHA-256 `67fc25d6…`), not from the full `bigram_p50.arpa`. A local run therefore produces slightly different tables. The `bigram.tsv` holds about 7.5 million rows (150 MB) and raises the daemon's memory use by about 200 MB compared with the older release tables.
+
 The PTT text covers conversation; news text is still missing, so add a news corpus with `--corpus` if you have one. `data/zh/corpus/placeholder-generated.txt` is a small generated placeholder for that kind of text; see [its README](data/zh/corpus/README.md).
 
 Measured with `ime-cli eval`, decoder only (no language model), whole-sentence accuracy on 2,094 Common Voice zh-TW sentences and a 141-sentence held-out set:
 
 | Data | Common Voice | Held-out |
 |---|---|---|
-| Release tables (`data-bigram-610b008`, `data-unigram-3f95c51`) | 79.8% | 80.9% |
+| Older release tables (`data-bigram-610b008`, `data-unigram-3f95c51`) | 79.8% | 80.9% |
 | `build_stats.sh` without a corpus | 81.5% | 79.4% |
 | `build_stats.sh` with the placeholder corpus | 81.4% | 83.7% |
-| `build_stats.sh --ptt` | 83.8% | 85.1% |
+| `build_stats.sh --ptt` (release `data-stats-66d527b`, shipped) | 83.8% | 85.1% |
 
-With the bundled language model (`ime-cli eval --llm`), `build_stats.sh --ptt` measures 87.5% on Common Voice and 92.9% on the held-out set.
+With the senti-ime-v2-0.26B language model (`ime-cli eval --llm`), `build_stats.sh --ptt` measures 87.5% on Common Voice and 92.9% on the held-out set. It has not been measured with senti-ime-v4-19M yet.
 
 ### History key
 
@@ -277,7 +281,7 @@ git tag v0.3.0
 git push origin v0.3.0
 ```
 
-Running the workflow by hand from the Actions page builds the package without publishing it and keeps it as a workflow artifact. The corpus tables are not in the repository; the PKGBUILD downloads them from the releases `data-bigram-<hash>` and `data-unigram-<hash>`. `ime-cli ngram` builds both from a corpus.
+Running the workflow by hand from the Actions page builds the package without publishing it and keeps it as a workflow artifact. The lexicon and word-pair tables are not in the repository; the PKGBUILD downloads them from the release `data-stats-<hash>`, which holds the output of `scripts/build_stats.sh --ptt`. The older corpus tables (`data-bigram-<hash>`, `data-unigram-<hash>`) are no longer packaged.
 
 ## License
 
@@ -286,5 +290,6 @@ The code is released under the MIT license, see [LICENSE](LICENSE). The full lis
 Data used in addition:
 
 - The Chinese lexicon is converted from [libchewing-data](https://github.com/chewing/libchewing-data), LGPL-2.1-or-later, Copyright (c) libchewing Core Team. It is not compiled into the program and is downloaded only at install or packaging time.
+- The packaged word frequencies and word pairs also use [McBopomofo](https://github.com/openvanilla/McBopomofo) word counts (MIT, Copyright (c) 2011-2026 Mengjuei Hsieh et al.), libchewing-data chewing_v4 word pairs (CC BY 4.0, libchewing Core Team) and counts from the [Gossiping-Chinese-Corpus](https://github.com/zake7749/Gossiping-Chinese-Corpus) (repository Apache-2.0, Kai-Chou Yang; text by PTT users; DOI 10.34740/DVS/676336). Only numbers derived from the corpus are shipped, never its text.
 - The English word list is converted from [FrequencyWords](https://github.com/hermitdave/FrequencyWords), CC-BY-SA-4.0, Copyright (c) Hermit Dave. It is likewise downloaded only at install or packaging time.
 - The language model [senti-ime-v4-19M](https://huggingface.co/baihufox/senti-ime-v4-19M), CC-BY-NC-SA-4.0 (non-commercial use only), distilled from [senti-ime-v2-0.26B](https://huggingface.co/baihufox/senti-ime-v2-0.26B). Both are trained from scratch and are not derived from Qwen weights.
