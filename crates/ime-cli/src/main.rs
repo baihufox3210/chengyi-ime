@@ -6,6 +6,7 @@ use std::process::ExitCode;
 
 use ime_core::decoder::{Decoder, SegKind, Segment};
 use ime_core::keymap::{Keymap, ZhuyinKey};
+use ime_core::lexicon::PairTable;
 use ime_core::llm::CompletionHint;
 use ime_core::segment::{Span, segment};
 use ime_core::syllable::{Syllable, Tone};
@@ -13,6 +14,7 @@ use ime_core::{
     Dachen, Effect, Engine, EngineConfig, EnglishLexicon, MemLexicon, english, raw_from_str,
 };
 use ime_history::{FileStore, HistoryEvent, HistoryStore};
+use ime_platform::mapped::MappedFile;
 use ime_platform::{FileKeyStore, paths};
 use ime_protocol::{Action, CtxId, KeyEvent, ShellMsg};
 use std::collections::HashMap;
@@ -54,6 +56,9 @@ const USAGE: &str = "\
                                  。代表句首／句尾）；預設 min-count 5、weight 0.8、unigram-weight 0.8、
                                  unigram-cap 4、min-bonus 0.5；--counts 改寫原始次數
                                  unigram-counts.tsv 與 bigram-counts.tsv（給 scripts/build_stats.py）
+  ime-cli compile-bigram <bigram.tsv> <bigram.bin>
+                                 把 bigram 文字檔轉成 daemon 以記憶體映射讀取的二進位檔（無損；
+                                 加分超過小數 4 位時拒絕轉換）
   ime-cli bench-lm (--corpus 檔案 | --history) [--limit N] [--out 檔案]
                                  語言模型基準：每字位元數（跨詞表可比）與同音詞判別力（需 llama 功能）；
                                  --corpus 一行一段文字；--history 用自己的輸入紀錄，只印統計
@@ -61,7 +66,8 @@ const USAGE: &str = "\
 環境變數：
   IME_LEXICON      中文詞庫路徑，未設定時使用內建範例
   IME_ENGLISH      英文字表路徑，未設定時使用內建範例
-  IME_BIGRAM       語料詞 bigram 加分檔（前詞<TAB>後詞<TAB>加分），未設定時不使用
+  IME_BIGRAM       語料詞 bigram 加分檔（前詞<TAB>後詞<TAB>加分，或 compile-bigram 產生的二進位檔），
+                   未設定時不使用
   IME_UNIGRAM      語料詞頻修正檔（詞<TAB>加分），未設定時不使用
   IME_LLAMA_MODEL  --llm 使用的 GGUF 模型
   IME_LLAMA_LOG    設定後顯示 llama.cpp 的日誌（預設靜音）
@@ -103,11 +109,11 @@ impl Ime {
                 .map_err(|e| format!("語料詞頻修正格式錯誤：{e}"))?;
         }
         if let Some(path) = std::env::var_os("IME_BIGRAM") {
-            let text = std::fs::read_to_string(&path)
+            let file = MappedFile::open(Path::new(&path))
                 .map_err(|e| format!("讀取 {} 失敗：{e}", path.to_string_lossy()))?;
-            lex = lex
-                .with_corpus_bigrams_tsv(&text)
+            let table = PairTable::load(Arc::new(file))
                 .map_err(|e| format!("語料 bigram 格式錯誤：{e}"))?;
+            lex = lex.with_corpus_bigrams(table);
         }
         let en = EnglishLexicon::from_list(&load("IME_ENGLISH", SAMPLE_EN)?)
             .map_err(|e| format!("英文字表格式錯誤：{e}"))?;
@@ -684,6 +690,24 @@ fn bench_lm(ime: &Ime, args: &[String]) -> CliResult<ExitCode> {
     Ok(ExitCode::SUCCESS)
 }
 
+fn compile_bigram(input: &Path, output: &Path) -> CliResult<ExitCode> {
+    let file =
+        MappedFile::open(input).map_err(|e| format!("讀取 {} 失敗：{e}", input.display()))?;
+    let text = std::str::from_utf8(file.as_ref())
+        .map_err(|_| format!("{} 不是 UTF-8 文字", input.display()))?;
+    let bytes: Arc<Vec<u8>> = Arc::new(PairTable::compile(text)?);
+    let table = PairTable::from_bytes(bytes.clone())?;
+    std::fs::write(output, bytes.as_slice())
+        .map_err(|e| format!("寫入 {} 失敗：{e}", output.display()))?;
+    println!(
+        "寫出 {}：{} 組詞對，{:.1} MB",
+        output.display(),
+        table.len(),
+        bytes.len() as f64 / 1e6
+    );
+    Ok(ExitCode::SUCCESS)
+}
+
 fn run() -> CliResult<ExitCode> {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let Some((cmd, rest)) = args.split_first() else {
@@ -766,6 +790,10 @@ fn run() -> CliResult<ExitCode> {
             )
         }
         "bench-lm" => bench_lm(&Ime::load()?, rest),
+        "compile-bigram" => match rest {
+            [input, output] => compile_bigram(Path::new(input), Path::new(output)),
+            _ => Err("用法：ime-cli compile-bigram <bigram.tsv> <bigram.bin>".into()),
+        },
         "ngram" => {
             let known = [
                 "--out",

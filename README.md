@@ -129,7 +129,7 @@ Daemon options (`senti-ime-daemon --help`):
 | Option | Description |
 |---|---|
 | `--lexicon FILE` | Chinese lexicon |
-| `--bigram FILE` | Corpus word-pair bonuses (optional; without it only your own word pairs are used) |
+| `--bigram FILE` | Corpus word-pair bonuses, `bigram.bin` or `bigram.tsv` (optional; without it only your own word pairs are used) |
 | `--unigram FILE` | Corpus frequency corrections (optional; without it the lexicon frequencies are used as they are) |
 | `--english FILE` | English word list |
 | `--model FILE` | GGUF language model (or the environment variable `IME_LLAMA_MODEL`). Set `IME_LLAMA_LOG` to any value to show llama.cpp's log, which is silent by default |
@@ -178,7 +178,7 @@ The daemon looks for these files in `~/.local/share/senti-ime/` and then `/usr/s
 |---|---|---|
 | `lexicon.tsv` | Chinese lexicon: `word<TAB>zhuyin<TAB>frequency` | Built-in sample (a few dozen words) |
 | `english.txt` | English word list: one word per line, optional `<TAB>frequency` | Built-in sample (a few dozen words) |
-| `bigram.tsv` | Corpus word-pair bonuses: `previous<TAB>next<TAB>bonus`, where `。` stands for the start or end of a sentence; a row with an empty next word, `previous<TAB><TAB>cost`, is the back-off cost every word after `previous` pays | Not used |
+| `bigram.bin` or `bigram.tsv` | Corpus word-pair bonuses: `previous<TAB>next<TAB>bonus`, where `。` stands for the start or end of a sentence; a row with an empty next word, `previous<TAB><TAB>cost`, is the back-off cost every word after `previous` pays. `ime-cli compile-bigram bigram.tsv bigram.bin` turns the text into a compact binary (5 bytes per pair, lossless for bonuses with up to 4 decimals) that the daemon memory-maps instead of parsing; within a directory `bigram.bin` is preferred | Not used |
 | `unigram.tsv` | Corpus frequency corrections: `word<TAB>bonus` | Not used |
 | `models/model.gguf` | Language model (unless another one is chosen in the manager) | Language model disabled |
 
@@ -208,7 +208,7 @@ IME_CLI=$PWD/target/release/ime-cli scripts/build_stats.sh --base /tmp/senti-bas
   --ptt ~/.local/share/senti-ime
 ```
 
-The package ships the output of this command as the release `data-stats-66d527b`. One input differs from a local run: the cloud machine that built it could not reach Codeberg, so its chewing_v4 word pairs come from the filtered copy `bigram/chewing-v4.tsv` in the 0c-ime-data release `bigram-20261019` (only pairs whose two words are both in 0c's lexicon, SHA-256 `67fc25d6…`), not from the full `bigram_p50.arpa`. A local run therefore produces slightly different tables. The `bigram.tsv` holds about 7.5 million rows (150 MB) and raises the daemon's memory use by about 200 MB compared with the older release tables.
+The package ships the output of this command as the release `data-stats-66d527b`. One input differs from a local run: the cloud machine that built it could not reach Codeberg, so its chewing_v4 word pairs come from the filtered copy `bigram/chewing-v4.tsv` in the 0c-ime-data release `bigram-20261019` (only pairs whose two words are both in 0c's lexicon, SHA-256 `67fc25d6…`), not from the full `bigram_p50.arpa`. A local run therefore produces slightly different tables. The `bigram.tsv` holds about 7.5 million rows (150 MB). The package converts it to a 40 MB `bigram.bin` at build time; the daemon maps it read-only, so loading takes about 0.3 seconds and no extra memory, and the pages it reads are file cache the kernel can reclaim. Parsing the text instead needs about 400 MB while loading and keeps about 55 MB more resident.
 
 The PTT text covers conversation; news text is still missing, so add a news corpus with `--corpus` if you have one. `data/zh/corpus/placeholder-generated.txt` is a small generated placeholder for that kind of text; see [its README](data/zh/corpus/README.md).
 

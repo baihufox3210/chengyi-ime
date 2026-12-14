@@ -1,5 +1,6 @@
 mod config;
 
+use ime_core::lexicon::PairTable;
 use ime_core::llm::LlmResult;
 use ime_core::phrases::PhraseBook;
 use ime_core::privacy;
@@ -7,6 +8,7 @@ use ime_core::segment::Costs;
 use ime_core::syllable::{Syllable, Tone};
 use ime_core::{Dachen, Effect, Engine, EngineConfig, EnglishLexicon, MemLexicon};
 use ime_history::{FileStore, HistoryEvent, PrivacyPolicy, Recorder};
+use ime_platform::mapped::MappedFile;
 use ime_platform::{FileKeyStore, harden_process, paths, transport};
 use ime_predictor::{
     LanguageModel, NullModel, Predictor, PredictorConfig, PredictorHandle, PredictorWorker,
@@ -50,7 +52,8 @@ const USAGE: &str = "\
 用法：senti-ime-daemon [選項]
 
   --lexicon FILE      中文詞庫（預設在資料目錄找 lexicon.tsv，找不到用內建範例）
-  --bigram FILE       語料詞 bigram 加分（預設在資料目錄找 bigram.tsv，找不到就不用）
+  --bigram FILE       語料詞 bigram 加分（bigram.bin 或 bigram.tsv；預設在資料目錄先找
+                      bigram.bin 再找 bigram.tsv，找不到就不用）
   --unigram FILE      語料詞頻修正（預設在資料目錄找 unigram.tsv，找不到就不用）
   --english FILE      英文字表（預設在資料目錄找 english.txt，找不到用內建範例）
   --model FILE        GGUF 語言模型（需 llama 功能；也可用 IME_LLAMA_MODEL，
@@ -155,20 +158,21 @@ fn load_text(explicit: Option<&Path>, name: &str, fallback: &str) -> io::Result<
         .map_err(|e| io::Error::new(e.kind(), format!("讀取 {} 失敗：{e}", path.display())))
 }
 
-/// Corpus word-pair bonuses are optional: without `bigram.tsv` the decoder uses only the user's
-/// own pairs. A file that is present but malformed is an error, like a malformed lexicon.
+/// Corpus word-pair bonuses are optional: without `bigram.bin` or `bigram.tsv` the decoder uses
+/// only the user's own pairs. A file that is present but malformed is an error, like a malformed
+/// lexicon. The binary form stays memory-mapped, so only the pages that lookups touch are resident.
 fn with_corpus_bigrams(lex: MemLexicon, explicit: Option<&Path>) -> io::Result<MemLexicon> {
     let Some(path) = explicit
         .map(Path::to_path_buf)
-        .or_else(|| paths::find_data("bigram.tsv"))
+        .or_else(|| paths::find_data_any(&["bigram.bin", "bigram.tsv"]))
     else {
-        log!("找不到 bigram.tsv，不使用語料詞組搭配");
+        log!("找不到 bigram.bin 或 bigram.tsv，不使用語料詞組搭配");
         return Ok(lex);
     };
-    let text = std::fs::read_to_string(&path)
+    let file = MappedFile::open(&path)
         .map_err(|e| io::Error::new(e.kind(), format!("讀取 {} 失敗：{e}", path.display())))?;
-    lex.with_corpus_bigrams_tsv(&text)
-        .map_err(|e| invalid("語料詞組搭配", e))
+    let table = PairTable::load(Arc::new(file)).map_err(|e| invalid("語料詞組搭配", e))?;
+    Ok(lex.with_corpus_bigrams(table))
 }
 
 fn with_corpus_unigrams(lex: MemLexicon, explicit: Option<&Path>) -> io::Result<MemLexicon> {
