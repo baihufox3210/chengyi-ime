@@ -156,7 +156,7 @@ fn compiled_bigrams_load_back_through_a_mapped_file() {
     let bin = dir.join("bigram.bin");
     let text = "# t\n。\t\t0.4\n。\t再\t1.2345\n好\t再\t0.05\n";
     std::fs::write(&tsv, text).unwrap();
-    compile_bigram(&tsv, &bin).unwrap();
+    assert_eq!(compile_bigram(&tsv, &bin).unwrap(), ExitCode::SUCCESS);
     let mapped = PairTable::load(Arc::new(MappedFile::open(&bin).unwrap())).unwrap();
     let plain = PairTable::from_tsv(text).unwrap();
     for (a, b) in [("。", "再"), ("好", "再"), ("再", "好")] {
