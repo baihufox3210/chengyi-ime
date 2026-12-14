@@ -1,0 +1,70 @@
+# Development
+
+```sh
+cargo test --workspace
+cargo clippy --workspace --all-targets -- -D warnings
+cargo fmt --check
+```
+
+Model tests need a GGUF file:
+
+```sh
+IME_LLAMA_MODEL=$PWD/dist/arch/chengyi-di-Q4_K_M-2be7348.gguf \
+  cargo test --release -p ime-predictor --features llama -- --ignored --test-threads=1
+```
+
+## Layout
+
+| Path | Content |
+|---|---|
+| `crates/ime-protocol` | Wire protocol between the daemon and the shells |
+| `crates/ime-core` | Zhuyin parsing, mixed-language segmentation, sentence decoding, input engine |
+| `crates/ime-predictor` | Model scoring and ghost text (`llama` enables llama.cpp, `vulkan` adds GPU) |
+| `crates/ime-history` | Encrypted history and personal word frequencies |
+| `crates/ime-platform` | Paths, IPC, key storage |
+| `crates/ime-daemon` | Background service |
+| `crates/ime-client-ffi` | C ABI for the shells |
+| `crates/ime-cli` | Decode, list candidates, run evals |
+| `shells/fcitx5` | fcitx5 addon (C++) |
+| `shells/manager` | Manager window (Qt 6 / QML) |
+
+## ime-cli
+
+`ime-cli` reads `IME_LEXICON`, `IME_ENGLISH`, `IME_BIGRAM` and `IME_UNIGRAM` (both optional), `IME_LLAMA_MODEL` for `--llm` and `IME_LLAMA_LOG` for llama.cpp's log. `IME_SWITCH_BIAS`, `IME_COST_WEIGHT`, `IME_SWITCH_MARGIN` and `IME_GHOST_MIN_PROB` override model weights and thresholds (see `ime-cli --help`).
+
+```sh
+IME_LEXICON=~/.local/share/chengyi-ime/lexicon.tsv cargo run -p ime-cli -- nbest 3 su3cl3
+```
+
+### Evals
+
+Eval files are `keys<TAB>expected[<TAB>text before the cursor]`. `eval/cases.tsv` and `eval/homophones.tsv` hold passing cases that guard against regressions; `eval/hard.tsv` holds everyday sentences the decoder alone still gets wrong. Add `--llm` to run the full engine with the model.
+
+```sh
+IME_LEXICON=/usr/share/chengyi-ime/lexicon.tsv IME_ENGLISH=/usr/share/chengyi-ime/english.txt \
+IME_LLAMA_MODEL=/usr/share/chengyi-ime/models/model.gguf \
+  cargo run --release -p ime-cli --features vulkan -- eval --llm eval/hard.tsv
+```
+
+Model benchmarks live in [`eval/lm`](../eval/lm/README.md) and [`eval/bench`](../eval/bench/README.md).
+
+### Replay your own typing
+
+`replay` decrypts your local history, turns each committed sentence back into Dachen keys, types it again and prints totals only. `--llm` also counts sentences the model fixed or broke; `--show` prints the misses to the terminal. History keeps Chinese words only, so text around English and punctuation is joined.
+
+```sh
+IME_LEXICON=/usr/share/chengyi-ime/lexicon.tsv IME_ENGLISH=/usr/share/chengyi-ime/english.txt \
+IME_LLAMA_MODEL=/usr/share/chengyi-ime/models/model.gguf \
+  cargo run --release -p ime-cli --features vulkan -- replay --llm
+```
+
+## Releases
+
+Pushing a tag `v<version>` that matches `pkgver` in `dist/arch/PKGBUILD` builds the package in an Arch container and publishes it with `SHA256SUMS`:
+
+```sh
+git tag v1.1.0
+git push origin v1.1.0
+```
+
+Running the `release` workflow by hand builds without publishing and keeps the package as an artifact. The lexicon and word-pair tables are not in the repository; the PKGBUILD downloads them from the release `data-stats-<hash>` (see [data.md](data.md)).
