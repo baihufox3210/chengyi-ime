@@ -77,6 +77,14 @@ impl CtxState {
     }
 
     pub(super) fn learned_words(&self, lex: &dyn Lexicon) -> Vec<(String, String)> {
+        self.learned_words_in(&self.segments, lex)
+    }
+
+    pub(super) fn learned_words_in(
+        &self,
+        segments: &[Segment],
+        lex: &dyn Lexicon,
+    ) -> Vec<(String, String)> {
         let mut out = Vec::new();
         let mut flush = |run: &mut Vec<&Segment>| {
             let text: String = run.iter().map(|g| g.text.as_str()).collect();
@@ -96,7 +104,7 @@ impl CtxState {
             out.push((zhuyin.join(" "), text));
         };
         let mut run = Vec::new();
-        for g in &self.segments {
+        for g in segments {
             if g.kind == SegKind::Zh && !g.pending && g.locked && !is_zhuyin_text(&g.text) {
                 run.push(g);
             } else {

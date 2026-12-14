@@ -16,15 +16,24 @@ use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 use std::sync::Arc;
 
+mod slide;
 mod state;
 mod window;
 
+use slide::*;
 use state::*;
 use window::*;
 
 #[derive(Debug, Clone)]
 pub struct EngineConfig {
+    /// Hard cap on the keys kept in the preedit; past it leading words are committed even when
+    /// the cursor is not at the end.
     pub max_raw_keys: usize,
+    /// How many characters the preedit holds while typing at its end. Once a key makes it longer,
+    /// the fewest whole leading words that bring it back within the limit are committed, so the
+    /// preedit slides along instead of being cut off. ASCII counts as half a character; 0 turns
+    /// sliding off.
+    pub preedit_chars: usize,
     pub context_chars: usize,
     pub costs: Costs,
     pub enable_llm: bool,
@@ -39,6 +48,7 @@ impl Default for EngineConfig {
     fn default() -> Self {
         EngineConfig {
             max_raw_keys: 80,
+            preedit_chars: PREEDIT_CHARS,
             context_chars: 400,
             costs: Costs::default(),
             enable_llm: true,
@@ -109,6 +119,7 @@ const WORD_COMPLETION_CONF: f32 = 0.15;
 const WORD_KEYS_PER_SYLLABLE: f32 = 3.0;
 const WORD_ATTENTION: f32 = 0.5;
 const WORD_TAIL_SEGMENTS: usize = 3;
+const PREEDIT_CHARS: usize = 8;
 
 fn rejected(reverted: &HashMap<(String, String), u32>, original: &str, corrected: &str) -> bool {
     reverted
@@ -347,7 +358,7 @@ impl Engine {
                 hint: LangHint::Auto,
             });
             s.last_auto = None;
-            return eat(self.changed(ctx));
+            return eat(self.typed(ctx));
         }
         if key.mods & (mods::CTRL | mods::ALT | mods::SUPER) != 0 {
             return if empty {
@@ -454,16 +465,37 @@ impl Engine {
         };
         s.insert_key(RawKey { ch: c, hint });
         s.last_auto = None;
+        eat(self.typed(ctx))
+    }
 
-        if s.raw.len() > self.cfg.max_raw_keys {
-            let mut acts = self.commit_prefix(ctx);
-            if acts.is_empty() {
-                return eat(self.commit(ctx, None));
-            }
-            acts.extend(self.changed(ctx));
-            return eat(acts);
+    /// After a key is inserted: slide the preedit when it has grown past `preedit_chars` (cursor
+    /// at the end) or past `max_raw_keys` (anywhere), committing whole leading words.
+    fn typed(&mut self, ctx: CtxId) -> Vec<Action> {
+        let (max_chars, max_keys) = (self.cfg.preedit_chars, self.cfg.max_raw_keys);
+        let s = self.ctxs.get_mut(&ctx).unwrap();
+        Self::recompute(s, &*self.keymap, &*self.lex, &self.en, &self.cfg.costs);
+        let mut cut = None;
+        if max_chars > 0 && s.at_end() && width(s, &s.segments) > 2 * max_chars {
+            cut = slide_cut(s, |rest| width(s, rest) <= 2 * max_chars);
         }
-        eat(self.changed(ctx))
+        if cut.is_none() && s.raw.len() > max_keys {
+            cut = slide_cut(s, |rest| {
+                rest.first()
+                    .is_none_or(|g| s.raw.len() - g.raw.start <= max_keys)
+            });
+            if cut.is_none() {
+                cut = s.segments.len().checked_sub(1).filter(|&n| n > 0);
+                if cut.is_none() {
+                    return self.commit(ctx, None);
+                }
+            }
+        }
+        let Some(n) = cut else {
+            return self.refresh(ctx, false);
+        };
+        let mut acts = self.commit_leading(ctx, n);
+        acts.extend(self.changed(ctx));
+        acts
     }
 
     fn english_cands(raw: Range<usize>, items: Vec<String>) -> impl Iterator<Item = Candidate> {
@@ -746,11 +778,17 @@ impl Engine {
     }
 
     fn changed(&mut self, ctx: CtxId) -> Vec<Action> {
+        self.refresh(ctx, true)
+    }
+
+    fn refresh(&mut self, ctx: CtxId, recompute: bool) -> Vec<Action> {
         let s = self.ctxs.get_mut(&ctx).unwrap();
         s.generation += 1;
         s.refined = 0;
         s.ghost = None;
-        Self::recompute(s, &*self.keymap, &*self.lex, &self.en, &self.cfg.costs);
+        if recompute {
+            Self::recompute(s, &*self.keymap, &*self.lex, &self.en, &self.cfg.costs);
+        }
         if self.cfg.enable_llm && s.record() && !s.raw.is_empty() {
             let mut job = Self::make_job(ctx, s, &*self.lex, &self.en, self.cfg.max_llm_candidates);
             if job.want_prediction
@@ -1224,18 +1262,19 @@ impl Engine {
         actions
     }
 
-    fn commit_prefix(&mut self, ctx: CtxId) -> Vec<Action> {
+    /// Commits the first `n` segments (whole words, as last decoded) and keeps the rest composing,
+    /// with the committed text appended to the context so the decoder and the model read on.
+    fn commit_leading(&mut self, ctx: CtxId, n: usize) -> Vec<Action> {
         let s = self.ctxs.get_mut(&ctx).unwrap();
-        Self::recompute(s, &*self.keymap, &*self.lex, &self.en, &self.cfg.costs);
-        let Some((last, prefix)) = s.segments.split_last() else {
+        let n = n.min(s.segments.len());
+        let Some(end) = s.segments[..n].last().map(|g| g.raw.end) else {
             return vec![];
         };
-        if prefix.is_empty() {
-            return vec![];
-        }
-        let cut = last.raw.start;
+        let prefix = &s.segments[..n];
         let text: String = prefix.iter().map(|g| s.seg_text(g)).collect();
         let words = s.words(prefix);
+        let learned = s.learned_words_in(prefix, &*self.lex);
+        let cut = end;
         s.raw.drain(..cut);
         s.cursor = s.cursor.saturating_sub(cut);
         s.overrides = s
@@ -1244,11 +1283,27 @@ impl Engine {
             .filter(|((b, _), _)| *b >= cut)
             .map(|((b, e), o)| ((b - cut, e - cut), o))
             .collect();
+        s.segments.drain(..n);
+        for g in &mut s.segments {
+            g.raw = g.raw.start - cut..g.raw.end - cut;
+        }
         s.last_auto = None;
         s.cand = None;
         s.decoder.invalidate();
         s.context.push_committed(&text);
         let (program, record) = s.meta();
+        for (zhuyin, word) in learned {
+            self.effects.push(Effect::WordLearned {
+                ctx,
+                program: program.clone(),
+                zhuyin,
+                text: word,
+                record,
+            });
+        }
+        if text.is_empty() {
+            return vec![];
+        }
         self.effects.push(Effect::Committed {
             ctx,
             program,

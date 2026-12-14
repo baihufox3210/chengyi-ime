@@ -14,7 +14,7 @@ use ime_core::{
 };
 use ime_history::{FileStore, HistoryEvent, HistoryStore};
 use ime_platform::{FileKeyStore, paths};
-use ime_protocol::{CtxId, KeyEvent, ShellMsg};
+use ime_protocol::{Action, CtxId, KeyEvent, ShellMsg};
 use std::collections::HashMap;
 use std::sync::Arc;
 
@@ -68,7 +68,8 @@ const USAGE: &str = "\
   IME_SWITCH_BIAS     覆寫非第一候選要多贏過的語言模型分數（nats）
   IME_COST_WEIGHT     覆寫融合時解碼成本差的權重
   IME_SWITCH_MARGIN   覆寫沒有解碼成本時的語言模型切換門檻
-  IME_GHOST_MIN_PROB  覆寫幽靈文字的機率門檻";
+  IME_GHOST_MIN_PROB  覆寫幽靈文字的機率門檻
+  IME_PREEDIT_CHARS   覆寫預選最多保留的字數（超過就送出最前面的詞；0 = 不滑動）";
 
 const GHOST_USAGE: &str = "用法：ime-cli ghost-replay [--no-phrases] [--no-model] [--complete 信心門檻 [--complete-first]] [--first N] [--out 檔案]";
 
@@ -110,10 +111,17 @@ impl Ime {
         }
         let en = EnglishLexicon::from_list(&load("IME_ENGLISH", SAMPLE_EN)?)
             .map_err(|e| format!("英文字表格式錯誤：{e}"))?;
+        let mut cfg = EngineConfig::default();
+        if let Some(n) = std::env::var("IME_PREEDIT_CHARS")
+            .ok()
+            .and_then(|v| v.parse::<usize>().ok())
+        {
+            cfg.preedit_chars = n;
+        }
         Ok(Ime {
             lex: Arc::new(lex),
             en: Arc::new(en),
-            cfg: EngineConfig::default(),
+            cfg,
         })
     }
 
@@ -139,6 +147,18 @@ impl Ime {
         self.decoder()
             .nbest_scored(&self.spans(keys), &*self.lex, &[], k)
     }
+}
+
+/// Text the engine committed in these actions; with the preedit sliding along, a long sentence is
+/// partly committed before its last key, so the result is that text followed by the composition.
+fn committed(actions: &[Action]) -> String {
+    actions
+        .iter()
+        .filter_map(|a| match a {
+            Action::Commit(t) => Some(t.as_str()),
+            _ => None,
+        })
+        .collect()
 }
 
 struct Typist {
@@ -183,11 +203,13 @@ impl Typist {
                 cursor: u32::try_from(context.len()).unwrap_or(u32::MAX),
             });
         }
+        let mut done = String::new();
         for c in keys.chars() {
-            self.engine.handle(ShellMsg::Key {
+            let r = self.engine.handle(ShellMsg::Key {
                 ctx,
                 key: KeyEvent::char(c),
             });
+            done.push_str(&committed(&r.actions));
         }
         let job = self
             .engine
@@ -198,7 +220,7 @@ impl Typist {
                 Effect::Llm(job) if job.ctx == ctx => Some(job),
                 _ => None,
             });
-        let out = self.engine.composition(ctx);
+        let out = done + &self.engine.composition(ctx);
         self.engine.handle(ShellMsg::Destroy { ctx });
         (out, job)
     }
@@ -224,11 +246,13 @@ impl Typist {
             });
         }
         let mut steps = Vec::new();
+        let mut done = String::new();
         for c in keys.chars() {
-            self.engine.handle(ShellMsg::Key {
+            let r = self.engine.handle(ShellMsg::Key {
                 ctx,
                 key: KeyEvent::char(c),
             });
+            done.push_str(&committed(&r.actions));
             let job = self
                 .engine
                 .take_effects()
@@ -249,7 +273,7 @@ impl Typist {
             };
             steps.push((
                 c,
-                self.engine.composition(ctx),
+                format!("{done}{}", self.engine.composition(ctx)),
                 cands,
                 best,
                 self.engine.ghost(ctx),
@@ -274,11 +298,13 @@ impl Typist {
                 cursor: u32::try_from(context.len()).unwrap_or(u32::MAX),
             });
         }
+        let mut done = String::new();
         for c in keys.chars() {
-            self.engine.handle(ShellMsg::Key {
+            let r = self.engine.handle(ShellMsg::Key {
                 ctx,
                 key: KeyEvent::char(c),
             });
+            done.push_str(&committed(&r.actions));
         }
         let job = self
             .engine
@@ -292,7 +318,9 @@ impl Typist {
         #[cfg(feature = "llama")]
         if let (Some(mut job), Some(p)) = (job, self.predictor.as_mut()) {
             loop {
-                self.engine.apply_llm(p.run(&job));
+                if let Some(acts) = self.engine.apply_llm(p.run(&job)) {
+                    done.push_str(&committed(&acts));
+                }
                 let next = self
                     .engine
                     .take_effects()
@@ -310,7 +338,7 @@ impl Typist {
         }
         #[cfg(not(feature = "llama"))]
         drop(job);
-        let out = self.engine.composition(ctx);
+        let out = done + &self.engine.composition(ctx);
         self.engine.handle(ShellMsg::Destroy { ctx });
         out
     }

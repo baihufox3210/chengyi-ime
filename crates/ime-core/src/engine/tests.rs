@@ -1667,3 +1667,117 @@ fn llm_candidates_leave_out_the_syllable_being_typed() {
         job.candidates
     );
 }
+
+/// Types `keys` one at a time, returning everything committed along the way.
+fn type_collect(e: &mut Engine, keys: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    for c in keys.chars() {
+        let r = press(e, KeyEvent::char(c));
+        out.extend(commits(&r).into_iter().map(String::from));
+    }
+    out
+}
+
+#[test]
+fn preedit_slides_by_whole_leading_words_once_it_passes_the_limit() {
+    let mut e = engine();
+    let sent = type_collect(&mut e, "su3cl3su3cl3su3cl3su3cl3");
+    assert!(sent.is_empty());
+    assert_eq!(e.composition(CTX), "你好你好你好你好");
+    // The first key of the ninth character pushes the preedit past eight: the first word goes.
+    let r = press(&mut e, KeyEvent::char('s'));
+    assert_eq!(commits(&r), ["你好"]);
+    assert_eq!(e.composition(CTX), "你好你好你好s");
+    let rest = type_collect(&mut e, "u3cl3su3cl3");
+    assert_eq!(rest, ["你好"]);
+    assert_eq!(e.composition(CTX), "你好你好你好你好");
+    assert!(e.ctxs[&CTX].context.text().ends_with("你好你好"));
+}
+
+#[test]
+fn sliding_commits_a_whole_word_rather_than_its_first_character() {
+    let lex_src = "謝謝你\tㄒㄧㄝˋ ㄒㄧㄝˋ ㄋㄧˇ\t500\n謝\tㄒㄧㄝˋ\t10\n你\tㄋㄧˇ\t10\n好\tㄏㄠˇ\t10\n你好\tㄋㄧˇ ㄏㄠˇ\t50\n";
+    let mut e = engine_with(
+        lex_src,
+        EngineConfig {
+            word_completion: None,
+            ..EngineConfig::default()
+        },
+    );
+    let sent = type_collect(&mut e, "vu,4vu,4su3cl3su3cl3su3cl3s");
+    assert_eq!(sent, ["謝謝你"]);
+    assert_eq!(e.composition(CTX), "好你好你好s");
+}
+
+#[test]
+fn characters_picked_together_go_out_together() {
+    let mut e = engine_with(
+        LEX_SPLIT,
+        EngineConfig {
+            word_completion: None,
+            ..EngineConfig::default()
+        },
+    );
+    type_str(&mut e, "su3cl3");
+    named(&mut e, NamedKey::Home);
+    named(&mut e, NamedKey::Down);
+    press(&mut e, KeyEvent::char('1'));
+    named(&mut e, NamedKey::Down);
+    press(&mut e, KeyEvent::char('1'));
+    assert!(e.ctxs[&CTX].segments.iter().take(2).all(|g| g.locked));
+    named(&mut e, NamedKey::End);
+    let sent = type_collect(&mut e, "su3cl3su3cl3su3cl3s");
+    assert_eq!(sent, ["你好"]);
+}
+
+#[test]
+fn typing_inside_the_preedit_does_not_slide() {
+    let mut e = engine();
+    type_str(&mut e, "su3cl3su3cl3su3cl3su3cl3");
+    named(&mut e, NamedKey::Left);
+    let sent = type_collect(&mut e, "su3");
+    assert!(sent.is_empty());
+    assert_eq!(e.composition(CTX).chars().count(), 9);
+}
+
+#[test]
+fn zero_preedit_chars_keeps_the_whole_sentence_composing() {
+    let mut e = engine_with(
+        LEX,
+        EngineConfig {
+            preedit_chars: 0,
+            word_completion: None,
+            ..EngineConfig::default()
+        },
+    );
+    let sent = type_collect(&mut e, &"su3cl3".repeat(8));
+    assert!(sent.is_empty());
+    assert_eq!(e.composition(CTX), "你好".repeat(8));
+}
+
+#[test]
+fn english_counts_half_and_a_space_goes_out_with_the_word_before_it() {
+    let mut e = engine_en();
+    let sent = type_collect(&mut e, "su3cl3 Hello World");
+    assert!(sent.is_empty(), "{sent:?}");
+    let sent = type_collect(&mut e, "su3");
+    assert_eq!(sent, ["你好 "]);
+    assert!(e.composition(CTX).starts_with("Hello World"));
+}
+
+#[test]
+fn the_key_cap_commits_only_the_words_needed() {
+    let mut e = engine_with(
+        LEX,
+        EngineConfig {
+            max_raw_keys: 12,
+            preedit_chars: 0,
+            word_completion: None,
+            ..EngineConfig::default()
+        },
+    );
+    type_str(&mut e, "su3cl3su3cl3");
+    let sent = type_collect(&mut e, "s");
+    assert_eq!(sent, ["你好"]);
+    assert_eq!(e.composition(CTX), "你好s");
+}

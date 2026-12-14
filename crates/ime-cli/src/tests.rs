@@ -134,3 +134,16 @@ fn ngram_trainer_writes_unigram_corrections_and_boundary_bigrams() {
     assert!(ime_core::Lexicon::bigram(&lex, "。", "再") > 0.0);
     std::fs::remove_dir_all(dir).unwrap();
 }
+
+#[test]
+fn a_long_sentence_comes_back_whole_though_its_start_was_committed_early() {
+    let ime = Ime {
+        lex: Arc::new(
+            MemLexicon::from_tsv("你\tㄋㄧˇ\t10\n好\tㄏㄠˇ\t10\n你好\tㄋㄧˇ ㄏㄠˇ\t50\n").unwrap(),
+        ),
+        en: Arc::new(EnglishLexicon::default()),
+        cfg: EngineConfig::default(),
+    };
+    let mut typist = Typist::new(&ime, false).unwrap();
+    assert_eq!(typist.convert(&"su3cl3".repeat(7), ""), "你好".repeat(7));
+}
