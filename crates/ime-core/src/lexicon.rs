@@ -695,7 +695,11 @@ impl EnglishLexicon {
     }
 
     pub fn is_common(&self, w: &str) -> bool {
-        self.freq(w).is_some_and(|f| f >= self.common)
+        self.common_status(w) == Some(true)
+    }
+
+    pub(crate) fn common_status(&self, w: &str) -> Option<bool> {
+        self.freq(w).map(|f| f >= self.common)
     }
 
     fn by_freq(&self, mut words: Vec<String>, n: usize) -> Vec<String> {

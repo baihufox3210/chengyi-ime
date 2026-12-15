@@ -55,14 +55,11 @@ pub(super) fn window_edits(s: &CtxState, lex: &dyn Lexicon, parts: &[String]) ->
             continue;
         };
         let raw = segs[i].raw.start..segs[last].raw.end;
-        let spans: Vec<Span> = s
-            .spans
-            .iter()
-            .filter(|sp| sp.start >= raw.start && sp.end <= raw.end)
-            .cloned()
-            .collect();
+        let start = s.spans.partition_point(|sp| sp.start < raw.start);
+        let end = s.spans.partition_point(|sp| sp.end <= raw.end);
+        let spans = &s.spans[start..end];
         let before = before_window(s, i);
-        let prefixes = s.decoder.prefixes(&spans, lex, before);
+        let prefixes = s.decoder.prefixes(spans, lex, before);
         for (j, syllables) in ends {
             let next = after_window(s, j);
             let paths = prefixes.nbest(syllables, WINDOW_NBEST, next);

@@ -101,6 +101,51 @@ pub enum Effect {
         record: bool,
     },
     Llm(LlmJob),
+    PrepareLlm(LlmRequest),
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct LlmRequest {
+    pub ctx: CtxId,
+    pub generation: u64,
+    prediction: bool,
+    completion: bool,
+}
+
+pub struct LlmPreparation {
+    request: LlmRequest,
+    state: CtxState,
+    lex: Arc<dyn Lexicon>,
+    en: Arc<EnglishLexicon>,
+    max_candidates: usize,
+    completion: Option<f32>,
+}
+
+pub struct PreparedLlm {
+    job: LlmJob,
+    alts: Vec<Option<Vec<WordEdit>>>,
+}
+
+impl LlmPreparation {
+    pub fn prepare(mut self) -> PreparedLlm {
+        let mut job = Engine::make_job(
+            self.request.ctx,
+            &mut self.state,
+            &*self.lex,
+            &self.en,
+            self.max_candidates,
+        );
+        job.want_prediction = self.request.prediction && job.want_prediction;
+        if job.want_prediction
+            && let Some(min) = self.completion
+        {
+            job.completion = Engine::word_completion(&self.state, &*self.lex, min);
+        }
+        PreparedLlm {
+            job,
+            alts: self.state.job_alts,
+        }
+    }
 }
 
 const EN_CANDIDATES: usize = 26;
@@ -245,7 +290,61 @@ impl Engine {
     }
 
     pub fn take_effects(&mut self) -> Vec<Effect> {
+        self.take_deferred_effects()
+            .into_iter()
+            .filter_map(|effect| match effect {
+                Effect::PrepareLlm(request) => {
+                    let prepared = self.snapshot_llm(request)?.prepare();
+                    self.install_llm(prepared).map(Effect::Llm)
+                }
+                effect => Some(effect),
+            })
+            .collect()
+    }
+
+    /// Drains effects without generating model candidates on the calling thread.
+    pub fn take_deferred_effects(&mut self) -> Vec<Effect> {
         std::mem::take(&mut self.effects)
+    }
+
+    fn can_apply_llm(enabled: bool, s: &CtxState, generation: u64) -> bool {
+        enabled && generation == s.generation && s.record() && !s.raw.is_empty()
+    }
+
+    pub fn snapshot_llm(&self, request: LlmRequest) -> Option<LlmPreparation> {
+        let s = self.ctxs.get(&request.ctx)?;
+        if !Self::can_apply_llm(self.cfg.enable_llm, s, request.generation) {
+            return None;
+        }
+        let mut decoder = Decoder::new(s.decoder.config().clone());
+        decoder.set_lead(s.decoder.lead());
+        Some(LlmPreparation {
+            request,
+            state: CtxState {
+                raw: s.raw.clone(),
+                cursor: s.cursor,
+                spans: s.spans.clone(),
+                overrides: s.overrides.clone(),
+                segments: s.segments.clone(),
+                generation: s.generation,
+                context: s.context.clone(),
+                decoder,
+                ..CtxState::default()
+            },
+            lex: Arc::clone(&self.lex),
+            en: Arc::clone(&self.en),
+            max_candidates: self.cfg.max_llm_candidates,
+            completion: self.cfg.word_completion.filter(|_| request.completion),
+        })
+    }
+
+    pub fn install_llm(&mut self, prepared: PreparedLlm) -> Option<LlmJob> {
+        let s = self.ctxs.get_mut(&prepared.job.ctx)?;
+        if !Self::can_apply_llm(self.cfg.enable_llm, s, prepared.job.generation) {
+            return None;
+        }
+        s.job_alts = prepared.alts;
+        Some(prepared.job)
     }
 
     pub fn composition(&self, ctx: CtxId) -> String {
@@ -274,6 +373,7 @@ impl Engine {
             context: ContextBuffer::new(cc),
             decoder: Decoder::new(dc.clone()),
             last_used: tick,
+            generation: tick,
             ..Default::default()
         })
     }
@@ -794,29 +894,31 @@ impl Engine {
 
     fn refresh(&mut self, ctx: CtxId, recompute: bool) -> Vec<Action> {
         let s = self.ctxs.get_mut(&ctx).unwrap();
-        s.generation += 1;
+        s.generation = self.tick;
+        s.job_alts.clear();
         s.refined = 0;
         s.ghost = None;
         if recompute {
             Self::recompute(s, &*self.keymap, &*self.lex, &self.en, &self.cfg.costs);
         }
         if self.cfg.enable_llm && s.record() && !s.raw.is_empty() {
-            let mut job = Self::make_job(ctx, s, &*self.lex, &self.en, self.cfg.max_llm_candidates);
-            if job.want_prediction
-                && let Some(ghost) = self
-                    .phrases
-                    .predict(&format!("{}{}", job.context, job.candidates[0]))
+            let mut prediction = Self::wants_prediction(s);
+            if prediction
+                && !self.phrases.is_empty()
+                && let Some(ghost) =
+                    self.phrases
+                        .predict(&format!("{}{}", s.context.text(), s.text()))
             {
                 s.ghost = Some(ghost);
                 s.ghost_breaks.clear();
-                job.want_prediction = false;
+                prediction = false;
             }
-            if job.want_prediction
-                && let Some(min) = self.cfg.word_completion
-            {
-                job.completion = Self::word_completion(s, &*self.lex, min);
-            }
-            self.effects.push(Effect::Llm(job));
+            self.effects.push(Effect::PrepareLlm(LlmRequest {
+                ctx,
+                generation: s.generation,
+                prediction,
+                completion: true,
+            }));
         }
         self.render(ctx)
     }
@@ -974,6 +1076,13 @@ impl Engine {
         matches!(c, '\u{3400}'..='\u{9fff}' | '\u{f900}'..='\u{faff}')
     }
 
+    fn wants_prediction(s: &CtxState) -> bool {
+        s.at_end()
+            && s.segments.last().is_some_and(|g| {
+                !g.pending && s.seg_text(g).chars().last().is_some_and(Self::is_han)
+            })
+    }
+
     fn word_diffs(s: &CtxState, alts: Vec<WordEdit>) -> Vec<WordEdit> {
         alts.into_iter()
             .filter(|(r, t)| !s.segments.iter().any(|g| g.raw == *r && g.text == *t))
@@ -1094,7 +1203,10 @@ impl Engine {
                 job_alts.push(Some(e.alts));
             }
             let mut added = 0;
-            for (i, g) in s.segments.iter().enumerate().rev() {
+            'words: for (i, g) in s.segments.iter().enumerate().rev() {
+                if candidates.len() >= max {
+                    break;
+                }
                 let word = !g.text.is_empty()
                     && g.text.chars().all(|c| c.is_ascii_alphabetic() || c == '\'');
                 if g.kind != SegKind::En
@@ -1106,10 +1218,13 @@ impl Engine {
                     continue;
                 }
                 for alt in english::contextual(&g.text, en, EN_VARIANTS_PER_WORD) {
-                    let mut variant = parts.clone();
-                    variant[i] = alt.clone();
-                    let text = variant.concat();
-                    if added >= EN_LLM_VARIANTS || candidates.contains(&text) {
+                    let text: String = parts[..i]
+                        .iter()
+                        .map(String::as_str)
+                        .chain(std::iter::once(alt.as_str()))
+                        .chain(parts[i + 1..].iter().map(String::as_str))
+                        .collect();
+                    if candidates.contains(&text) {
                         continue;
                     }
                     candidates.push(text);
@@ -1117,6 +1232,9 @@ impl Engine {
                     splits.push(Vec::new());
                     job_alts.push(Some(vec![(g.raw.clone(), alt)]));
                     added += 1;
+                    if added >= EN_LLM_VARIANTS || candidates.len() >= max {
+                        break 'words;
+                    }
                 }
             }
         }
@@ -1146,16 +1264,14 @@ impl Engine {
             candidates,
             costs,
             splits,
-            want_prediction: s.at_end()
-                && s.text().chars().last().is_some_and(Self::is_han)
-                && !s.segments.last().is_some_and(|g| g.pending),
+            want_prediction: Self::wants_prediction(s),
             completion: None,
         }
     }
 
     pub fn apply_llm(&mut self, res: LlmResult) -> Option<Vec<Action>> {
         let s = self.ctxs.get_mut(&res.ctx)?;
-        if res.generation != s.generation || s.raw.is_empty() {
+        if !Self::can_apply_llm(self.cfg.enable_llm, s, res.generation) {
             return None;
         }
         let mut changed = false;
@@ -1182,7 +1298,13 @@ impl Engine {
                 .collect();
             let before: String = original.iter().map(|(_, t)| t.as_str()).collect();
             let after: String = diffs.iter().map(|(_, t)| t.as_str()).collect();
-            if !diffs.is_empty() && !rejected(&self.reverted, &before, &after) {
+            if rejected(&self.reverted, &before, &after) {
+                // The worker may still deliver a continuation of the rejected text.
+                s.generation += 1;
+                s.job_alts.clear();
+                return None;
+            }
+            if !diffs.is_empty() {
                 for (r, text) in &diffs {
                     s.clear_overlapping(r, true);
                     s.overrides.insert(
@@ -1230,17 +1352,18 @@ impl Engine {
         if !changed {
             return None;
         }
-        Self::recompute(s, &*self.keymap, &*self.lex, &self.en, &self.cfg.costs);
-        if edited && self.cfg.enable_llm && s.refined < REFINE_ROUNDS && s.record() {
-            s.refined += 1;
-            let job = Self::make_job(
-                res.ctx,
-                s,
-                &*self.lex,
-                &self.en,
-                self.cfg.max_llm_candidates,
-            );
-            self.effects.push(Effect::Llm(job));
+        if edited {
+            Self::recompute(s, &*self.keymap, &*self.lex, &self.en, &self.cfg.costs);
+            if s.refined < REFINE_ROUNDS {
+                s.job_alts.clear();
+                s.refined += 1;
+                self.effects.push(Effect::PrepareLlm(LlmRequest {
+                    ctx: res.ctx,
+                    generation: s.generation,
+                    prediction: true,
+                    completion: false,
+                }));
+            }
         }
         Some(self.render(res.ctx))
     }

@@ -133,30 +133,68 @@ fn pushes_arrive_through_read_ready() {
 }
 
 #[test]
-fn slow_response_passes_the_key_but_keeps_its_actions() {
+fn timed_out_key_clears_the_session_and_never_applies_its_late_commit() {
     let d = Dir::new();
     let ep = d.endpoint();
-    let _rx = server(
+    let rx = server(
         &ep,
-        1,
-        Box::new(|s, id, _| {
-            thread::sleep(Duration::from_millis(150));
-            reply(s, id, true, vec![Action::Commit("晚".into())]);
+        2,
+        Box::new(|s, id, msg| match msg {
+            ShellMsg::Key { key, .. } if key.ch == Some('a') => {
+                thread::sleep(Duration::from_millis(150));
+                reply(s, id, true, vec![Action::Commit("晚".into())]);
+            }
+            ShellMsg::Key { .. } => reply(s, id, true, vec![Action::Commit("新".into())]),
+            _ => reply(s, id, false, vec![]),
         }),
     );
     let mut c = client_for(&ep);
+    let focus = ShellMsg::FocusIn {
+        ctx: 5,
+        program: "kate".into(),
+        caps: 0,
+    };
+    c.request(focus.clone(), 5);
+    assert_eq!(
+        rx.recv_timeout(Duration::from_secs(2)).unwrap(),
+        (0, focus.clone())
+    );
     c.timeout = Duration::from_millis(30);
     let start = Instant::now();
     assert!(!c.request(key(5, 'a'), 5));
     assert!(start.elapsed() < Duration::from_millis(140));
-    assert!(c.is_connected());
-
-    let deadline = Instant::now() + Duration::from_secs(2);
-    while c.queue.is_empty() && Instant::now() < deadline {
-        c.read_ready();
-        thread::sleep(Duration::from_millis(10));
-    }
-    assert_eq!(c.take_actions(), [(5, Action::Commit("晚".into()))]);
+    assert!(!c.is_connected());
+    assert_eq!(
+        c.take_actions(),
+        [
+            (
+                5,
+                Action::Preedit {
+                    segments: Vec::new(),
+                    cursor: 0
+                }
+            ),
+            (
+                5,
+                Action::Candidates {
+                    items: Vec::new(),
+                    selected: 0
+                }
+            ),
+        ]
+    );
+    assert_eq!(
+        rx.recv_timeout(Duration::from_secs(2)).unwrap(),
+        (0, key(5, 'a'))
+    );
+    c.timeout = Duration::from_secs(2);
+    assert!(c.request(key(5, 'b'), 5));
+    assert_eq!(rx.recv_timeout(Duration::from_secs(2)).unwrap(), (1, focus));
+    assert_eq!(
+        rx.recv_timeout(Duration::from_secs(2)).unwrap(),
+        (1, key(5, 'b'))
+    );
+    assert_eq!(c.take_actions(), [(5, Action::Commit("新".into()))]);
 }
 
 #[test]

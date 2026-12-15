@@ -19,6 +19,17 @@ struct Pick {
 
 pub trait LanguageModel: Send {
     fn score(&mut self, context: &str, candidates: &[String]) -> Option<Vec<f32>>;
+    fn score_until(
+        &mut self,
+        context: &str,
+        candidates: &[String],
+        stop: &dyn Fn() -> bool,
+    ) -> Option<Vec<f32>> {
+        if stop() {
+            return None;
+        }
+        self.score(context, candidates)
+    }
     fn predict(
         &mut self,
         text: &str,
@@ -210,12 +221,12 @@ impl Predictor {
         }
     }
 
-    fn pick(&mut self, context: &str, job: &LlmJob) -> Option<Pick> {
+    fn pick(&mut self, context: &str, job: &LlmJob, stale: &dyn Fn() -> bool) -> Option<Pick> {
         let candidates = &job.candidates;
         if candidates.len() < 2 {
             return None;
         }
-        let scores = self.model.score(context, candidates)?;
+        let scores = self.model.score_until(context, candidates, stale)?;
         if scores.len() != candidates.len() || !scores[0].is_finite() {
             return None;
         }
@@ -225,7 +236,7 @@ impl Predictor {
             .filter(|&(_, f)| f.is_finite() && f >= scores[0])
             .max_by(|a, b| a.1.total_cmp(&b.1))
             .map(|(i, _)| i)?;
-        let keep = self.confident_words(context, job, index, scores[index]);
+        let keep = self.confident_words(context, job, index, scores[index], stale);
         (keep.is_empty() || keep.contains(&true)).then_some(Pick { index, keep })
     }
 
@@ -235,12 +246,13 @@ impl Predictor {
         job: &LlmJob,
         index: usize,
         chosen: f32,
+        stale: &dyn Fn() -> bool,
     ) -> Vec<bool> {
         let variants = job.split(index);
         if variants.len() < 2 || self.cfg.word_margin <= 0.0 {
             return Vec::new();
         }
-        match self.model.score(context, variants) {
+        match self.model.score_until(context, variants, stale) {
             Some(without) if without.len() == variants.len() => without
                 .iter()
                 .map(|&w| !w.is_finite() || chosen - w >= self.cfg.word_margin)
@@ -270,14 +282,14 @@ impl Predictor {
         merged.into_inner()
     }
 
-    fn rerank(&mut self, job: &LlmJob) -> Option<Pick> {
+    fn rerank(&mut self, job: &LlmJob, stale: &dyn Fn() -> bool) -> Option<Pick> {
         let context = self.window(&job.context);
         let scoring = if context.trim().is_empty() {
             NEUTRAL_CONTEXT
         } else {
             context
         };
-        self.pick(scoring, job)
+        self.pick(scoring, job, stale)
     }
 
     fn wants_ghost(&self, job: &LlmJob) -> bool {
@@ -316,19 +328,22 @@ impl Predictor {
         (!stale()).then_some(ghost)
     }
 
-    fn prime(&mut self, context: &str) {
+    fn prime(&mut self, context: &str, stale: &dyn Fn() -> bool) {
         let window = self.window(context);
         if !window.trim().is_empty() {
-            self.model.score(window, &[String::new()]);
+            self.model.score_until(window, &[String::new()], stale);
         }
     }
 
     fn work(&mut self, job: &LlmJob, stale: &dyn Fn() -> bool, send: &dyn Fn(LlmResult) -> bool) {
-        if job.is_priming() {
-            self.prime(&job.context);
+        if stale() {
             return;
         }
-        let pick = self.rerank(job);
+        if job.is_priming() {
+            self.prime(&job.context, stale);
+            return;
+        }
+        let pick = self.rerank(job, stale);
         if stale() {
             return;
         }
@@ -364,7 +379,8 @@ impl Predictor {
         if best.is_some() && !send(result(best, None)) {
             return;
         }
-        if let Some(ghost) = self.ghost(job, best, stale)
+        if !stale()
+            && let Some(ghost) = self.ghost(job, best, stale)
             && (best.is_none() || ghost.is_some())
         {
             send(result(None, ghost));
@@ -382,8 +398,39 @@ pub trait ModelSource: Send {
     fn unloaded(&mut self) {}
 }
 
+enum JobInput {
+    Ready(LlmJob),
+    Deferred {
+        ctx: CtxId,
+        generation: u64,
+        prepare: Box<dyn FnOnce() -> Option<LlmJob> + Send>,
+    },
+}
+
+impl JobInput {
+    fn id(&self) -> (CtxId, u64) {
+        match self {
+            Self::Ready(job) => (job.ctx, job.generation),
+            Self::Deferred {
+                ctx, generation, ..
+            } => (*ctx, *generation),
+        }
+    }
+
+    fn is_priming(&self) -> bool {
+        matches!(self, Self::Ready(job) if job.is_priming())
+    }
+
+    fn prepare(self) -> Option<LlmJob> {
+        match self {
+            Self::Ready(job) => Some(job),
+            Self::Deferred { prepare, .. } => prepare(),
+        }
+    }
+}
+
 enum Next {
-    Job(LlmJob),
+    Job(JobInput),
     Idle,
     Wanted,
     Reload,
@@ -391,7 +438,7 @@ enum Next {
 
 #[derive(Default)]
 struct Queue {
-    pending: HashMap<CtxId, (LlmJob, Instant)>,
+    pending: HashMap<CtxId, (JobInput, Instant)>,
     order: Vec<CtxId>,
     latest: HashMap<CtxId, u64>,
     reload: bool,
@@ -479,12 +526,18 @@ impl PredictorWorker {
                                 idle_at = idle_after();
                             }
                         }
-                        Some(Next::Job(job)) => {
-                            let stale = || !worker.is_current(&job);
+                        Some(Next::Job(input)) => {
+                            let (ctx, generation) = input.id();
+                            let stale = || !worker.is_current(ctx, generation);
                             let send = |res| tx.send(res).is_ok();
-                            predictor.work(&job, &stale, &send);
-                            worker.finish(&job);
-                            if !job.is_priming() {
+                            let priming = input.is_priming();
+                            if !stale()
+                                && let Some(job) = input.prepare()
+                            {
+                                predictor.work(&job, &stale, &send);
+                            }
+                            worker.finish(ctx, generation);
+                            if !priming {
                                 idle_at = idle_after();
                             }
                         }
@@ -506,7 +559,7 @@ impl PredictorWorker {
     }
 
     pub fn submit(&self, job: LlmJob) {
-        self.shared.submit(job);
+        self.shared.submit(JobInput::Ready(job));
     }
 
     pub fn cancel(&self, ctx: CtxId) {
@@ -529,7 +582,20 @@ pub struct PredictorHandle {
 
 impl PredictorHandle {
     pub fn submit(&self, job: LlmJob) {
-        self.shared.submit(job);
+        self.shared.submit(JobInput::Ready(job));
+    }
+
+    pub fn submit_deferred(
+        &self,
+        ctx: CtxId,
+        generation: u64,
+        prepare: impl FnOnce() -> Option<LlmJob> + Send + 'static,
+    ) {
+        self.shared.submit(JobInput::Deferred {
+            ctx,
+            generation,
+            prepare: Box::new(prepare),
+        });
     }
 
     pub fn cancel(&self, ctx: CtxId) {
@@ -542,13 +608,13 @@ impl PredictorHandle {
 }
 
 impl Shared {
-    fn submit(&self, job: LlmJob) {
+    fn submit(&self, job: JobInput) {
         let mut q = self.lock();
         if q.closed {
             return;
         }
-        let ctx = job.ctx;
-        q.latest.insert(ctx, job.generation);
+        let (ctx, generation) = job.id();
+        q.latest.insert(ctx, generation);
         if q.pending.insert(ctx, (job, Instant::now())).is_none() {
             q.order.push(ctx);
         }
@@ -561,6 +627,8 @@ impl Shared {
         q.pending.remove(&ctx);
         q.order.retain(|c| *c != ctx);
         q.latest.remove(&ctx);
+        drop(q);
+        self.ready.notify_one();
     }
 
     fn reload(&self) {
@@ -568,15 +636,15 @@ impl Shared {
         self.ready.notify_one();
     }
 
-    fn finish(&self, job: &LlmJob) {
+    fn finish(&self, ctx: CtxId, generation: u64) {
         let mut q = self.lock();
-        if q.latest.get(&job.ctx) == Some(&job.generation) && !q.pending.contains_key(&job.ctx) {
-            q.latest.remove(&job.ctx);
+        if q.latest.get(&ctx) == Some(&generation) && !q.pending.contains_key(&ctx) {
+            q.latest.remove(&ctx);
         }
     }
 
-    fn is_current(&self, job: &LlmJob) -> bool {
-        self.lock().latest.get(&job.ctx) == Some(&job.generation)
+    fn is_current(&self, ctx: CtxId, generation: u64) -> bool {
+        self.lock().latest.get(&ctx) == Some(&generation)
     }
 
     fn lock(&self) -> std::sync::MutexGuard<'_, Queue> {

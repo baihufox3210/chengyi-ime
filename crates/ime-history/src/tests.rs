@@ -80,6 +80,21 @@ fn filled(dir: &TempDir, words: &[&str]) -> FileStore {
 }
 
 #[test]
+fn append_reloads_the_cipher_after_a_same_size_rewrite() {
+    let dir = TempDir::new();
+    let mut writer = open(&dir);
+    let mut other = open(&dir);
+    let len = fs::metadata(dir.file()).unwrap().len();
+    other.wipe().unwrap();
+    assert_eq!(fs::metadata(dir.file()).unwrap().len(), len);
+
+    let event = chosen("kate", "敢");
+    writer.append(&event).unwrap();
+    assert_eq!(kinds(&other), [event]);
+    assert!(other.verify().unwrap().is_intact());
+}
+
+#[test]
 fn records_only_when_allowed() {
     let dir = TempDir::new();
     let mut r = recorder(&dir);
