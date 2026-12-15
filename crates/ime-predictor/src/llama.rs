@@ -1,5 +1,5 @@
 use crate::softmax::{log_sum_exp, max_and_log_sum_exp};
-use crate::{LanguageModel, drop_partial_word, trim_prediction};
+use crate::{LanguageModel, STOP_AFTER, drop_partial_word, trim_prediction};
 use llama_cpp_2::context::LlamaContext;
 use llama_cpp_2::context::params::LlamaContextParams;
 use llama_cpp_2::llama_backend::LlamaBackend;
@@ -12,7 +12,7 @@ use std::collections::HashMap;
 use std::mem::ManuallyDrop;
 use std::num::NonZeroU32;
 use std::path::PathBuf;
-use std::sync::OnceLock;
+use std::sync::{Arc, OnceLock};
 
 pub type LoadError = Box<dyn std::error::Error + Send + Sync>;
 
@@ -77,6 +77,9 @@ fn log_prob_with(logits: &[f32], lse: f32, token: LlamaToken) -> Option<f32> {
 /// log P(next token is any of `set`): used for the last token of a candidate, so a character that
 /// usually merges with what follows (並 → 並不、並且) is not penalised for being typed on its own.
 fn log_prob_set(logits: &[f32], lse: f32, set: &[LlamaToken]) -> Option<f32> {
+    if let [token] = set {
+        return log_prob_with(logits, lse, *token);
+    }
     let vals: Vec<f32> = set
         .iter()
         .filter_map(|t| logits.get(usize::try_from(t.0).ok()?).copied())
@@ -88,18 +91,54 @@ fn log_prob_set(logits: &[f32], lse: f32, set: &[LlamaToken]) -> Option<f32> {
     lp.is_finite().then_some(lp)
 }
 
-/// Tokens whose piece starts with `piece` (always includes the token itself when its piece is
-/// non-empty). Pieces that are not complete UTF-8 are left alone.
-fn tokens_with_prefix(pieces: &[Vec<u8>], piece: &[u8]) -> Vec<LlamaToken> {
-    if piece.is_empty() || std::str::from_utf8(piece).is_err() {
-        return Vec::new();
+struct TokenPieces {
+    pieces: Vec<Vec<u8>>,
+    ascii_heads: [Vec<LlamaToken>; 128],
+    byte_pairs: HashMap<[u8; 2], Vec<LlamaToken>>,
+}
+
+impl TokenPieces {
+    fn new(pieces: Vec<Vec<u8>>) -> Self {
+        let mut index = Self {
+            pieces,
+            ascii_heads: std::array::from_fn(|_| Vec::new()),
+            byte_pairs: HashMap::new(),
+        };
+        for (id, piece) in (0..).zip(&index.pieces) {
+            let token = LlamaToken(id);
+            if let [first @ 0..=127, ..] = piece.as_slice() {
+                index.ascii_heads[usize::from(*first)].push(token);
+            }
+            if let [first, second, ..] = piece.as_slice() {
+                index
+                    .byte_pairs
+                    .entry([*first, *second])
+                    .or_default()
+                    .push(token);
+            }
+        }
+        index
     }
-    pieces
-        .iter()
-        .enumerate()
-        .filter(|(_, p)| p.starts_with(piece))
-        .filter_map(|(i, _)| i32::try_from(i).ok().map(LlamaToken))
-        .collect()
+
+    /// Match complete UTF-8 prefixes. Keep token ID order for the probability sum.
+    fn matching(&self, token: LlamaToken) -> Arc<[LlamaToken]> {
+        let piece = usize::try_from(token.0)
+            .ok()
+            .and_then(|id| self.pieces.get(id))
+            .map_or(&[][..], Vec::as_slice);
+        if std::str::from_utf8(piece).is_err() {
+            return Arc::new([token]);
+        }
+        match piece {
+            [first] => self.ascii_heads[usize::from(*first)].as_slice().into(),
+            [first, second, ..] => self.byte_pairs[&[*first, *second]]
+                .iter()
+                .copied()
+                .filter(|t| self.pieces[t.0 as usize].starts_with(piece))
+                .collect(),
+            [] => Arc::new([token]),
+        }
+    }
 }
 
 fn top(logits: &[f32]) -> Option<(LlamaToken, f32)> {
@@ -149,11 +188,12 @@ pub struct LlamaModel {
     model: ManuallyDrop<Box<Model>>,
     cached: Vec<LlamaToken>,
     last_logits: Vec<f32>,
+    last_lse: Option<f32>,
     n_ctx: usize,
     on_gpu: bool,
     device: String,
-    pieces: Vec<Vec<u8>>,
-    prefix_sets: HashMap<LlamaToken, Vec<LlamaToken>>,
+    pieces: Option<TokenPieces>,
+    prefix_sets: HashMap<LlamaToken, Arc<[LlamaToken]>>,
 }
 
 impl LlamaModel {
@@ -189,10 +229,11 @@ impl LlamaModel {
             model: ManuallyDrop::new(model),
             cached: Vec::new(),
             last_logits: Vec::new(),
+            last_lse: None,
             n_ctx: n_ctx as usize,
             on_gpu: gpu.is_some(),
             device: gpu.unwrap_or_else(|| "CPU".into()),
-            pieces: Vec::new(),
+            pieces: None,
             prefix_sets: HashMap::new(),
         })
     }
@@ -214,13 +255,10 @@ impl LlamaModel {
         Some(tokens)
     }
 
-    fn last_set(&mut self, tok: LlamaToken) -> Vec<LlamaToken> {
-        if let Some(s) = self.prefix_sets.get(&tok) {
-            return s.clone();
-        }
-        if self.pieces.is_empty() {
+    fn last_set(&mut self, tok: LlamaToken) -> Arc<[LlamaToken]> {
+        let pieces = self.pieces.get_or_insert_with(|| {
             let vocab = self.model.vocab();
-            self.pieces = (0..vocab.n_tokens())
+            let tokens = (0..vocab.n_tokens())
                 .map(|i| {
                     let t = LlamaToken(i);
                     if vocab.is_control(t) || vocab.is_eog(t) {
@@ -230,24 +268,20 @@ impl LlamaModel {
                     }
                 })
                 .collect();
-        }
-        let piece = usize::try_from(tok.0)
-            .ok()
-            .and_then(|i| self.pieces.get(i))
-            .cloned()
-            .unwrap_or_default();
-        let mut set = tokens_with_prefix(&self.pieces, &piece);
-        if set.is_empty() {
-            set.push(tok);
-        }
-        self.prefix_sets.insert(tok, set.clone());
-        set
+            TokenPieces::new(tokens)
+        });
+        Arc::clone(
+            self.prefix_sets
+                .entry(tok)
+                .or_insert_with(|| pieces.matching(tok)),
+        )
     }
 
     fn reset(&mut self) {
         self.ctx.clear_kv_cache();
         self.cached.clear();
         self.last_logits.clear();
+        self.last_lse = None;
     }
 
     fn clear_seq(&mut self, seq: i32) -> bool {
@@ -302,6 +336,7 @@ impl LlamaModel {
         }
         self.cached.truncate(keep);
         self.last_logits.clear();
+        self.last_lse = None;
 
         let rest = &tokens[keep..];
         let last = rest.len() - 1;
@@ -316,7 +351,7 @@ impl LlamaModel {
         start: usize,
         items: &[usize],
         tails: &[Vec<LlamaToken>],
-        sets: &[Vec<LlamaToken>],
+        sets: &[Arc<[LlamaToken]>],
         scores: &mut [f32],
         stop: &dyn Fn() -> bool,
     ) -> Option<()> {
@@ -417,7 +452,7 @@ impl LlamaModel {
         start: usize,
         items: &[usize],
         tails: &[Vec<LlamaToken>],
-        sets: &[Vec<LlamaToken>],
+        sets: &[Arc<[LlamaToken]>],
         scores: &mut [f32],
     ) -> Option<()> {
         let path = |i: usize| &tails[i][..tails[i].len() - 1];
@@ -476,13 +511,20 @@ impl LanguageModel for LlamaModel {
         // differs from the context's own tokenization ("，並且" is one token, so "，" then "並" is
         // never seen in training). The shared part stays in the main sequence.
         let prefix = self.prefix_tokens(context)?;
-        let joints: Vec<Vec<LlamaToken>> = candidates
+        if candidates.iter().all(String::is_empty) {
+            self.sync_main(&prefix)?;
+            return (!stop()).then(|| vec![0.0; candidates.len()]);
+        }
+        let mut text = context.to_owned();
+        let mut tails: Vec<Vec<LlamaToken>> = candidates
             .iter()
             .map(|c| {
                 if c.is_empty() {
                     return Some(prefix.clone());
                 }
-                let mut joint = self.prefix_tokens(&format!("{context}{c}"))?;
+                text.truncate(context.len());
+                text.push_str(c);
+                let mut joint = self.prefix_tokens(&text)?;
                 // prefix_tokens adds BOS by hand when the context alone tokenizes to nothing
                 if prefix.first() != joint.first() && prefix.len() == 1 {
                     joint.insert(0, prefix[0]);
@@ -490,29 +532,30 @@ impl LanguageModel for LlamaModel {
                 Some(joint)
             })
             .collect::<Option<_>>()?;
-        let keep = joints
+        let keep = tails
             .iter()
             .map(|j| common_prefix(&prefix, j))
             .min()
             .unwrap_or(prefix.len())
             .max(1)
             .min(prefix.len());
-        let base = prefix[..keep].to_vec();
-        if joints
-            .iter()
-            .any(|j| j.len() < keep || j[..keep] != base[..])
-        {
+        let base = &prefix[..keep];
+        if tails.iter().any(|j| !j.starts_with(base)) {
             return None;
         }
-        self.sync_main(&base)?;
+        self.sync_main(base)?;
         let start = keep;
-        let tails: Vec<Vec<LlamaToken>> = joints.iter().map(|j| j[keep..].to_vec()).collect();
+        for tail in &mut tails {
+            tail.drain(..keep);
+        }
         // Right edge: the last token counts every token that starts with its text.
-        let sets: Vec<Vec<LlamaToken>> = tails
+        let sets: Vec<Arc<[LlamaToken]>> = tails
             .iter()
             .map(|t| t.last().map(|&l| self.last_set(l)).unwrap_or_default())
             .collect();
-        let lse = log_sum_exp(&self.last_logits);
+        let lse = *self
+            .last_lse
+            .get_or_insert_with(|| log_sum_exp(&self.last_logits));
         let mut scores = Vec::with_capacity(tails.len());
         for (tail, set) in tails.iter().zip(&sets) {
             scores.push(match tail.first() {
@@ -522,7 +565,12 @@ impl LanguageModel for LlamaModel {
             });
         }
 
-        let pending: Vec<usize> = (0..tails.len()).filter(|&i| tails[i].len() > 1).collect();
+        let mut pending: Vec<usize> = (0..tails.len()).filter(|&i| tails[i].len() > 1).collect();
+        if !self.on_gpu && pending.len() > MAX_BRANCHES {
+            // Neighbouring token paths share more decoded tokens within each batch.
+            let path = |i: usize| tails[i][..tails[i].len() - 1].iter().map(|t| t.0);
+            pending.sort_unstable_by(|&a, &b| path(a).cmp(path(b)).then(a.cmp(&b)));
+        }
         let budget = self.n_ctx.saturating_sub(start);
         let mut rest = pending.as_slice();
         let fitting = |rest: &[usize], limit: usize| {
@@ -609,10 +657,13 @@ impl LanguageModel for LlamaModel {
         min_prob: f32,
         stop: &dyn Fn() -> bool,
     ) -> Option<String> {
-        if max_chars == 0 {
+        if max_chars == 0 || stop() {
             return None;
         }
         let tokens = self.prefix_tokens(text)?;
+        if tokens.len() > self.n_ctx {
+            return None;
+        }
         let common = common_prefix(&self.cached, &tokens);
         let mut best = if common > 0 && common == self.cached.len() && !self.last_logits.is_empty()
         {
@@ -640,8 +691,9 @@ impl LanguageModel for LlamaModel {
         let mut confidence = 0.0f32;
         let mut bytes = Vec::new();
         let mut out = String::new();
-        for pos in (tokens.len()..).take(max_chars * TOKENS_PER_CHAR) {
+        for pos in (tokens.len()..).take(max_chars.saturating_mul(TOKENS_PER_CHAR)) {
             if stop() {
+                self.clear_seq(SCRATCH);
                 return None;
             }
             let Some((tok, lp)) = best else {
@@ -673,13 +725,16 @@ impl LanguageModel for LlamaModel {
                 break;
             }
             out = text.to_string();
+            if text.ends_with(STOP_AFTER) {
+                break;
+            }
             if self.decode(SCRATCH, pos, &[tok], |_| true).is_none() {
                 break;
             }
             best = top(self.ctx.get_logits_ith(0));
         }
         self.clear_seq(SCRATCH);
-        (!out.trim().is_empty()).then_some(out)
+        (!stop() && !out.trim().is_empty()).then_some(out)
     }
 
     fn word_breaks(&mut self, text: &str) -> Vec<usize> {
