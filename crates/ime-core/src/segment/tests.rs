@@ -157,6 +157,16 @@ fn digit_runs_made_of_toned_syllables_are_zhuyin() {
 }
 
 #[test]
+fn digit_runs_do_not_stop_inside_a_syllable() {
+    let run = |k: &str| texts(&seg(&keys(k, LangHint::Auto), &none()));
+    assert_eq!(run("284504294"), vec!["ㄉㄚˋ", "ㄓㄢˋ", "ㄉㄞˋ"]);
+    assert_eq!(run("5654294"), vec!["ㄓˊ", "ㄓˋ", "ㄉㄞˋ"]);
+    for number in ["2024", "123", "50000", "1987"] {
+        assert_eq!(run(number), vec![number], "{number}");
+    }
+}
+
+#[test]
 fn digits_followed_by_a_space_that_completes_a_syllable_are_zhuyin() {
     let run = |k: &str| texts(&seg(&keys(k, LangHint::Auto), &none())).concat();
     assert_eq!(run("535 2l4"), "ㄓˇㄓㄉㄠˋ");

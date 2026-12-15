@@ -419,7 +419,25 @@ pub fn segment(
             } else {
                 0.0
             };
-            let cost = costs.english(&word, chars, all_digit, en) + glue + zhuyin;
+            // A digit run that stops in the middle of a syllable (the next key is a digit,
+            // medial, rime or tone) would otherwise dodge `zhuyin_number`, so 大戰帶
+            // (284504294) came out as a number followed by zhuyin.
+            let cut = if all_digit
+                && raw.get(j + 1).is_some_and(|nx| {
+                    nx.hint != LangHint::En
+                        && (nx.ch.is_ascii_digit()
+                            || matches!(
+                                km.map(nx.ch),
+                                Some(
+                                    ZhuyinKey::Medial(_) | ZhuyinKey::Rime(_) | ZhuyinKey::Tone(_)
+                                )
+                            ))
+                }) {
+                costs.zhuyin_number
+            } else {
+                0.0
+            };
+            let cost = costs.english(&word, chars, all_digit, en) + glue + zhuyin + cut;
 
             lat.relax(base, i, j + 1, cost, || SpanKind::English(word.clone()));
 
