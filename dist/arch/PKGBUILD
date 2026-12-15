@@ -1,5 +1,5 @@
 pkgname=chengyi-ime
-pkgver=1.2.0
+pkgver=1.2.1
 pkgrel=1
 pkgdesc='Chinese-English zhuyin input method for fcitx5 with an on-device language model'
 arch=('x86_64')
@@ -64,7 +64,7 @@ package() {
   DESTDIR="$pkgdir" cmake --install "$srcdir/build-manager"
   install -Dm644 dist/systemd/chengyi-ime-daemon.service \
     "$pkgdir/usr/lib/systemd/user/chengyi-ime-daemon.service"
-  cat "$srcdir/lexicon-$_lexicon.tsv" data/zh/reading-adjust.tsv >"$srcdir/lexicon.tsv"
+  cat "$srcdir/lexicon-$_lexicon.tsv" data/zh/reading-adjust.tsv data/zh/supplement.tsv >"$srcdir/lexicon.tsv"
   install -Dm644 "$srcdir/lexicon.tsv" "$pkgdir/usr/share/chengyi-ime/lexicon.tsv"
   install -Dm644 "$srcdir/english.txt" "$pkgdir/usr/share/chengyi-ime/english.txt"
   install -Dm644 "$srcdir/bigram.bin" "$pkgdir/usr/share/chengyi-ime/bigram.bin"
