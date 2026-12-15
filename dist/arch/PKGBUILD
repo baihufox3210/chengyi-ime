@@ -63,8 +63,11 @@ check_data() (
   export IME_BIGRAM="$srcdir/bigram.bin"
   export IME_LLAMA_MODEL="$srcdir/$_model-${_model_rev:0:7}.gguf"
   local cli="${CARGO_TARGET_DIR:-target}/release/ime-cli"
-  "$cli" eval eval/cases.tsv &&
+  cargo build --release --locked -p ime-cli --features llama &&
+    "$cli" eval eval/cases.tsv &&
     "$cli" eval eval/homophones.tsv &&
+    "$cli" eval --llm eval/cases.tsv &&
+    "$cli" eval --llm eval/homophones.tsv &&
     cargo test --release --locked -p ime-core --test lexicon_coverage -- --ignored &&
     cargo test --release --locked -p ime-predictor --features llama -- --ignored --test-threads=1
 )
