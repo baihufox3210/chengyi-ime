@@ -18,14 +18,23 @@ fn log_prob_is_a_normalized_log_softmax() {
 
 #[test]
 fn prefix_set_covers_longer_tokens() {
-    let pieces: Vec<Vec<u8>> = ["並", "並不", "並且", "病", "，並且", ""]
-        .iter()
+    let mut pieces: Vec<Vec<u8>> = ["並", "並不", "並且", "病", "，並且", "", "and", "a", "an"]
         .map(|s| s.as_bytes().to_vec())
-        .collect();
-    let set = tokens_with_prefix(&pieces, "並".as_bytes());
-    assert_eq!(set, vec![LlamaToken(0), LlamaToken(1), LlamaToken(2)]);
-    assert!(tokens_with_prefix(&pieces, b"").is_empty());
-    assert!(tokens_with_prefix(&pieces, &"並".as_bytes()[..2]).is_empty());
+        .into();
+    pieces.push("並".as_bytes()[..2].to_vec());
+    pieces.push("並".as_bytes().to_vec());
+    let index = TokenPieces::new(pieces);
+    assert_eq!(
+        &*index.matching(LlamaToken(0)),
+        &[LlamaToken(0), LlamaToken(1), LlamaToken(2), LlamaToken(10)]
+    );
+    assert_eq!(
+        &*index.matching(LlamaToken(7)),
+        &[LlamaToken(6), LlamaToken(7), LlamaToken(8)]
+    );
+    for id in [5, 9, -1, 11] {
+        assert_eq!(&*index.matching(LlamaToken(id)), &[LlamaToken(id)]);
+    }
 }
 
 #[test]
@@ -108,6 +117,38 @@ fn cached_scores_match_fresh_scores() {
 
 #[test]
 #[ignore = "需要 IME_LLAMA_MODEL 指向 GGUF 模型檔"]
+fn grouped_batches_keep_the_original_candidate_scores() {
+    let mut cands = strings(&[
+        "要準時出席活動",
+        "請大家自備餐具",
+        "會議在會議室舉行",
+        "要準時參加會議",
+        "會議改到下週三",
+        "請大家提早出門",
+        "要準時交作業",
+        "請大家先吃飯",
+        "會議進行得很順利",
+        "要準時抵達機場",
+        "請大家留意時間",
+    ]);
+    let mut m = real_model();
+    let context = "";
+    let grouped = m.score(context, &cands).unwrap();
+    for (candidate, &got) in cands.iter().zip(&grouped) {
+        let expected = m.score(context, std::slice::from_ref(candidate)).unwrap()[0];
+        assert!(
+            (got - expected).abs() < 0.25,
+            "{candidate}: {got} vs {expected}"
+        );
+    }
+    cands.rotate_left(5);
+    let mut reordered = m.score(context, &cands).unwrap();
+    reordered.rotate_right(5);
+    assert!(close(&grouped, &reordered), "{grouped:?} vs {reordered:?}");
+}
+
+#[test]
+#[ignore = "需要 IME_LLAMA_MODEL 指向 GGUF 模型檔"]
 fn cancelled_scoring_keeps_the_next_score_intact() {
     let ctx = "昨天下了一整天的雨，";
     let cands = strings(&["今天天氣很好", "今天天汽很好", "今天天氣"]);
@@ -134,6 +175,24 @@ fn predictions_after_a_diverging_prefix_match_fresh_ones() {
         .unwrap();
     assert_eq!(m.predict(text, 6, 0.0, &|| false), want);
     assert_eq!(m.predict(text, 6, 0.0, &|| false), want);
+}
+
+#[test]
+#[ignore = "需要 IME_LLAMA_MODEL 指向 GGUF 模型檔"]
+fn cancelled_prediction_clears_its_scratch_sequence() {
+    let mut m = real_model();
+    let text = "祝你生日";
+    let expected = m.predict(text, 6, 0.0, &|| false);
+    assert!(expected.is_some());
+    let checks = std::cell::Cell::new(0);
+    assert_eq!(
+        m.predict(text, 6, 0.0, &|| {
+            checks.set(checks.get() + 1);
+            checks.get() >= 2
+        }),
+        None
+    );
+    assert_eq!(m.predict(text, 6, 0.0, &|| false), expected);
 }
 
 #[test]
