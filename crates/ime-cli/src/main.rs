@@ -41,6 +41,8 @@ const USAGE: &str = "\
   ime-cli eval [--llm] <cases.tsv>
                                  跑評估集（按鍵<TAB>期望文字[<TAB>前文[<TAB>可接受的其他寫法…]]），有失敗案例時結束碼為 1；
                                  --llm 透過完整輸入引擎與語言模型轉換（需 llama 功能）
+  ime-cli eval --candidates <cases.tsv>
+                                 統計解碼錯的句子有幾句可由首輪語言模型候選修正
   ime-cli keys [N]               從 stdin 的文字取出 4–24 字的純漢字片段，轉成大千按鍵，
                                  每 N 個輸出一個（預設 1）：按鍵<TAB>文字，可直接給 eval 當評估集
   ime-cli replay [--llm] [--show]
@@ -190,6 +192,16 @@ struct TypingStep {
 
 impl Typist {
     fn new(ime: &Ime, llm: bool) -> CliResult<Self> {
+        let typist = Self::without_model(ime, llm);
+        #[cfg(feature = "llama")]
+        let typist = Self {
+            predictor: llm.then(load_predictor).transpose()?,
+            ..typist
+        };
+        Ok(typist)
+    }
+
+    fn without_model(ime: &Ime, llm: bool) -> Self {
         let cfg = EngineConfig {
             enable_llm: llm,
             ..ime.cfg.clone()
@@ -200,15 +212,15 @@ impl Typist {
             Arc::clone(&ime.en),
             cfg,
         );
-        Ok(Typist {
+        Typist {
             engine,
             #[cfg(feature = "llama")]
-            predictor: if llm { Some(load_predictor()?) } else { None },
+            predictor: None,
             ctx: 0,
-        })
+        }
     }
 
-    fn job(&mut self, keys: &str, context: &str) -> (String, Option<ime_core::llm::LlmJob>) {
+    fn job(&mut self, keys: &str, context: &str) -> (String, usize, Option<ime_core::llm::LlmJob>) {
         self.ctx += 1;
         let ctx = self.ctx;
         self.engine.handle(ShellMsg::FocusIn {
@@ -240,9 +252,10 @@ impl Typist {
                 Effect::Llm(job) if job.ctx == ctx => Some(job),
                 _ => None,
             });
+        let committed_len = done.len();
         let out = done + &self.engine.composition(ctx);
         self.engine.handle(ShellMsg::Destroy { ctx });
-        (out, job)
+        (out, committed_len, job)
     }
 
     #[cfg(feature = "llama")]
@@ -476,15 +489,14 @@ fn json_str(s: &str) -> String {
 /// stdin: keys<TAB>context ; stdout: one JSON per line with the LLM job candidates and costs
 /// (candidates[0] is the engine default). Used to build chengyi-ime v3 training/eval data.
 fn jobs(ime: &Ime) -> CliResult<ExitCode> {
-    // enable_llm = true so the engine emits LLM jobs; built without the llama feature, no model is loaded.
-    let mut typist = Typist::new(ime, true)?;
+    let mut typist = Typist::without_model(ime, true);
     let mut out = BufWriter::new(io::stdout().lock());
     for line in io::stdin().lock().lines() {
         let line = line?;
         let mut f = line.split('\t');
         let keys = f.next().unwrap_or("");
         let context = f.next().unwrap_or("");
-        let (default, job) = typist.job(keys, context);
+        let (default, _, job) = typist.job(keys, context);
         let (cands, costs) = match job {
             Some(j) => (j.candidates.clone(), j.costs.clone()),
             None => (vec![default.clone()], vec![None]),
@@ -538,14 +550,25 @@ fn type_sim(ime: &Ime) -> CliResult<ExitCode> {
     Ok(ExitCode::SUCCESS)
 }
 
-fn eval(ime: &Ime, path: &str, llm: bool) -> CliResult<ExitCode> {
-    if llm && !cfg!(feature = "llama") {
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum EvalMode {
+    Decoder,
+    Model,
+    Candidates,
+}
+
+fn eval(ime: &Ime, path: &str, mode: EvalMode) -> CliResult<ExitCode> {
+    if mode == EvalMode::Model && !cfg!(feature = "llama") {
         return Err("--llm 需要以 llama 功能編譯：cargo run -p ime-cli --features llama".into());
     }
-    let mut typist = Typist::new(ime, llm)?;
+    let mut typist = match mode {
+        EvalMode::Candidates => Typist::without_model(ime, true),
+        _ => Typist::new(ime, mode == EvalMode::Model)?,
+    };
     let src = std::fs::read_to_string(path).map_err(|e| format!("讀取評估集 {path} 失敗：{e}"))?;
     let mut out = BufWriter::new(io::stdout().lock());
     let (mut total, mut ok) = (0usize, 0usize);
+    let mut covered = 0;
 
     for (i, line) in src.lines().enumerate() {
         let line_no = i + 1;
@@ -559,9 +582,27 @@ fn eval(ime: &Ime, path: &str, llm: bool) -> CliResult<ExitCode> {
         };
         let context = fields.next().unwrap_or("");
         let alternatives: Vec<&str> = fields.filter(|text| !text.is_empty()).collect();
+        let matches = |text: &str| text == want || alternatives.contains(&text);
         total += 1;
+        if mode == EvalMode::Candidates {
+            let (shown, committed_len, job) = typist.job(keys, context);
+            let (before, preedit) = shown.split_at(committed_len);
+            if matches(&shown) {
+                ok += 1;
+            } else if let Some(job) = job
+                && let Some(base) = job.candidates.first()
+                && let Some(pending) = preedit.strip_prefix(base)
+                && job
+                    .candidates
+                    .iter()
+                    .any(|c| matches(&format!("{before}{c}{pending}")))
+            {
+                covered += 1;
+            }
+            continue;
+        }
         let got = typist.convert(keys, context);
-        if got == want || alternatives.contains(&got.as_str()) {
+        if matches(&got) {
             ok += 1;
         } else {
             let expected = std::iter::once(want)
@@ -577,6 +618,19 @@ fn eval(ime: &Ime, path: &str, llm: bool) -> CliResult<ExitCode> {
 
     if total == 0 {
         return Err(format!("{path} 沒有任何評估案例").into());
+    }
+    if mode == EvalMode::Candidates {
+        let misses = total - ok;
+        if misses == 0 {
+            writeln!(out, "解碼正確 {ok}/{total}，沒有需要重排的錯句")?;
+        } else {
+            writeln!(
+                out,
+                "解碼正確 {ok}/{total}，解碼錯誤中有 {covered}/{misses} 句的正解在首輪候選"
+            )?;
+        }
+        out.flush()?;
+        return Ok(ExitCode::SUCCESS);
     }
     let rate = ok as f64 * 100.0 / total as f64;
     writeln!(out, "整句正確 {ok}/{total}（{rate:.1}%）")?;
@@ -763,9 +817,12 @@ fn run() -> CliResult<ExitCode> {
         #[cfg(feature = "llama")]
         "type" => type_sim(&Ime::load()?),
         "eval" => match rest {
-            [path] => eval(&Ime::load()?, path, false),
-            [flag, path] if flag == "--llm" => eval(&Ime::load()?, path, true),
-            _ => Err("用法：ime-cli eval [--llm] <cases.tsv>".into()),
+            [path] => eval(&Ime::load()?, path, EvalMode::Decoder),
+            [flag, path] if flag == "--llm" => eval(&Ime::load()?, path, EvalMode::Model),
+            [flag, path] if flag == "--candidates" => {
+                eval(&Ime::load()?, path, EvalMode::Candidates)
+            }
+            _ => Err("用法：ime-cli eval [--llm | --candidates] <cases.tsv>".into()),
         },
         "replay" => {
             let known = ["--llm", "--show", "--first", "--out"];
