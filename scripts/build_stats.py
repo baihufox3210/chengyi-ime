@@ -13,6 +13,15 @@
         N1+(·詞) / N1+(··)（有幾個不同的前詞接過這個詞），而不是詞次：
         「香港」常接在「香」後面不代表它常單獨出現，接續機率比詞次更適合當內插的低階分布。
       詞的成本是 -ln P(詞)，也就是內插 bigram 的低階分布。
+      最後做 adjust 的兩項修正（見下）。
+
+  build_stats.py adjust --lexicon 詞庫.tsv --mcbopomofo 資料夾 [--simplified 清單] [--polyphone-floor 0.3]
+      修正已經建好的詞庫（例如 release 裡的 lexicon-*.tsv），輸出到標準輸出：
+        - 拿掉 data/zh/simplified-only.txt 列的簡體單字（个、这、来…）：
+          它們混在新酷音詞庫裡，「个 ㄍㄜ˙」的頻率比「個 ㄍㄜ˙」高，打輕聲時會出簡體字；
+        - 多音字補下限：單字的頻率是照新酷音各讀音的比例分的，次要讀音常被壓到幾乎為零
+          （數 ㄕㄨˋ、重 ㄔㄨㄥˊ、處 ㄔㄨˋ）。小麥注音 heterophony1／2／3.list 列出的讀音，
+          頻率至少是這個字各讀音總和 × 權重（1、0.5、0.25）× --polyphone-floor。
 
   build_stats.py bigram --lexicon 上一步的詞庫 [--arpa bigram_p50.arpa] [--counts bigram-counts.tsv
                  --unigram-counts unigram-counts.tsv] [--arpa-weight 3] [--corpus-weight 3]
@@ -33,7 +42,9 @@
 
 來源：
   - 新酷音詞庫 libchewing-data dict/chewing（LGPL-2.1-or-later）：詞與讀音。
-  - 小麥注音 McBopomofo Source/Data（MIT）：phrase.occ 詞頻、BPMFMappings.txt 詞與讀音。
+  - 小麥注音 McBopomofo Source/Data（MIT）：phrase.occ 詞頻、BPMFMappings.txt 詞與讀音、
+    heterophony1／2／3.list 多音字讀音。
+  - data/zh/simplified-only.txt：由 OpenCC（Apache-2.0）與小麥注音 BPMFBase.txt 產生的簡體字清單。
   - 新酷音詞庫 libchewing-data dict/chewing_v4/bigram_p50.arpa（CC BY 4.0）：詞對機率。
   - PTT 八卦版問答語料（選用）：zake7749/Gossiping-Chinese-Corpus，repo 以 Apache-2.0 授權，
     文字原為 PTT 使用者所寫；只用來統計次數，不隨專案散布。
@@ -159,6 +170,10 @@ def cmd_lexicon(a):
         seen.add(w)
         added += 1
 
+    before = len(out)
+    out, raised = adjust(out, read_heterophony(a.mcbopomofo), read_simplified(a.simplified), a.polyphone_floor)
+    print(f"拿掉簡體單字 {before - len(out)} 筆，多音字補下限 {raised} 筆", file=sys.stderr)
+
     w = sys.stdout.write
     w("# 由 scripts/build_stats.py lexicon 產生：新酷音詞庫（LGPL-2.1-or-later）的詞與讀音，\n")
     w("# 詞頻混合小麥注音 phrase.occ（MIT）")
@@ -167,6 +182,63 @@ def cmd_lexicon(a):
     for word, reading, f in out:
         w(f"{word}\t{reading}\t{f:.6g}\n")
     print(f"詞庫 {len(out)} 筆，補上小麥注音 {added} 個詞", file=sys.stderr)
+
+
+HETEROPHONY_WEIGHTS = ((1, 1.0), (2, 0.5), (3, 0.25))
+
+
+def read_heterophony(mcbopomofo):
+    """小麥注音 heterophony{1,2,3}.list：字 → {讀音: 權重}（第一讀音 1、第二 0.5、第三 0.25）。"""
+    readings = {}
+    for k, weight in HETEROPHONY_WEIGHTS:
+        for line in data_lines(f"{mcbopomofo}/heterophony{k}.list"):
+            cols = line.split()
+            if len(cols) == 2:
+                readings.setdefault(cols[0], {}).setdefault(cols[1], weight)
+    return readings
+
+
+def read_simplified(path):
+    return {line.strip() for line in data_lines(path)} if path else set()
+
+
+def adjust(rows, heterophony, simplified, floor_ratio):
+    """拿掉簡體單字，並把小麥注音列出的多音字讀音補到下限；回傳新的列與兩項的筆數。"""
+    rows = [(w, r, f) for w, r, f in rows if not (len(w) == 1 and w in simplified)]
+    total = collections.defaultdict(float)
+    count = collections.Counter()
+    for w, _, f in rows:
+        if len(w) == 1:
+            total[w] += f
+            count[w] += 1
+    out = []
+    raised = 0
+    for w, r, f in rows:
+        weight = heterophony.get(w, {}).get(r) if len(w) == 1 and count[w] > 1 else None
+        if weight is not None and floor_ratio > 0:
+            floor = total[w] * weight * floor_ratio
+            if f < floor:
+                f = floor
+                raised += 1
+        out.append((w, r, f))
+    return out, raised
+
+
+def cmd_adjust(a):
+    rows = read_lexicon(a.lexicon)
+    simplified = read_simplified(a.simplified)
+    out, raised = adjust(rows, read_heterophony(a.mcbopomofo), simplified, a.polyphone_floor)
+    w = sys.stdout.write
+    w("# 由 scripts/build_stats.py adjust 修正：拿掉簡體單字、多音字讀音補下限（小麥注音 heterophony，MIT）\n")
+    with open(a.lexicon, encoding="utf-8") as f:
+        for line in f:
+            if line.startswith("#"):
+                w(line)
+            elif line.strip():
+                break
+    for word, reading, f in out:
+        w(f"{word}\t{reading}\t{f:.6g}\n")
+    print(f"拿掉簡體單字 {len(rows) - len(out)} 筆，多音字補下限 {raised} 筆", file=sys.stderr)
 
 
 def word_probs(lexicon_path):
@@ -343,7 +415,9 @@ def main():
     sub = ap.add_subparsers(dest="cmd", required=True)
     lx = sub.add_parser("lexicon")
     lx.add_argument("--base", required=True, help="convert_chewing.py 產生的 lexicon.tsv")
-    lx.add_argument("--mcbopomofo", required=True, help="含 phrase.occ 與 BPMFMappings.txt 的資料夾")
+    lx.add_argument(
+        "--mcbopomofo", required=True, help="含 phrase.occ、BPMFMappings.txt 與 heterophony1／2／3.list 的資料夾"
+    )
     lx.add_argument("--unigram-counts", help="ime-cli ngram --counts 的 unigram-counts.tsv")
     lx.add_argument(
         "--continuation",
@@ -352,6 +426,12 @@ def main():
     lx.add_argument("--mcbopomofo-weight", type=float, default=2.0)
     lx.add_argument("--corpus-weight", type=float, default=1.0)
     lx.add_argument("--scale", type=float, default=0.0, help="輸出頻率的總和（預設沿用底稿詞庫）")
+    ad = sub.add_parser("adjust")
+    for p in (lx, ad):
+        p.add_argument("--simplified", help="不收的簡體單字清單（data/zh/simplified-only.txt）")
+        p.add_argument("--polyphone-floor", type=float, default=0.3, help="多音字讀音下限的比例，0 為不補")
+    ad.add_argument("--lexicon", required=True, help="要修正的 lexicon.tsv")
+    ad.add_argument("--mcbopomofo", required=True, help="含 heterophony1／2／3.list 的資料夾")
     bg = sub.add_parser("bigram")
     bg.add_argument("--lexicon", required=True)
     bg.add_argument("--arpa", help="libchewing-data dict/chewing_v4/bigram_p50.arpa")
@@ -367,7 +447,7 @@ def main():
     a = ap.parse_args()
     if a.cmd == "bigram" and not 0 <= a.discount < 2:
         sys.exit("--discount 必須介於 0 與 2")
-    {"lexicon": cmd_lexicon, "bigram": cmd_bigram, "ptt": cmd_ptt}[a.cmd](a)
+    {"lexicon": cmd_lexicon, "adjust": cmd_adjust, "bigram": cmd_bigram, "ptt": cmd_ptt}[a.cmd](a)
 
 
 if __name__ == "__main__":

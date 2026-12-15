@@ -10,7 +10,10 @@ PTT=65b7e3630a560223a2b4d702d78d120d5ff1e8dd
 PTT_URL=https://raw.githubusercontent.com/zake7749/Gossiping-Chinese-Corpus/$PTT/data/Gossiping-QA-Dataset-2_0.csv
 PTT_SHA256=1f3689826277cf6a34e10ff633c6fec9a2cebb5985daec5a37f8a4f87dc87a88
 SUMS="a58542861974bb1284988e989c1ef3cf28a358a5461ebf57e1b21db916fd3f47  phrase.occ
-0972cc95cce2fe50fb933a304305203def87e09361f0f7b9b23195cda7801a78  BPMFMappings.txt"
+0972cc95cce2fe50fb933a304305203def87e09361f0f7b9b23195cda7801a78  BPMFMappings.txt
+dd56ab4cdfc2980dcb239d3a1bf20d0017cffe49276bf06b4fd33d696942fcd5  heterophony1.list
+164e7ed74d9cfbcf68f024c94d62b19fae7ae9a99665584f387b03a6bb852a53  heterophony2.list
+8be3f37fe419744c3792df1bdfc67a0abdb215dbbb759c92204d4f8d68a32cd9  heterophony3.list"
 
 usage() {
     echo "用法：$0 --base 詞庫.tsv [--from 資料夾] [--ptt] [--kn] [--corpus 語料.txt]... 目標目錄" >&2
@@ -21,12 +24,14 @@ usage() {
     echo "  --ptt：加入 PTT 八卦版問答語料（zake7749/Gossiping-Chinese-Corpus，約 60 MB），" >&2
     echo "         略過和 eval/ 評估檔重疊的行" >&2
     echo "  --kn：有語料時，詞頻裡語料那一份改用 Kneser-Ney 接續機率（幾個不同前詞接過這個詞）" >&2
-    echo "  --from 資料夾：不連網，改用該資料夾裡事先下載好的 phrase.occ、BPMFMappings.txt、bigram_p50.arpa" >&2
+    echo "  --from 資料夾：不連網，改用該資料夾裡事先下載好的 phrase.occ、BPMFMappings.txt、" >&2
+    echo "         heterophony1.list、heterophony2.list、heterophony3.list、bigram_p50.arpa" >&2
     echo "         （加 --ptt 時還要 Gossiping-QA-Dataset-2_0.csv）" >&2
     echo "  IME_CLI：ime-cli 執行檔（預設為 PATH 裡的 ime-cli）" >&2
     echo "  需要的檔案網址：" >&2
     echo "    $MCBOPOMOFO_BASE/phrase.occ" >&2
     echo "    $MCBOPOMOFO_BASE/BPMFMappings.txt" >&2
+    echo "    $MCBOPOMOFO_BASE/heterophony1.list（2、3 同）" >&2
     echo "    $CHEWING_V4_URL" >&2
     echo "    $PTT_URL" >&2
     exit 2
@@ -86,6 +91,9 @@ fetch() {
 }
 fetch phrase.occ "$MCBOPOMOFO_BASE/phrase.occ"
 fetch BPMFMappings.txt "$MCBOPOMOFO_BASE/BPMFMappings.txt"
+for k in 1 2 3; do
+    fetch heterophony$k.list "$MCBOPOMOFO_BASE/heterophony$k.list"
+done
 fetch bigram_p50.arpa "$CHEWING_V4_URL"
 (cd "$tmp" && sha256sum --quiet -c <<<"$SUMS")
 if [[ -n $CHEWING_V4_SHA256 ]]; then
@@ -106,14 +114,14 @@ if [[ -n $ptt ]]; then
     "${stats[@]}" ptt --csv "$tmp/Gossiping-QA-Dataset-2_0.csv" "${exclude[@]}" >"$tmp/ptt.txt"
     corpora+=("$tmp/ptt.txt")
 fi
-"${stats[@]}" lexicon --base "$base" --mcbopomofo "$tmp" >"$tmp/lexicon.tsv"
+"${stats[@]}" lexicon --base "$base" --mcbopomofo "$tmp" --simplified "$here/../data/zh/simplified-only.txt" >"$tmp/lexicon.tsv"
 bigram_args=(--arpa "$tmp/bigram_p50.arpa")
 if [[ ${#corpora[@]} -gt 0 ]]; then
     grep -hv '^#' "${corpora[@]}" |
         IME_LEXICON="$tmp/lexicon.tsv" "$ime_cli" ngram --counts "$tmp/counts" --min-count 2
     word_counts=(--unigram-counts "$tmp/counts/unigram-counts.tsv")
     [[ -n $kn ]] && word_counts=(--continuation "$tmp/counts/bigram-counts.tsv")
-    "${stats[@]}" lexicon --base "$base" --mcbopomofo "$tmp" "${word_counts[@]}" >"$tmp/lexicon.tsv"
+    "${stats[@]}" lexicon --base "$base" --mcbopomofo "$tmp" --simplified "$here/../data/zh/simplified-only.txt" "${word_counts[@]}" >"$tmp/lexicon.tsv"
     bigram_args+=(--counts "$tmp/counts/bigram-counts.tsv" --unigram-counts "$tmp/counts/unigram-counts.tsv")
 fi
 "${stats[@]}" bigram --lexicon "$tmp/lexicon.tsv" "${bigram_args[@]}" >"$tmp/bigram.tsv"

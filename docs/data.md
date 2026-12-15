@@ -24,6 +24,8 @@ Examples: `data/zh/lexicon.sample.tsv`, `data/en/words.sample.txt`.
 |---|---|---|
 | libchewing-data lexicon (`scripts/fetch_lexicon.sh`) | Words and readings | LGPL-2.1-or-later |
 | McBopomofo `phrase.occ`, `BPMFMappings.txt` | Word counts, extra words | MIT |
+| McBopomofo `heterophony1.list` to `heterophony3.list` | Floor for the minor readings of polyphonic characters | MIT |
+| `data/zh/simplified-only.txt` (from OpenCC and McBopomofo `BPMFBase.txt`, `scripts/build_simplified_list.py`) | Simplified characters left out of the lexicon | Apache-2.0, MIT |
 | libchewing-data `chewing_v4/bigram_p50.arpa` | Word-pair probabilities | CC BY 4.0 |
 | `--ptt`: [Gossiping-Chinese-Corpus](https://github.com/zake7749/Gossiping-Chinese-Corpus) | Conversation counts (pinned, SHA-256 checked, about 60 MB; lines sharing 8 Han characters with `eval/` are dropped) | Apache-2.0 repository, PTT users' text |
 | `--corpus FILE` (from `scripts/fetch_corpus.sh`) | zhwiki dump (CC BY-SA, OpenCC `s2twp`), C4 zh-TW (ODC-By), Python and MDN zh-TW docs (the technical vocabulary; the packaged build repeats them 3 times) | Statistics only, nothing redistributed |
@@ -36,6 +38,15 @@ IME_CLI=$PWD/target/release/ime-cli scripts/build_stats.sh --base /tmp/chengyi-b
 ```
 
 Use the two output files together and leave `unigram.tsv` out; the corpus frequencies are already in the lexicon.
+
+The last lexicon step drops single simplified characters such as 个 and 这 (the libchewing lexicon carries them, and 个 ㄍㄜ˙ outweighed 個 ㄍㄜ˙), and lifts each reading McBopomofo lists for a polyphonic character to at least 0.3 × its weight (1, 0.5, 0.25) × the character's total frequency, because single characters inherit libchewing's per-reading split and minor readings such as 數 ㄕㄨˋ or 重 ㄔㄨㄥˊ end up near zero. `build_stats.py adjust` applies the same step to a lexicon that is already built:
+
+```sh
+python3 scripts/build_stats.py adjust --lexicon lexicon-f6f4f55.tsv --mcbopomofo DIR \
+  --simplified data/zh/simplified-only.txt > lexicon-new.tsv
+```
+
+`DIR` holds `heterophony1.list` to `heterophony3.list` from McBopomofo at the commit pinned in `build_stats.sh`.
 
 ### Wikipedia, web and technical text
 
