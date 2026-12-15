@@ -16,6 +16,12 @@ Examples: `data/zh/lexicon.sample.tsv`, `data/en/words.sample.txt`.
 - `bigram.tsv` rows are `previous<TAB>next<TAB>bonus`, with `。` for the start or end of a sentence. A row with an empty next word, `previous<TAB><TAB>cost`, is the back-off cost for every word after `previous`.
 - `ime-cli compile-bigram bigram.tsv bigram.bin` writes a compact binary (5 bytes per pair, lossless up to 4 decimals) that the daemon memory-maps instead of parsing.
 
+## Ministry of Education word choices
+
+The package and the online lexicon installer use the Ministry of Education’s Concised Mandarin Chinese Dictionary (version `2014_20260929`) as the primary reference for current word forms and readings. The Revised Mandarin Chinese Dictionary supplies references for specialist entries such as 鉋刀. Corpus frequencies still rank contextual choices. The lexicon retains alternative spellings and users can select characters by syllable. [Concised dictionary](https://dict.concised.moe.edu.tw/) · [Revised dictionary](https://dict.revised.moe.edu.tw/) · [Spelling sources](../data/zh/moe-preferred.tsv)
+
+The original workbook archive and its usage notice are retained in the installed `moe/` directory. `scripts/apply_moe.py` reads the workbook’s headwords and readings for the lookup table. To apply the same preferences to an existing lexicon, run it with the base TSV, the official ZIP and `--version 2014_20260929` and save its output to a separate TSV. [Official download](https://language.moe.gov.tw/001/Upload/Files/site_content/M0001/respub/dict_concised_download.html)
+
 ## Building the statistics
 
 `scripts/build_stats.sh` rebuilds `lexicon.tsv` and `bigram.tsv` from openly licensed sources, with no data from other input methods:
@@ -32,12 +38,12 @@ Examples: `data/zh/lexicon.sample.tsv`, `data/en/words.sample.txt`.
 | `--corpus FILE` | Your own text, one paragraph per line | Yours |
 
 ```sh
-scripts/fetch_lexicon.sh /tmp/chengyi-base
+scripts/fetch_lexicon.sh --plain /tmp/chengyi-base
 IME_CLI=$PWD/target/release/ime-cli scripts/build_stats.sh --base /tmp/chengyi-base/lexicon.tsv \
   --ptt ~/.local/share/chengyi-ime
 ```
 
-Use the two output files together and leave `unigram.tsv` out; the corpus frequencies are already in the lexicon.
+Use the two output files together. The corpus frequencies are already in the lexicon. Apply `scripts/apply_moe.py` to the resulting lexicon to add the same word choices as the package.
 
 The last lexicon step drops single simplified characters such as 个 and 这 (the libchewing lexicon carries them, and 个 ㄍㄜ˙ outweighed 個 ㄍㄜ˙), and lifts each reading McBopomofo lists for a polyphonic character to at least 0.3 × its weight (1, 0.5, 0.25) × the character's total frequency, because single characters inherit libchewing's per-reading split and minor readings such as 數 ㄕㄨˋ or 重 ㄔㄨㄥˊ end up near zero. `build_stats.py adjust` applies the same step to a lexicon that is already built:
 

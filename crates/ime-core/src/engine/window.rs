@@ -83,7 +83,8 @@ pub(super) fn window_edits(s: &CtxState, lex: &dyn Lexicon, parts: &[String]) ->
                 p.iter()
                     .all(|g| g.kind != SegKind::Zh || lex.reads_as_typed(&g.text, &g.syllables))
             };
-            let floor = if faithful(&segs[i..=j]) {
+            let displayed_faithful = faithful(&segs[i..=j]);
+            let floor = if displayed_faithful {
                 None
             } else {
                 paths
@@ -95,18 +96,35 @@ pub(super) fn window_edits(s: &CtxState, lex: &dyn Lexicon, parts: &[String]) ->
             let head: String = parts[..i].concat();
             let tail: String = parts[j + 1..].concat();
             let inner: Vec<usize> = segs[i..j].iter().map(|g| g.raw.end).collect();
+            let preferred: Vec<_> = segs[i..=j]
+                .iter()
+                .filter(|g| {
+                    lex.is_preferred_spelling(&g.text) && lex.reads_as_typed(&g.text, &g.syllables)
+                })
+                .collect();
             let mut shapes: Vec<(Vec<usize>, f32, usize)> = Vec::new();
             for (cost, path) in paths {
+                if preferred
+                    .iter()
+                    .any(|o| !path.iter().any(|g| g.raw == o.raw && g.text == o.text))
+                {
+                    continue;
+                }
                 let alt: String = path.iter().map(|g| g.text.as_str()).collect();
                 let delta = match floor {
                     Some(f) if faithful(&path) => cost - f,
                     _ => cost - base,
                 };
-                if alt == shown || delta > WINDOW_MAX_DELTA {
+                if alt == shown
+                    || delta > WINDOW_MAX_DELTA
+                    || lex.preferred_spelling(&alt) == Some(shown.as_str())
+                {
                     continue;
                 }
+                // Keep explicit tones when the decoder already found a faithful reading.
+                // A composition that already used tone tolerance can still be recovered.
                 let retoned = path.iter().any(|g| {
-                    g.syllables.len() == 1
+                    (g.syllables.len() == 1 || displayed_faithful)
                         && !segs[i..=j]
                             .iter()
                             .any(|o| o.raw == g.raw && o.text == g.text)

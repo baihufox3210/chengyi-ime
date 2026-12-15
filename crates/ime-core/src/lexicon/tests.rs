@@ -1,5 +1,23 @@
 use super::*;
 
+#[test]
+fn preferred_spelling_is_ranked_first_without_hiding_the_variant() {
+    let lex = MemLexicon::from_tsv(
+        "台灣\tㄊㄞˊ ㄨㄢ\t10\n臺灣\tㄊㄞˊ ㄨㄢ\t2\n#! prefer-spelling 台灣 臺灣\n",
+    )
+    .unwrap();
+    let key = ["ㄊㄞˊ", "ㄨㄢ"].map(|s| Syllable::parse(s).unwrap());
+    assert_eq!(lex.preferred_spelling("台灣"), Some("臺灣"));
+    let entries = lex.lookup(&[key[0], key[1].with_tone(Tone::T1)]);
+    assert_eq!(
+        entries
+            .iter()
+            .map(|entry| entry.text.as_str())
+            .collect::<Vec<_>>(),
+        ["臺灣", "台灣"]
+    );
+}
+
 fn syl(s: &str) -> Syllable {
     Syllable::parse(s).unwrap()
 }

@@ -1718,6 +1718,33 @@ fn llm_candidates_keep_the_typed_tone_of_single_characters() {
     );
 }
 
+#[test]
+fn llm_candidates_keep_an_exact_dictionary_word_and_its_preferred_spelling() {
+    let lex = concat!(
+        "鉋刀\tㄅㄠˋ ㄉㄠ\t350\n",
+        "刨刀\tㄅㄠˋ ㄉㄠ\t30\n",
+        "報導\tㄅㄠˋ ㄉㄠˇ\t9186\n",
+        "抱刀\tㄅㄠˋ ㄉㄠ\t40\n",
+        "刨\tㄅㄠˋ\t10\n",
+        "#! prefer-spelling 刨刀 鉋刀\n",
+    );
+    let mut e = engine_with(lex, EngineConfig::default());
+    type_str(&mut e, "1l42l ");
+    let job = last_job(&mut e);
+    assert_eq!(job.candidates[0], "鉋刀");
+    assert!(
+        !job.candidates
+            .iter()
+            .any(|c| matches!(c.as_str(), "報導" | "刨刀" | "抱刀"))
+    );
+    named(&mut e, NamedKey::Home);
+    assert!(
+        named(&mut e, NamedKey::Down).actions.iter().any(
+            |a| matches!(a, Action::Candidates { items, .. } if items.iter().any(|c| c == "刨"))
+        )
+    );
+}
+
 const LEX_RETONED_WORD: &str =
     "企管科\tㄑㄧˋ ㄍㄨㄢˇ ㄎㄜ\t20000\n氣管\tㄑㄧˋ ㄍㄨㄢˇ\t50\n咳\tㄎㄜˊ\t50\n科\tㄎㄜ\t10\n";
 

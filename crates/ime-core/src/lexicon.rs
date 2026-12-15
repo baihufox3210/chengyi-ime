@@ -28,6 +28,7 @@ const PARTICLES: &[&str] = &[
 const USER_WORD_FREQ: f64 = 1000.0;
 const COMMON_CHAR_FREQ: f64 = 100.0;
 const WORD_PENALTY: &str = "word-penalty";
+const SPELLING_PENALTY: f32 = 2.5;
 const CHAR_PRIOR_WEIGHT: f32 = 0.05;
 const CHAR_PRIOR_CAP: f32 = 4.0;
 const CONTEXT_WORD_CHARS: usize = 4;
@@ -112,23 +113,44 @@ fn data_lines(src: &str) -> impl Iterator<Item = (usize, &str)> {
 /// 詞庫開頭的 `#! word-penalty <ln>`：每個詞的成本都加上這個值（等於把總頻率乘上 e^值）。
 /// 內插式 bigram 的資料（P = μ·P(詞|前詞) + (1−μ)·P(詞)）需要每個詞多付 ln(1/(1−μ))，
 /// 舊版讀到這行只會當成註解略過。
-fn word_penalty(src: &str) -> Result<f64, LexiconError> {
+fn lexicon_directives(src: &str) -> Result<(f64, PreferredSpellings), LexiconError> {
     let mut penalty = 0.0;
+    let mut preferred = PreferredSpellings::default();
     for (i, raw) in src.lines().enumerate() {
         let Some(rest) = raw.trim().strip_prefix("#!") else {
             continue;
         };
         let mut parts = rest.split_whitespace();
-        if parts.next() != Some(WORD_PENALTY) {
-            continue;
+        match parts.next() {
+            Some(WORD_PENALTY) => {
+                penalty = parts
+                    .next()
+                    .and_then(|v| v.parse::<f64>().ok())
+                    .filter(|v| v.is_finite() && *v >= 0.0 && parts.next().is_none())
+                    .ok_or_else(|| bad(i + 1, "word-penalty 需要一個不小於 0 的數字"))?;
+            }
+            Some("prefer-spelling") => {
+                let (Some(variant), Some(standard), None) =
+                    (parts.next(), parts.next(), parts.next())
+                else {
+                    return Err(bad(i + 1, "prefer-spelling 需要異體寫法與優先詞形"));
+                };
+                if variant == standard {
+                    return Err(bad(i + 1, "prefer-spelling 的兩種寫法不能相同"));
+                }
+                preferred.variants.insert(variant.into(), standard.into());
+            }
+            _ => {}
         }
-        penalty = parts
-            .next()
-            .and_then(|v| v.parse::<f64>().ok())
-            .filter(|v| v.is_finite() && *v >= 0.0 && parts.next().is_none())
-            .ok_or_else(|| bad(i + 1, "word-penalty 需要一個不小於 0 的數字"))?;
     }
-    Ok(penalty)
+    preferred.standard = preferred.variants.values().cloned().collect();
+    Ok((penalty, preferred))
+}
+
+#[derive(Debug, Default)]
+struct PreferredSpellings {
+    variants: FxHashMap<Box<str>, Box<str>>,
+    standard: HashSet<Box<str>>,
 }
 
 fn parse_row(line_no: usize, line: &str) -> Result<(&str, Vec<Syllable>, f64), LexiconError> {
@@ -196,6 +218,14 @@ pub trait Lexicon: Send + Sync {
     fn reads_as_typed(&self, _text: &str, _typed: &[Syllable]) -> bool {
         true
     }
+
+    fn preferred_spelling(&self, _text: &str) -> Option<&str> {
+        None
+    }
+
+    fn is_preferred_spelling(&self, _text: &str) -> bool {
+        false
+    }
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -245,6 +275,7 @@ pub struct MemLexicon {
     boost: HashMap<String, f32>,
     weights: Arc<HashMap<String, f32>>,
     corpus_unigrams: Arc<FxHashMap<Box<str>, f32>>,
+    preferred_spellings: Arc<PreferredSpellings>,
     bigrams: Arc<FxHashMap<String, FxHashMap<String, f32>>>,
     corpus_bigrams: Arc<PairTable>,
     total: f64,
@@ -261,7 +292,10 @@ impl MemLexicon {
                 return Err(bad(line_no, "詞或讀音太長"));
             }
         }
-        Ok(Self::build(rows, word_penalty(src)?))
+        let (penalty, preferred_spellings) = lexicon_directives(src)?;
+        let mut lexicon = Self::build(rows, penalty);
+        lexicon.preferred_spellings = Arc::new(preferred_spellings);
+        Ok(lexicon)
     }
 
     fn build(mut rows: Rows, penalty: f64) -> Self {
@@ -291,6 +325,7 @@ impl MemLexicon {
             boost: HashMap::new(),
             weights: Arc::default(),
             corpus_unigrams: Arc::default(),
+            preferred_spellings: Arc::default(),
             bigrams: Arc::default(),
             corpus_bigrams: Arc::default(),
             total,
@@ -484,7 +519,12 @@ impl MemLexicon {
             let boost = self.boost.get(text).copied().unwrap_or(0.0);
             let weight = self.weights.get(text).copied().unwrap_or(0.0)
                 + self.corpus_unigrams.get(text).copied().unwrap_or(0.0);
-            let cost = entry_cost + penalty - boost - weight;
+            let spelling = if self.preferred_spelling(text).is_some() {
+                SPELLING_PENALTY
+            } else {
+                0.0
+            };
+            let cost = entry_cost + penalty + spelling - boost - weight;
             best.entry(text)
                 .and_modify(|c| *c = c.min(cost))
                 .or_insert(cost);
@@ -493,6 +533,17 @@ impl MemLexicon {
 }
 
 impl Lexicon for MemLexicon {
+    fn preferred_spelling(&self, text: &str) -> Option<&str> {
+        self.preferred_spellings
+            .variants
+            .get(text)
+            .map(AsRef::as_ref)
+    }
+
+    fn is_preferred_spelling(&self, text: &str) -> bool {
+        self.preferred_spellings.standard.contains(text)
+    }
+
     fn reads_as_typed(&self, text: &str, typed: &[Syllable]) -> bool {
         let key = index::pack(typed);
         typed.iter().any(Syllable::is_pending)

@@ -2,13 +2,14 @@
 
 chengyi-ime itself is released under the [MIT License](LICENSE). This file lists everything else that is downloaded, linked or loaded when you build, package or run it, and what each license asks of you.
 
-Last reviewed: 2026-12-14.
+Last reviewed: 2026-12-15.
 
 ## At a glance
 
 | Component | License | Ships as | Obligation when redistributing |
 |---|---|---|---|
 | [FrequencyWords](https://github.com/hermitdave/FrequencyWords) word list | CC-BY-SA-4.0 | Data file `english.txt`, downloaded at install time | Credit the authors and keep the converted list under CC-BY-SA-4.0 |
+| [Concised Mandarin Chinese Dictionary](https://dict.concised.moe.edu.tw/) | CC BY-ND 3.0 Taiwan | Original workbook archive and usage notice in `moe/` | Credit the Ministry of Education and keep the original notice and version |
 | [chengyi-di](https://huggingface.co/baihufox/chengyi-di) model | CC-BY-NC-SA-4.0 | Data file `model.gguf`, downloaded at install time | Non-commercial use only; credit and share alike |
 | Self-built statistics (`scripts/build_stats.sh --ptt`) | LGPL-2.1-or-later lexicon, with MIT, CC-BY-4.0 and Apache-2.0 inputs, see below | Data files `lexicon.tsv` and `bigram.bin` (converted from `bigram.tsv`), downloaded at build time from the release `data-stats-66d527b` | Keep the libchewing-data notice; credit McBopomofo, libchewing-data chewing_v4 and the Gossiping-Chinese-Corpus |
 | [llama.cpp](https://github.com/ggml-org/llama.cpp) | MIT | Statically linked into the daemon (`llama` feature) | Include the MIT notice |
@@ -16,7 +17,7 @@ Last reviewed: 2026-12-14.
 | Qt 6 | LGPL-3.0 or commercial | Dynamically linked by `chengyi-ime-manager` | Link dynamically; allow relinking |
 | fcitx5 | LGPL-2.1-or-later | Loaded as a plugin host by `shells/fcitx5` | None beyond normal use |
 
-Nothing in the first three rows is compiled into a binary. The program reads them from `~/.local/share/chengyi-ime/` or `/usr/share/chengyi-ime/` at run time, so their licenses do not reach the code.
+The data and model files are installed under `~/.local/share/chengyi-ime/` or `/usr/share/chengyi-ime/`.
 
 ## Data and model files
 
@@ -27,6 +28,12 @@ Nothing in the first three rows is compiled into a binary. The program reads the
 - **How it was checked**: the `dc:license` and `dc:rights` header lines of the downloaded `tsi.csv`. The repository has no separate license file.
 - **Conversion**: `scripts/convert_chewing.py` produces `lexicon.tsv`. The converted file keeps the original license.
 - **Integrity**: `scripts/fetch_lexicon.sh` pins the tag and verifies SHA-256. The packaged `lexicon.tsv` is the self-built one below, which starts from this lexicon and keeps its license.
+
+### Ministry of Education dictionary
+
+- Ministry of Education, R.O.C. [Concised Mandarin Chinese Dictionary](https://dict.concised.moe.edu.tw/), version `2014_20260929`.
+- The package retains the original ZIP and the complete usage notice in `moe/`. The Ministry publishes them under [CC BY-ND 3.0 Taiwan](https://creativecommons.org/licenses/by-nd/3.0/tw/) with the conditions in its [usage notice](https://language.moe.gov.tw/001/Upload/Files/site_content/M0001/respub/conciseddict_10312.pdf).
+- The input method uses headwords and readings as lookup keys with its own weights. The curated spelling table also cites individual entries in the [Revised Mandarin Chinese Dictionary](https://dict.revised.moe.edu.tw/).
 
 ### English word list
 
