@@ -650,6 +650,14 @@ impl LanguageModel for LlamaModel {
         self.reset();
     }
 
+    fn wake_up(&mut self) {
+        // GPU warm-up populates kernel caches. On CPU, use the first real job
+        // to initialize the vocabulary and context instead of running a demo.
+        if self.on_gpu {
+            self.warm_up();
+        }
+    }
+
     fn predict(
         &mut self,
         text: &str,

@@ -145,6 +145,21 @@ fn a_completion_the_model_finds_likely_becomes_the_ghost_without_generating() {
 }
 
 #[test]
+fn a_high_confidence_dictionary_completion_skips_model_confirmation() {
+    let (mut p, seen) = scripted(None, None);
+    let job = LlmJob {
+        completion: Some(CompletionHint {
+            rest: "圖書館".into(),
+            conf: 0.9,
+        }),
+        want_prediction: true,
+        ..job(&["市立"])
+    };
+    assert_eq!(p.run(&job).ghost.as_deref(), Some("圖書館"));
+    assert!(seen.lock().unwrap().is_empty());
+}
+
+#[test]
 fn a_completion_the_model_finds_unlikely_falls_back_to_generating() {
     let (mut p, seen) = scripted(Some(vec![-20.0]), Some("好"));
     let r = p.run(&completion_job("你好"));

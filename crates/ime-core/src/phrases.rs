@@ -56,19 +56,30 @@ impl PhraseBook {
             return None;
         };
         let hits = self.index.get(&[a, b])?;
-        (KEY_CHARS..=tail.len()).rev().find_map(|len| {
-            let starts: Vec<usize> = hits
-                .iter()
-                .map(|&p| p as usize)
-                .filter(|&p| self.matched(p, &tail) >= len)
-                .collect();
-            (starts.len() >= MIN_SEEN).then(|| self.extend(&starts))
-        })?
+        let mut matches = [0; MAX_MATCH_CHARS + 1];
+        let scored: Vec<_> = hits
+            .iter()
+            .map(|&p| {
+                let p = p as usize;
+                let len = self.matched(p, &tail);
+                matches[len] += 1;
+                (p, len)
+            })
+            .collect();
+        let mut count = 0;
+        let len = (KEY_CHARS..=tail.len()).rev().find(|&len| {
+            count += matches[len];
+            count >= MIN_SEEN
+        })?;
+        let starts = scored
+            .into_iter()
+            .filter_map(|(p, matched)| (matched >= len).then_some(p))
+            .collect();
+        self.extend(starts)
     }
 
-    fn extend(&self, starts: &[usize]) -> Option<String> {
-        let need = ((starts.len() as f32 * AGREE).ceil() as usize).max(MIN_SEEN);
-        let mut alive: Vec<usize> = starts.to_vec();
+    fn extend(&self, mut alive: Vec<usize>) -> Option<String> {
+        let need = ((alive.len() as f32 * AGREE).ceil() as usize).max(MIN_SEEN);
         let mut out = String::new();
         for step in 0..MAX_GHOST_CHARS {
             let mut votes: HashMap<char, usize> = HashMap::new();

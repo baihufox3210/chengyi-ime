@@ -27,7 +27,7 @@ eval/lm/run.sh chengyi-lan ~/.local/share/chengyi-ime/models/chengyi-lan-Q4_K_M.
 
 <br>
 
-題目沒有解碼器成本，所以模型分數要比預設第一名高出 `switch_margin`（4.0 nats）才切換。輸入法實際執行時有解碼器成本，改用對數線性融合：候選分數 = 模型 log 機率 − 0.75 ×（解碼成本 − 第一名成本）− 2.0，取最高分。
+題目沒有解碼器成本，所以模型分數要比預設第一名高出 `switch_margin`（3.0 nats）才切換。輸入法實際執行時，有解碼器成本的候選依模型對數機率、相對解碼成本與切換門檻合併評分。
 
 </details>
 
