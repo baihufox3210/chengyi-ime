@@ -1889,3 +1889,31 @@ fn changes_that_share_a_shown_word_are_not_split() {
     assert!(job.candidates.len() > 1);
     assert!(job.splits.iter().all(Vec::is_empty));
 }
+
+#[test]
+fn choosing_an_earlier_word_lets_the_model_decide_the_later_words_again() {
+    let mut e = engine_with(
+        LEX_SPLIT,
+        EngineConfig {
+            word_completion: None,
+            ..EngineConfig::default()
+        },
+    );
+    type_str(&mut e, "su3cl3");
+    assert_eq!(e.composition(CTX), "你好");
+    let job = last_job(&mut e);
+    let best = job.candidates.iter().position(|c| c == "你郝");
+    assert!(best.is_some(), "候選應包含 你郝：{:?}", job.candidates);
+    assert!(
+        e.apply_llm(LlmResult {
+            best,
+            ..LlmResult::empty(&job)
+        })
+        .is_some()
+    );
+    assert_eq!(e.composition(CTX), "你郝");
+    named(&mut e, NamedKey::Home);
+    named(&mut e, NamedKey::Down);
+    press(&mut e, KeyEvent::char('2'));
+    assert_eq!(e.composition(CTX), "妳好");
+}

@@ -682,6 +682,8 @@ impl Engine {
             }
         }
         s.clear_overlapping(&range, false);
+        s.overrides
+            .retain(|&(b, _), o| !(o.auto && !o.locked && b >= range.end));
         s.overrides.insert(
             (range.start, range.end),
             Override {
