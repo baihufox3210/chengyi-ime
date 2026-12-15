@@ -133,6 +133,56 @@ fn request(stream: &mut UnixStream, id: u32, msg: ShellMsg) -> Response {
 }
 
 #[test]
+fn a_model_result_cannot_reopen_preedit_after_reset() {
+    let (shared, worker) = shared();
+    lock(&shared.engine).set_llm(true);
+    let (mut client, handle) = spawn_client(&shared);
+    client
+        .set_read_timeout(Some(Duration::from_secs(5)))
+        .unwrap();
+    let ctx = 10;
+    request(
+        &mut client,
+        1,
+        ShellMsg::FocusIn {
+            ctx,
+            program: "kate".into(),
+            caps: 0,
+        },
+    );
+    for (i, ch) in "su3".chars().enumerate() {
+        request(
+            &mut client,
+            2 + i as u32,
+            ShellMsg::Key {
+                ctx,
+                key: KeyEvent::char(ch),
+            },
+        );
+    }
+    let mut result = worker
+        .results()
+        .recv_timeout(Duration::from_secs(2))
+        .unwrap();
+    // An unusually slow test host may let an earlier key pass the debounce.
+    while let Ok(next) = worker.results().recv_timeout(Duration::from_millis(100)) {
+        result = next;
+    }
+    result.ghost = Some("好".into());
+    apply_result(&shared, result.clone());
+    assert!(matches!(
+        read_frame(&mut client).unwrap(),
+        Frame::Push { ctx: 10, .. }
+    ));
+
+    request(&mut client, 5, ShellMsg::Reset { ctx });
+    apply_result(&shared, result);
+    request(&mut client, 6, ShellMsg::Reset { ctx });
+    drop(client);
+    handle.join().unwrap().unwrap_err();
+}
+
+#[test]
 fn serves_a_typing_session_end_to_end() {
     let (shared, _worker) = shared();
     let (mut client, server) = UnixStream::pair().unwrap();

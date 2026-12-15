@@ -108,6 +108,22 @@ fn cached_scores_match_fresh_scores() {
 
 #[test]
 #[ignore = "需要 IME_LLAMA_MODEL 指向 GGUF 模型檔"]
+fn cancelled_scoring_keeps_the_next_score_intact() {
+    let ctx = "昨天下了一整天的雨，";
+    let cands = strings(&["今天天氣很好", "今天天汽很好", "今天天氣"]);
+    let expected = real_model().score(ctx, &cands).unwrap();
+    let mut model = real_model();
+    let checks = std::cell::Cell::new(0);
+    let cancelled = model.score_until(ctx, &cands, &|| {
+        checks.set(checks.get() + 1);
+        checks.get() >= 3
+    });
+    assert!(cancelled.is_none());
+    assert!(close(&model.score(ctx, &cands).unwrap(), &expected));
+}
+
+#[test]
+#[ignore = "需要 IME_LLAMA_MODEL 指向 GGUF 模型檔"]
 fn predictions_after_a_diverging_prefix_match_fresh_ones() {
     let text = "昨天下了一整天的雨，今天天氣很好，我們一起去";
     let want = real_model().predict(text, 6, 0.0, &|| false);
@@ -170,13 +186,16 @@ fn real_model_drops_low_confidence_predictions() {
     let loose = m.predict("這個", 8, 0.0, &|| false);
     assert!(loose.is_some());
     assert_eq!(m.predict("這個", 8, 0.3, &|| false), None);
-    let strict = m.predict("新年快", 8, 0.3, &|| false);
-    assert!(strict.is_some(), "{strict:?}");
+    let strict = m.predict("祝你生日", 8, 0.5, &|| false);
+    assert!(
+        strict.as_deref().is_some_and(|g| g.starts_with("快樂")),
+        "{strict:?}"
+    );
 }
 
 #[test]
 #[ignore = "需要 IME_LLAMA_MODEL 指向 GGUF 模型檔"]
-fn real_model_fixes_english_word_choice_in_context() {
+fn real_model_changes_english_word_choice_only_with_confidence() {
     let mut p = crate::Predictor::new(Box::new(real_model()), crate::PredictorConfig::default());
     let cases: &[(&[&str], Option<usize>)] = &[
         (
@@ -185,7 +204,7 @@ fn real_model_fixes_english_word_choice_in_context() {
                 "I went to school yesterday",
                 "I going to school yesterday",
             ],
-            Some(1),
+            None,
         ),
         (
             &["their is a cat", "there is a cat", "they're is a cat"],

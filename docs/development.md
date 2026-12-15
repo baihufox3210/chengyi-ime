@@ -38,7 +38,7 @@ IME_LEXICON=~/.local/share/chengyi-ime/lexicon.tsv cargo run -p ime-cli -- nbest
 
 ### Evals
 
-Eval files are `keys<TAB>expected[<TAB>text before the cursor]`. `eval/cases.tsv` and `eval/homophones.tsv` hold passing cases that guard against regressions; `eval/hard.tsv` holds everyday sentences the decoder alone still gets wrong. Add `--llm` to run the full engine with the model.
+Each eval row starts with the keys and expected text in separate tab-delimited columns. The optional third column is the text before the cursor. Subsequent columns list accepted spellings for that case. Leave the third column empty when listing alternate spellings without context. `eval/cases.tsv` and `eval/homophones.tsv` guard against regressions. `eval/hard.tsv` holds everyday sentences the decoder alone still gets wrong. Add `--llm` to run the full engine with the model.
 
 ```sh
 IME_LEXICON=/usr/share/chengyi-ime/lexicon.tsv IME_ENGLISH=/usr/share/chengyi-ime/english.txt \

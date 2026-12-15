@@ -48,13 +48,30 @@ build() {
   cmake -B "$srcdir/build-manager" -S shells/manager \
     -DCMAKE_INSTALL_PREFIX=/usr -DCMAKE_BUILD_TYPE=Release
   cmake --build "$srcdir/build-manager"
-  python3 -I scripts/convert_english.py "$srcdir/en_50k-${_freqwords:0:7}.txt" >"$srcdir/english.txt"
-  "$srcdir/target/release/ime-cli" compile-bigram "$srcdir/bigram-$_stats.tsv" "$srcdir/bigram.bin"
+  prepare_data
 }
+
+prepare_data() {
+  python3 -I scripts/convert_english.py "$srcdir/en_50k-${_freqwords:0:7}.txt" >"$srcdir/english.txt"
+  "${CARGO_TARGET_DIR:-target}/release/ime-cli" compile-bigram "$srcdir/bigram-$_stats.tsv" "$srcdir/bigram.bin"
+  cat "$srcdir/lexicon-$_lexicon.tsv" data/zh/reading-adjust.tsv data/zh/supplement.tsv >"$srcdir/lexicon.tsv"
+}
+
+check_data() (
+  export IME_LEXICON="$srcdir/lexicon.tsv"
+  export IME_ENGLISH="$srcdir/english.txt"
+  export IME_BIGRAM="$srcdir/bigram.bin"
+  export IME_LLAMA_MODEL="$srcdir/$_model-${_model_rev:0:7}.gguf"
+  local cli="${CARGO_TARGET_DIR:-target}/release/ime-cli"
+  "$cli" eval eval/cases.tsv &&
+    "$cli" eval eval/homophones.tsv &&
+    cargo test --release --locked -p ime-core --test lexicon_coverage -- --ignored &&
+    cargo test --release --locked -p ime-predictor --features llama -- --ignored --test-threads=1
+)
 
 check() {
   _env
-  cargo test --release --locked --workspace
+  cargo test --release --locked --workspace && check_data
 }
 
 package() {
@@ -64,7 +81,6 @@ package() {
   DESTDIR="$pkgdir" cmake --install "$srcdir/build-manager"
   install -Dm644 dist/systemd/chengyi-ime-daemon.service \
     "$pkgdir/usr/lib/systemd/user/chengyi-ime-daemon.service"
-  cat "$srcdir/lexicon-$_lexicon.tsv" data/zh/reading-adjust.tsv data/zh/supplement.tsv >"$srcdir/lexicon.tsv"
   install -Dm644 "$srcdir/lexicon.tsv" "$pkgdir/usr/share/chengyi-ime/lexicon.tsv"
   install -Dm644 "$srcdir/english.txt" "$pkgdir/usr/share/chengyi-ime/english.txt"
   install -Dm644 "$srcdir/bigram.bin" "$pkgdir/usr/share/chengyi-ime/bigram.bin"

@@ -68,13 +68,12 @@ impl Costs {
     fn english(&self, word: &str, chars: usize, all_digit: bool, en: &EnglishLexicon) -> f32 {
         let n = chars as f32;
         if all_digit {
-            self.en_number_base + self.en_number_per_char * n
-        } else if en.is_common(word) {
-            self.en_dict_word
-        } else if en.contains(word) {
-            self.en_rare_word
-        } else {
-            self.en_unknown_base + self.en_unknown_per_char * n
+            return self.en_number_base + self.en_number_per_char * n;
+        }
+        match en.common_status(word) {
+            Some(true) => self.en_dict_word,
+            Some(false) => self.en_rare_word,
+            None => self.en_unknown_base + self.en_unknown_per_char * n,
         }
     }
 }
@@ -267,20 +266,22 @@ fn typo_fix(
         .map(|(_, syl)| (end, syl))
 }
 
-fn toned_reach(raw: &[RawKey], start: usize, km: &dyn Keymap) -> Vec<bool> {
-    let mut reach = vec![false; raw.len() - start + 1];
+fn toned_reach(raw: &[RawKey], start: usize, limit: usize, km: &dyn Keymap, reach: &mut Vec<bool>) {
+    reach.clear();
+    reach.resize(limit - start + 1, false);
     reach[0] = true;
-    for p in start..raw.len() {
-        if !reach[p - start] {
-            continue;
-        }
+    let mut p = start;
+    while p < limit {
         if let Some((end, syl)) = parse_syllable(raw, p, km)
             && !syl.is_pending()
+            && end <= limit
         {
             reach[end - start] = true;
+            p = end;
+        } else {
+            break;
         }
     }
-    reach
 }
 
 fn is_better(cand: &State, cur: Option<&State>) -> bool {
@@ -336,6 +337,7 @@ pub fn segment(
 ) -> Vec<Span> {
     let n = raw.len();
     let mut lat = Lattice::new(n);
+    let mut toned = Vec::new();
 
     for i in 0..n {
         let Some(base) = lat.best[i] else {
@@ -386,6 +388,7 @@ pub fn segment(
             lat.relax(base, i, i + 1, costs.zh_unmapped, || {
                 SpanKind::English(k.ch.to_string())
             });
+            continue;
         }
 
         let glue = match &lat.back[i] {
@@ -394,7 +397,10 @@ pub fn segment(
             }
             _ => 0.0,
         };
-        let toned = toned_reach(raw, i, km);
+        if k.ch.is_ascii_digit() {
+            let limit = i.saturating_add(costs.max_en_word).saturating_add(1).min(n);
+            toned_reach(raw, i, limit, km, &mut toned);
+        }
         let mut word = String::new();
         let mut chars = 0usize;
         let mut all_digit = true;
@@ -413,8 +419,7 @@ pub fn segment(
             let space_next = raw
                 .get(j + 1)
                 .is_some_and(|nx| nx.ch == ' ' && nx.hint != LangHint::Zh);
-            let tone_one = space_next && toned[j + 2 - i] && !toned[j + 1 - i];
-            let zhuyin = if all_digit && (toned[j + 1 - i] || tone_one) {
+            let zhuyin = if all_digit && (toned[j + 1 - i] || (space_next && toned[j + 2 - i])) {
                 costs.zhuyin_number
             } else {
                 0.0

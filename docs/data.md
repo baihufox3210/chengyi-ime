@@ -87,7 +87,7 @@ P\* is chewing_v4's listed probability or the corpus count after absolute discou
 </details>
 
 <details>
-<summary><b>The shipped release <code>data-stats-66d527b</code></b></summary>
+<summary><b>The benchmark release <code>data-stats-66d527b</code></b></summary>
 
 <br>
 
@@ -108,7 +108,7 @@ News text is still missing. Add a news corpus with `--corpus` if you have one; [
 | Older release tables (`data-bigram-610b008`, `data-unigram-3f95c51`) | 79.8% | 80.9% |
 | `build_stats.sh`, no corpus | 81.5% | 79.4% |
 | `build_stats.sh`, placeholder corpus | 81.4% | 83.7% |
-| `build_stats.sh --ptt` (shipped) | 83.8% | 85.1% |
+| `build_stats.sh --ptt` | 83.8% | 85.1% |
 | `build_stats.sh --ptt` + chengyi-lan (`--llm`) | 87.5% | 92.9% |
 
 chengyi-di has not been measured yet.

@@ -30,7 +30,7 @@ No mode switch. Nothing leaves your computer.</p>
 
 - **No mode switch.** Type `hello su3cl3` and get "hello 你好". English and Dachen Zhuyin are told apart key by key.
 - **Whole-sentence conversion** from word frequencies, word pairs and the text around the cursor.
-- **On-device language model** (optional, llama.cpp). It refines character choices, fixes English in context ("I go to school yesterday" → went) and shows the next words as gray ghost text.
+- **On-device language model** (optional, llama.cpp). It refines character choices, can fix English word choices in context and shows likely continuations as gray ghost text.
 - **Forgiving.** Wrong tones, adjacent-key slips and one extra or missing key are recovered.
 - **Learns from you.** Chosen words, word pairs and new words such as names. History is encrypted, kept 180 days, and never recorded in password fields or terminals.
 - **Sliding preedit.** Long sentences flow into the text instead of being cut off.
@@ -59,7 +59,7 @@ cd chengyi-ime/dist/arch
 makepkg -si
 ```
 
-The package holds the daemon, the fcitx5 addon, the manager, the systemd user service, the lexicon and word-pair tables from release [`data-stats-66d527b`](https://github.com/baihufox3210/chengyi-ime/releases/tag/data-stats-66d527b), the English word list and the chengyi-di language model (about 15 MB). Every download is pinned and checked by SHA-256.
+The package holds the daemon, the fcitx5 addon, the manager, the systemd user service, the lexicon and word-pair tables from release [`data-stats-9f0b7c9`](https://github.com/baihufox3210/chengyi-ime/releases/tag/data-stats-9f0b7c9), the English word list and the chengyi-di language model (about 15 MB). Every download is pinned and checked by SHA-256.
 
 <details>
 <summary><b>Other distributions (manual build)</b></summary>
@@ -88,7 +88,7 @@ scripts/fetch_lexicon.sh
 
 `scripts/fetch_lexicon.sh` installs the plain libchewing-data lexicon. Offline, `scripts/fetch_lexicon.sh --help` lists the three files to download elsewhere; then run `scripts/fetch_lexicon.sh --from FOLDER`.
 
-For the tables the package uses, save `lexicon-0e8a910.tsv` and `bigram-66d527b.tsv` from release [`data-stats-66d527b`](https://github.com/baihufox3210/chengyi-ime/releases/tag/data-stats-66d527b) as `~/.local/share/chengyi-ime/lexicon.tsv` and `bigram.tsv`, append [`data/zh/reading-adjust.tsv`](data/zh/reading-adjust.tsv) and [`data/zh/supplement.tsv`](data/zh/supplement.tsv) to `lexicon.tsv` as the package does, and remove any old `unigram.tsv`. To build them yourself, see [docs/data.md](docs/data.md).
+For the tables the package uses, save `lexicon-f6f4f55.tsv` and `bigram-9f0b7c9.tsv` from release [`data-stats-9f0b7c9`](https://github.com/baihufox3210/chengyi-ime/releases/tag/data-stats-9f0b7c9) as `~/.local/share/chengyi-ime/lexicon.tsv` and `bigram.tsv`, append [`data/zh/reading-adjust.tsv`](data/zh/reading-adjust.tsv) and [`data/zh/supplement.tsv`](data/zh/supplement.tsv) to `lexicon.tsv` as the package does, and remove any old `unigram.tsv`. To build them yourself, see [docs/data.md](docs/data.md).
 
 Put a model at `~/.local/share/chengyi-ime/models/model.gguf`: `chengyi-di-Q4_K_M.gguf` from [baihufox/chengyi-di](https://huggingface.co/baihufox/chengyi-di), or the larger, more accurate `chengyi-lan-Q4_K_M.gguf` from [baihufox/chengyi-lan](https://huggingface.co/baihufox/chengyi-lan). Other Qwen3.5-architecture GGUF files load too, but for Qwen3.5-0.8B use the unsloth build, not the ggml-org one. Without a model the input method still works, just without model assistance.
 

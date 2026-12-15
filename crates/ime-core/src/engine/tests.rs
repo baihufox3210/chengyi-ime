@@ -232,6 +232,13 @@ fn a_correction_reverted_twice_is_no_longer_applied() {
         })
         .is_none()
     );
+    assert!(
+        e.apply_llm(LlmResult {
+            ghost: Some("好".into()),
+            ..LlmResult::empty(&job)
+        })
+        .is_none()
+    );
     assert_eq!(e.composition(CTX), "你");
 }
 
@@ -618,6 +625,44 @@ fn correction_and_ghost_can_arrive_separately() {
     assert!(e.apply_llm(ghost).is_some());
     assert_eq!(e.composition(CTX), "妳");
     assert_eq!(e.ctxs[&CTX].ghost.as_deref(), Some("好"));
+}
+
+#[test]
+fn deferred_candidates_are_only_installed_for_the_current_composition() {
+    let mut e = engine();
+    type_str(&mut e, "su3");
+    let latest = |engine: &mut Engine| {
+        engine
+            .take_deferred_effects()
+            .into_iter()
+            .rev()
+            .find_map(|effect| match effect {
+                Effect::PrepareLlm(request) => Some(request),
+                _ => None,
+            })
+            .unwrap()
+    };
+    let stale = latest(&mut e);
+    let old = e.snapshot_llm(stale).unwrap();
+    type_str(&mut e, "cl3");
+    assert!(e.snapshot_llm(stale).is_none());
+    assert!(e.install_llm(old.prepare()).is_none());
+
+    let request = latest(&mut e);
+    let job = e.snapshot_llm(request).unwrap().prepare();
+    assert_eq!(
+        e.install_llm(job).unwrap().candidates[0],
+        e.composition(CTX)
+    );
+
+    let prepared = e.snapshot_llm(request).unwrap().prepare();
+    e.handle(ShellMsg::FocusIn {
+        ctx: CTX,
+        program: "password".into(),
+        caps: caps::SENSITIVE,
+    });
+    assert!(e.snapshot_llm(request).is_none());
+    assert!(e.install_llm(prepared).is_none());
 }
 
 fn with_ghost(e: &mut Engine, ghost: &str, breaks: Vec<usize>) {

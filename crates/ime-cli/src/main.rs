@@ -39,7 +39,7 @@ const USAGE: &str = "\
   ime-cli decode [按鍵...]       顯示分段與轉換結果；沒有按鍵參數時從 stdin 逐行讀取
   ime-cli nbest <k> [按鍵...]    列出前 k 名整句候選；沒有按鍵參數時從 stdin 逐行讀取
   ime-cli eval [--llm] <cases.tsv>
-                                 跑評估集（按鍵<TAB>期望文字[<TAB>前文]），有失敗案例時結束碼為 1；
+                                 跑評估集（按鍵<TAB>期望文字[<TAB>前文[<TAB>可接受的其他寫法…]]），有失敗案例時結束碼為 1；
                                  --llm 透過完整輸入引擎與語言模型轉換（需 llama 功能）
   ime-cli keys [N]               從 stdin 的文字取出 4–24 字的純漢字片段，轉成大千按鍵，
                                  每 N 個輸出一個（預設 1）：按鍵<TAB>文字，可直接給 eval 當評估集
@@ -179,6 +179,15 @@ struct Typist {
     ctx: CtxId,
 }
 
+#[cfg(feature = "llama")]
+struct TypingStep {
+    key: char,
+    composition: String,
+    candidates: Vec<String>,
+    best: Option<usize>,
+    ghost: Option<String>,
+}
+
 impl Typist {
     fn new(ime: &Ime, llm: bool) -> CliResult<Self> {
         let cfg = EngineConfig {
@@ -237,11 +246,7 @@ impl Typist {
     }
 
     #[cfg(feature = "llama")]
-    fn type_steps(
-        &mut self,
-        keys: &str,
-        context: &str,
-    ) -> Vec<(char, String, Vec<String>, Option<usize>, Option<String>)> {
+    fn type_steps(&mut self, keys: &str, context: &str) -> Vec<TypingStep> {
         self.ctx += 1;
         let ctx = self.ctx;
         self.engine.handle(ShellMsg::FocusIn {
@@ -282,13 +287,13 @@ impl Typist {
                 }
                 _ => (Vec::new(), None),
             };
-            steps.push((
-                c,
-                format!("{done}{}", self.engine.composition(ctx)),
-                cands,
+            steps.push(TypingStep {
+                key: c,
+                composition: format!("{done}{}", self.engine.composition(ctx)),
+                candidates: cands,
                 best,
-                self.engine.ghost(ctx),
-            ));
+                ghost: self.engine.ghost(ctx),
+            });
         }
         self.engine.handle(ShellMsg::Destroy { ctx });
         steps
@@ -514,11 +519,18 @@ fn type_sim(ime: &Ime) -> CliResult<ExitCode> {
         let context = f.next().unwrap_or("");
         let steps = typist.type_steps(keys, context);
         writeln!(out, "{keys:?} 前文={context:?}")?;
-        for (k, comp, cands, best, ghost) in steps {
+        for TypingStep {
+            key,
+            composition,
+            candidates,
+            best,
+            ghost,
+        } in steps
+        {
             let ghost = ghost.map_or(String::new(), |g| format!("   幽靈={g:?}"));
             writeln!(
                 out,
-                "  +{k:?} → {comp}   LLM候選={cands:?} 選={best:?}{ghost}"
+                "  +{key:?} → {composition}   LLM候選={candidates:?} 選={best:?}{ghost}"
             )?;
         }
     }
@@ -546,14 +558,19 @@ fn eval(ime: &Ime, path: &str, llm: bool) -> CliResult<ExitCode> {
             return Err(format!("{path}:{line_no}：缺少 <TAB> 分隔的期望文字").into());
         };
         let context = fields.next().unwrap_or("");
+        let alternatives: Vec<&str> = fields.filter(|text| !text.is_empty()).collect();
         total += 1;
         let got = typist.convert(keys, context);
-        if got == want {
+        if got == want || alternatives.contains(&got.as_str()) {
             ok += 1;
         } else {
+            let expected = std::iter::once(want)
+                .chain(alternatives)
+                .collect::<Vec<_>>()
+                .join("] 或 [");
             writeln!(
                 out,
-                "✗ {path}:{line_no} {keys:?}\n    期望 {context}[{want}]\n    得到 {context}[{got}]"
+                "✗ {path}:{line_no} {keys:?}\n    期望 {context}[{expected}]\n    得到 {context}[{got}]"
             )?;
         }
     }

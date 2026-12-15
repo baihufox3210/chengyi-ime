@@ -31,6 +31,20 @@ jobs:
         env:
           IME_LEXICON: ${{ runner.temp }}/chengyi-ime/lexicon.tsv
           IME_ENGLISH: ${{ runner.temp }}/chengyi-ime/english.txt
+      - name: Test the packaged lexicon, word pairs and model
+        shell: bash
+        run: |
+          startdir="$GITHUB_WORKSPACE/dist/arch"
+          srcdir=$(mktemp -d "$RUNNER_TEMP/chengyi-package.XXXXXX")
+          source "$startdir/PKGBUILD"
+          for i in "${!source[@]}"; do
+            artifact=${source[i]%%::*}
+            curl -fsSL --proto '=https' --tlsv1.2 --retry 3 --max-time 300 \
+              "${source[i]#*::}" -o "$srcdir/$artifact"
+            (cd "$srcdir" && sha256sum --check --status <<<"${sha256sums[i]}  $artifact")
+          done
+          prepare_data
+          check_data
 
   audit:
     runs-on: ubuntu-latest

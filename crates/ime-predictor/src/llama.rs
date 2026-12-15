@@ -318,6 +318,7 @@ impl LlamaModel {
         tails: &[Vec<LlamaToken>],
         sets: &[Vec<LlamaToken>],
         scores: &mut [f32],
+        stop: &dyn Fn() -> bool,
     ) -> Option<()> {
         let path = |i: usize| &tails[i][..tails[i].len() - 1];
         let mut free: Vec<i32> = (0..MAX_BRANCHES as i32)
@@ -336,6 +337,9 @@ impl LlamaModel {
             });
         }
         while !groups.is_empty() {
+            if stop() {
+                return None;
+            }
             let share = (MAX_OUTPUTS / groups.len()).max(1);
             let runs: Vec<usize> = groups
                 .iter()
@@ -361,6 +365,9 @@ impl LlamaModel {
             }
             if self.ctx.decode(&mut batch).is_err() {
                 self.reset();
+                return None;
+            }
+            if stop() {
                 return None;
             }
             let mut next = Vec::new();
@@ -453,6 +460,18 @@ impl LlamaModel {
 
 impl LanguageModel for LlamaModel {
     fn score(&mut self, context: &str, candidates: &[String]) -> Option<Vec<f32>> {
+        self.score_until(context, candidates, &|| false)
+    }
+
+    fn score_until(
+        &mut self,
+        context: &str,
+        candidates: &[String],
+        stop: &dyn Fn() -> bool,
+    ) -> Option<Vec<f32>> {
+        if stop() {
+            return None;
+        }
         // Left edge: tokenize context + candidate together and score from the first token that
         // differs from the context's own tokenization ("，並且" is one token, so "，" then "並" is
         // never seen in training). The shared part stays in the main sequence.
@@ -517,6 +536,9 @@ impl LanguageModel for LlamaModel {
                 .count()
         };
         while !rest.is_empty() {
+            if stop() {
+                return None;
+            }
             let flat_take = if self.on_gpu {
                 fitting(rest, budget.min(MAX_OUTPUTS))
             } else {
@@ -536,14 +558,14 @@ impl LanguageModel for LlamaModel {
             let ok = if flat {
                 self.score_flat(start, group, &tails, &sets, &mut scores)
             } else {
-                self.score_tree(start, group, &tails, &sets, &mut scores)
+                self.score_tree(start, group, &tails, &sets, &mut scores, stop)
             };
             for b in 0..MAX_BRANCHES {
                 self.clear_seq(SCRATCH + b as i32);
             }
             ok?;
         }
-        Some(scores)
+        (!stop()).then_some(scores)
     }
 
     fn warm_up(&mut self) {

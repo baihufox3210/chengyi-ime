@@ -13,7 +13,6 @@ use std::time::{Duration, Instant};
 
 const REQUEST_TIMEOUT: Duration = Duration::from_millis(100);
 const RECONNECT_INTERVAL: Duration = Duration::from_millis(500);
-const MAX_PENDING: usize = 64;
 const ADMIN_TIMEOUT: Duration = Duration::from_secs(15);
 
 pub const IME_ACT_COMMIT: u32 = 1;
@@ -78,7 +77,6 @@ pub struct ImeClient {
     stream: Option<transport::Stream>,
     buf: FrameBuf,
     queue: VecDeque<(CtxId, Action)>,
-    pending: HashMap<u32, CtxId>,
     contexts: HashMap<CtxId, Focus>,
     next_id: u32,
     last_attempt: Option<Instant>,
@@ -96,7 +94,6 @@ impl ImeClient {
             stream: None,
             buf: FrameBuf::default(),
             queue: VecDeque::new(),
-            pending: HashMap::new(),
             contexts: HashMap::new(),
             next_id: 1,
             last_attempt: None,
@@ -113,8 +110,31 @@ impl ImeClient {
     }
 
     fn disconnect(&mut self) {
-        self.stream = None;
-        self.pending.clear();
+        if self.stream.take().is_none() {
+            return;
+        }
+        // Keep acknowledged commits, then clear UI owned by the closed session.
+        self.queue.retain(|(_, action)| {
+            !matches!(action, Action::Preedit { .. } | Action::Candidates { .. })
+        });
+        for &ctx in self.contexts.keys() {
+            self.queue.extend([
+                (
+                    ctx,
+                    Action::Preedit {
+                        segments: Vec::new(),
+                        cursor: 0,
+                    },
+                ),
+                (
+                    ctx,
+                    Action::Candidates {
+                        items: Vec::new(),
+                        selected: 0,
+                    },
+                ),
+            ]);
+        }
     }
 
     fn connect(&mut self, skip: Option<CtxId>) -> bool {
@@ -136,7 +156,6 @@ impl ImeClient {
         }
         self.stream = Some(stream);
         self.buf = FrameBuf::default();
-        self.pending.clear();
 
         let replay: Vec<(CtxId, Focus)> = self
             .contexts
@@ -160,7 +179,7 @@ impl ImeClient {
         true
     }
 
-    fn pump(&mut self, want: Option<u32>) -> io::Result<Option<bool>> {
+    fn pump(&mut self, want: Option<(u32, CtxId)>) -> io::Result<Option<bool>> {
         let stream = self.stream.as_mut().ok_or(io::ErrorKind::NotConnected)?;
         let mut tmp = [0u8; 8192];
         let n = stream.read(&mut tmp)?;
@@ -170,13 +189,19 @@ impl ImeClient {
         self.buf.push(&tmp[..n]).map_err(io::Error::from)?;
         let mut found = None;
         while let Some(frame) = self.buf.pop() {
-            match frame.map_err(io::Error::from)? {
+            let frame = match frame {
+                Ok(frame) => frame,
+                Err(_) if found.is_some() => {
+                    self.disconnect();
+                    return Ok(found);
+                }
+                Err(e) => return Err(e.into()),
+            };
+            match frame {
                 Frame::Response { id, resp } => {
-                    if let Some(ctx) = self.pending.remove(&id) {
+                    if let Some((_, ctx)) = want.filter(|&(wanted, _)| wanted == id) {
                         self.queue
                             .extend(resp.actions.into_iter().map(|a| (ctx, a)));
-                    }
-                    if want == Some(id) {
                         found = Some(resp.handled);
                     }
                 }
@@ -199,15 +224,11 @@ impl ImeClient {
             self.disconnect();
             return None;
         }
-        if self.pending.len() >= MAX_PENDING {
-            self.pending.clear();
-        }
-        self.pending.insert(id, ctx);
-
         let deadline = Instant::now() + self.timeout;
         loop {
             let left = deadline.saturating_duration_since(Instant::now());
             if left.is_zero() {
+                self.disconnect();
                 return None;
             }
             let stream = self.stream.as_mut()?;
@@ -215,10 +236,9 @@ impl ImeClient {
                 self.disconnect();
                 return None;
             }
-            match self.pump(Some(id)) {
+            match self.pump(Some((id, ctx))) {
                 Ok(Some(handled)) => return Some(handled),
                 Ok(None) => {}
-                Err(e) if is_timeout(&e) => return None,
                 Err(_) => {
                     self.disconnect();
                     return None;

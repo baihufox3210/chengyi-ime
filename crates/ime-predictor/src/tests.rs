@@ -1,4 +1,33 @@
 use super::*;
+
+#[test]
+fn worker_only_prepares_the_latest_debounced_job() {
+    let worker = PredictorWorker::spawn(Predictor::new(
+        Box::new(NullModel),
+        PredictorConfig {
+            debounce: Duration::from_millis(100),
+            ..PredictorConfig::default()
+        },
+    ));
+    let prepared = Arc::new(Mutex::new(Vec::new()));
+    for generation in 1..=4 {
+        let prepared = Arc::clone(&prepared);
+        worker.handle().submit_deferred(1, generation, move || {
+            prepared.lock().unwrap().push(generation);
+            Some(LlmJob {
+                ctx: 1,
+                generation,
+                ..job(&["你好"])
+            })
+        });
+    }
+    let result = worker
+        .results()
+        .recv_timeout(Duration::from_secs(2))
+        .unwrap();
+    assert_eq!(result.generation, 4);
+    assert_eq!(*prepared.lock().unwrap(), [4]);
+}
 use std::time::Duration;
 
 struct FakeModel {

@@ -1,4 +1,5 @@
 use super::*;
+use std::io::{BufRead, BufReader, BufWriter};
 
 fn random<const N: usize>() -> io::Result<[u8; N]> {
     let mut b = [0u8; N];
@@ -102,20 +103,23 @@ fn write_atomic(path: &Path, lines: &[String]) -> io::Result<u64> {
         &format!(".{:032x}.tmp", u128::from_le_bytes(random()?)),
     );
     let result = (|| {
-        let mut f = private_options().write(true).create_new(true).open(&tmp)?;
-        let mut buf = Zeroizing::new(Vec::new());
+        let f = private_options().write(true).create_new(true).open(&tmp)?;
+        let mut out = BufWriter::new(f);
+        let mut len = 0;
         for l in lines {
-            buf.extend_from_slice(l.as_bytes());
-            buf.push(b'\n');
+            out.write_all(l.as_bytes())?;
+            out.write_all(b"\n")?;
+            len += l.len() as u64 + 1;
         }
-        f.write_all(&buf)?;
-        f.sync_all()?;
+        out.flush()?;
+        out.get_ref().sync_all()?;
+        drop(out);
         fs::rename(&tmp, path)?;
         #[cfg(unix)]
         if let Some(dir) = path.parent().filter(|d| !d.as_os_str().is_empty()) {
             File::open(dir)?.sync_all()?;
         }
-        Ok(buf.len() as u64)
+        Ok(len)
     })();
     if result.is_err() {
         fs::remove_file(&tmp).ok();
@@ -232,6 +236,7 @@ impl FileCipher {
 
 struct Scan {
     cipher: FileCipher,
+    header: String,
     events: Vec<(u64, HistoryEvent)>,
     integrity: Integrity,
     next_seq: u64,
@@ -266,6 +271,7 @@ fn scan(master: &Key, path: &Path, lines: &[String]) -> io::Result<Option<Scan>>
     }
     Ok(Some(Scan {
         cipher,
+        header: first.clone(),
         events,
         integrity,
         next_seq: expected,
@@ -278,6 +284,7 @@ pub struct FileStore {
     cipher: FileCipher,
     next_seq: u64,
     known_len: u64,
+    known_header: String,
     pub(crate) limit: u64,
 }
 
@@ -306,6 +313,7 @@ impl FileStore {
                 master,
                 next_seq: 0,
                 known_len: 0,
+                known_header: String::new(),
                 limit: MAX_FILE_BYTES,
             };
             store.rewrite(Vec::new())?;
@@ -320,6 +328,7 @@ impl FileStore {
             cipher: scan.cipher,
             next_seq: scan.next_seq,
             known_len,
+            known_header: scan.header,
             limit: MAX_FILE_BYTES,
         })
     }
@@ -358,6 +367,7 @@ impl FileStore {
             lines.push(cipher.seal_record(seq, *ts, ev)?);
         }
         self.known_len = write_atomic(&self.path, &lines)?;
+        self.known_header = lines.into_iter().next().expect("檔頭已寫入");
         self.next_seq = events.len() as u64;
         self.cipher = cipher;
         Ok(())
@@ -377,20 +387,31 @@ impl HistoryStore for FileStore {
         let _lock = lock(&self.path)?;
         let mut f = private_options()
             .create(true)
+            .read(true)
             .append(true)
             .open(&self.path)?;
         let len = f.metadata()?.len();
         let mut out = Zeroizing::new(String::new());
-        if len != self.known_len {
+        let same_file = if len == self.known_len {
+            let max_header = self.known_header.len() as u64 + 1;
+            let mut header = Vec::new();
+            BufReader::new((&f).take(max_header)).read_until(b'\n', &mut header)?;
+            header.strip_suffix(b"\n") == Some(self.known_header.as_bytes())
+        } else {
+            false
+        };
+        if !same_file {
             match self.scan()? {
                 Some(scan) => {
                     self.cipher = scan.cipher;
                     self.next_seq = scan.next_seq;
+                    self.known_header = scan.header;
                 }
                 None => {
                     self.cipher = FileCipher::fresh(&self.master)?;
                     self.next_seq = 0;
-                    out.push_str(&self.cipher.header_line()?);
+                    self.known_header = self.cipher.header_line()?;
+                    out.push_str(&self.known_header);
                     out.push('\n');
                 }
             }
@@ -419,14 +440,16 @@ impl HistoryStore for FileStore {
     fn prune(&mut self, retention_days: u32) -> io::Result<()> {
         let _lock = lock(&self.path)?;
         let cutoff = now().saturating_sub(u64::from(retention_days) * SECS_PER_DAY);
-        let keep = self
-            .scan()?
-            .map(|s| s.events)
-            .unwrap_or_default()
-            .into_iter()
-            .filter(|(ts, ev)| *ts >= cutoff || ev.is_manual())
-            .collect();
-        self.rewrite(keep)
+        let Some(mut scan) = self.scan()? else {
+            return self.rewrite(Vec::new());
+        };
+        let count = scan.events.len();
+        scan.events
+            .retain(|(ts, ev)| *ts >= cutoff || ev.is_manual());
+        if scan.events.len() == count && scan.integrity.is_intact() {
+            return Ok(());
+        }
+        self.rewrite(scan.events)
     }
 
     fn verify(&self) -> io::Result<Integrity> {

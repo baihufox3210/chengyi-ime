@@ -372,7 +372,11 @@ impl ConfigWatch {
     }
 
     fn tuned(&self, base: &MemLexicon) -> MemLexicon {
-        let settings = lock(&self.state).0;
+        let state = lock(&self.state);
+        self.tune(base, state.0)
+    }
+
+    fn tune(&self, base: &MemLexicon, settings: config::Settings) -> MemLexicon {
         let weights = lock(&self.weights).0.clone();
         base.with_exact_tones(!settings.wrong_tones)
             .with_weights((*weights).clone())
@@ -387,7 +391,10 @@ fn reload_settings(shared: &Shared) {
     let Some(watch) = &shared.config else {
         return;
     };
-    let mut changed = false;
+    // Serialize reloads, including their publication to the engine.
+    let mut state = lock(&watch.state);
+    let old = state.0;
+    let mut lex_changed = false;
 
     let stamp = modified(&watch.weights_path);
     let mut weights = lock(&watch.weights);
@@ -399,12 +406,11 @@ fn reload_settings(shared: &Shared) {
         }
         log!("套用新的詞頻加權：{} 個詞", new.len());
         weights.0 = Arc::new(new);
-        changed = true;
+        lex_changed = true;
     }
     drop(weights);
 
     let stamp = modified(&watch.path);
-    let mut state = lock(&watch.state);
     if state.1 != stamp {
         state.1 = stamp;
         let (new, problems) = config::load(&watch.path);
@@ -412,31 +418,33 @@ fn reload_settings(shared: &Shared) {
             log!("設定檔：{p}");
         }
         if new != state.0 {
-            let old = std::mem::replace(&mut state.0, new);
+            state.0 = new;
             log!(
                 "套用新設定：聲調容錯 {}、鍵盤鄰近鍵容錯 {}、預選最多 {} 字",
                 on_off(new.wrong_tones),
                 on_off(new.typo_fixing),
                 new.preedit_chars
             );
-            if old.typo_fixing != new.typo_fixing {
-                lock(&shared.engine).set_typo_fix(new.typo_fixing);
-            }
-            if old.preedit_chars != new.preedit_chars {
-                lock(&shared.engine).set_preedit_chars(new.preedit_chars);
-            }
-            changed |= old.wrong_tones != new.wrong_tones;
+            lex_changed |= old.wrong_tones != new.wrong_tones;
         }
     }
-    drop(state);
-
-    if changed {
-        let queued = shared
+    let new = state.0;
+    let lex = if lex_changed
+        && !shared
             .history
             .as_ref()
-            .is_some_and(|tx| tx.send(HistoryMsg::Refresh).is_ok());
-        if !queued {
-            lock(&shared.engine).set_lexicon(Arc::new(watch.tuned(&watch.base)));
+            .is_some_and(|tx| tx.send(HistoryMsg::Refresh).is_ok())
+    {
+        Some(Arc::new(watch.tune(&watch.base, new)))
+    } else {
+        None
+    };
+    if old != new || lex.is_some() {
+        let mut engine = lock(&shared.engine);
+        engine.set_typo_fix(new.typo_fixing);
+        engine.set_preedit_chars(new.preedit_chars);
+        if let Some(lex) = lex {
+            engine.set_lexicon(lex);
         }
     }
 }
@@ -540,7 +548,7 @@ fn ask_history(shared: &Shared, req: AdminReq) -> AdminReply {
 
 fn to_event(eff: Effect) -> Option<(HistoryEvent, bool)> {
     Some(match eff {
-        Effect::Llm(_) => return None,
+        Effect::Llm(_) | Effect::PrepareLlm(_) => return None,
         Effect::Committed {
             program,
             words,
@@ -600,10 +608,21 @@ fn to_event(eff: Effect) -> Option<(HistoryEvent, bool)> {
     })
 }
 
-fn dispatch(shared: &Shared, effects: Vec<Effect>) {
+fn dispatch(shared: &Arc<Shared>, effects: Vec<Effect>) {
     for eff in effects {
         match eff {
             Effect::Llm(job) => shared.predictor.submit(job),
+            Effect::PrepareLlm(request) => {
+                let shared_weak = Arc::downgrade(shared);
+                shared
+                    .predictor
+                    .submit_deferred(request.ctx, request.generation, move || {
+                        let shared = shared_weak.upgrade()?;
+                        let snapshot = lock(&shared.engine).snapshot_llm(request)?;
+                        let prepared = snapshot.prepare();
+                        lock(&shared.engine).install_llm(prepared)
+                    });
+            }
             other => {
                 if let Some(tx) = &shared.history {
                     tx.send(HistoryMsg::Effect(other)).ok();
@@ -613,7 +632,7 @@ fn dispatch(shared: &Shared, effects: Vec<Effect>) {
     }
 }
 
-fn serve(shared: &Shared, stream: transport::Stream) -> io::Result<()> {
+fn serve(shared: &Arc<Shared>, stream: transport::Stream) -> io::Result<()> {
     stream.set_write_timeout(Some(WRITE_TIMEOUT))?;
     let writer: Writer = Arc::new(Mutex::new(stream.try_clone()?));
     let mut reader = BufReader::new(stream);
@@ -644,13 +663,16 @@ fn serve(shared: &Shared, stream: transport::Stream) -> io::Result<()> {
                 reload_settings(shared);
                 sync_llm(shared);
             }
+            // The per-connection writer orders engine mutations and their frames together.
+            // Keep the engine available while this connection writes to its socket.
+            let mut out = lock(&writer);
             match msg {
                 ShellMsg::Destroy { .. } => {
                     ids.remove(&external);
                     lock(&shared.routes).remove(&ctx);
                     shared.predictor.cancel(ctx);
                 }
-                ShellMsg::FocusOut { .. } => shared.predictor.cancel(ctx),
+                ShellMsg::FocusOut { .. } | ShellMsg::Reset { .. } => shared.predictor.cancel(ctx),
                 _ => {
                     lock(&shared.routes).insert(
                         ctx,
@@ -671,7 +693,7 @@ fn serve(shared: &Shared, stream: transport::Stream) -> io::Result<()> {
             let (mut resp, effects) = {
                 let mut engine = lock(&shared.engine);
                 let resp = engine.handle(msg);
-                (resp, engine.take_effects())
+                (resp, engine.take_deferred_effects())
             };
             if visible {
                 let notices = lock(&shared.notices);
@@ -679,10 +701,11 @@ fn serve(shared: &Shared, stream: transport::Stream) -> io::Result<()> {
                     .extend(notices[announced..].iter().cloned().map(Action::Notice));
                 announced = notices.len();
             }
-            write_frame(&mut *lock(&writer), &Frame::Response { id, resp })?;
+            write_frame(&mut *out, &Frame::Response { id, resp })?;
             dispatch(shared, effects);
         }
     })();
+    let _out = lock(&writer);
     lock(&shared.routes).retain(|_, r| !Arc::ptr_eq(&r.writer, &writer));
     let mut engine = lock(&shared.engine);
     for ctx in ids.into_values() {
@@ -692,31 +715,35 @@ fn serve(shared: &Shared, stream: transport::Stream) -> io::Result<()> {
     result
 }
 
-fn apply_result(shared: &Shared, res: LlmResult) {
+fn apply_result(shared: &Arc<Shared>, res: LlmResult) {
     let ctx = res.ctx;
-    let (actions, effects) = {
-        let mut engine = lock(&shared.engine);
-        let actions = engine.apply_llm(res);
-        (actions, engine.take_effects())
-    };
-    dispatch(shared, effects);
-    let Some(actions) = actions else {
-        return;
-    };
     let route = lock(&shared.routes)
         .get(&ctx)
         .map(|r| (Arc::clone(&r.writer), r.external));
-    if let Some((w, external)) = route
-        && let Err(e) = write_frame(
-            &mut *lock(&w),
-            &Frame::Push {
-                ctx: external,
-                actions,
-            },
-        )
-    {
+    let Some((writer, external)) = route else {
+        return;
+    };
+    let mut out = lock(&writer);
+    let (actions, effects) = {
+        let mut engine = lock(&shared.engine);
+        let actions = engine.apply_llm(res);
+        (actions, engine.take_deferred_effects())
+    };
+    let Some(actions) = actions else {
+        return;
+    };
+    if let Err(e) = write_frame(
+        &mut *out,
+        &Frame::Push {
+            ctx: external,
+            actions,
+        },
+    ) {
         log!("推送 LLM 結果失敗：{e}");
+        out.shutdown(std::net::Shutdown::Both).ok();
+        return;
     }
+    dispatch(shared, effects);
 }
 
 fn refresh(shared: &Shared, base: &MemLexicon, rec: &mut Recorder) {
