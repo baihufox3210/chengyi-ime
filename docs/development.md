@@ -40,6 +40,8 @@ IME_LEXICON=~/.local/share/chengyi-ime/lexicon.tsv cargo run -p ime-cli -- nbest
 
 Each eval row starts with the keys and expected text in separate tab-delimited columns. The optional third column is the text before the cursor. Subsequent columns list accepted spellings for that case. Leave the third column empty when listing alternate spellings without context. `eval/cases.tsv` and `eval/homophones.tsv` guard against regressions. `eval/hard.tsv` holds everyday sentences the decoder alone still gets wrong. Add `--llm` to run the full engine with the model.
 
+`ime-cli eval --candidates eval/hard.tsv` counts decoder misses whose expected text appears in the first model candidate list. `eval/moe.tsv` checks exact preferred spellings with the Ministry of Education lexicon data enabled.
+
 ```sh
 IME_LEXICON=/usr/share/chengyi-ime/lexicon.tsv IME_ENGLISH=/usr/share/chengyi-ime/english.txt \
 IME_LLAMA_MODEL=/usr/share/chengyi-ime/models/model.gguf \
@@ -47,6 +49,8 @@ IME_LLAMA_MODEL=/usr/share/chengyi-ime/models/model.gguf \
 ```
 
 Model benchmarks live in [`eval/lm`](../eval/lm/README.md) and [`eval/bench`](../eval/bench/README.md).
+
+Set `IME_LLM_TIMING=1` on the daemon to log model reload and warm-up, candidate preparation, reranking and prediction times. Queue time includes the debounce and any reload that overlaps it. The timing logs contain durations and stage names. Use the `ime-client-ffi` example `latency` to measure from the last key to the first asynchronous preedit update. On a test daemon, use `--llm-idle 1` to measure idle reloads, or `--llm-idle 0` to measure a resident model.
 
 ### Replay your own typing
 

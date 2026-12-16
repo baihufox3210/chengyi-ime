@@ -86,9 +86,9 @@ systemctl --user enable --now chengyi-ime-daemon
 scripts/fetch_lexicon.sh
 ```
 
-`scripts/fetch_lexicon.sh` installs the plain libchewing-data lexicon. Offline, `scripts/fetch_lexicon.sh --help` lists the three files to download elsewhere; then run `scripts/fetch_lexicon.sh --from FOLDER`.
+`scripts/fetch_lexicon.sh` installs the libchewing-data lexicon with Ministry of Education word choices. For offline installation, download the files listed by `scripts/fetch_lexicon.sh --help` and run `scripts/fetch_lexicon.sh --from FOLDER`.
 
-For the tables the package uses, save `lexicon-f6f4f55.tsv` and `bigram-9f0b7c9.tsv` from release [`data-stats-9f0b7c9`](https://github.com/baihufox3210/chengyi-ime/releases/tag/data-stats-9f0b7c9) as `~/.local/share/chengyi-ime/lexicon.tsv` and `bigram.tsv`, append [`data/zh/reading-adjust.tsv`](data/zh/reading-adjust.tsv) and [`data/zh/supplement.tsv`](data/zh/supplement.tsv) to `lexicon.tsv` as the package does, and remove any old `unigram.tsv`. To build them yourself, see [docs/data.md](docs/data.md).
+The packaged word frequencies and pairs come from release [`data-stats-9f0b7c9`](https://github.com/baihufox3210/chengyi-ime/releases/tag/data-stats-9f0b7c9). For a manual installation, put `bigram-9f0b7c9.tsv` in the data directory as `bigram.tsv`. Append the reading adjustments and supplement to `lexicon-f6f4f55.tsv` before applying the Ministry of Education word choices and installing the result as `lexicon.tsv`. See [the data guide](docs/data.md#ministry-of-education-word-choices).
 
 Put a model at `~/.local/share/chengyi-ime/models/model.gguf`: `chengyi-di-Q4_K_M.gguf` from [baihufox/chengyi-di](https://huggingface.co/baihufox/chengyi-di), or the larger, more accurate `chengyi-lan-Q4_K_M.gguf` from [baihufox/chengyi-lan](https://huggingface.co/baihufox/chengyi-lan). Other Qwen3.5-architecture GGUF files load too, but for Qwen3.5-0.8B use the unsloth build, not the ggml-org one. Without a model the input method still works, just without model assistance.
 
@@ -214,6 +214,7 @@ The packaged chengyi-di model has not been measured yet. Details in [docs/data.m
 The code is [MIT](LICENSE). Data is downloaded at install or packaging time, never compiled in:
 
 - Chinese lexicon: [libchewing-data](https://github.com/chewing/libchewing-data), LGPL-2.1-or-later, libchewing Core Team.
+- Standard word forms and readings: Ministry of Education, R.O.C., [Concised Mandarin Chinese Dictionary](https://dict.concised.moe.edu.tw/) version `2014_20260929`, CC BY-ND 3.0 Taiwan.
 - Word frequencies and pairs: [McBopomofo](https://github.com/openvanilla/McBopomofo) word counts (MIT, Mengjuei Hsieh et al.), libchewing-data chewing_v4 word pairs (CC BY 4.0, libchewing Core Team) and counts from the [Gossiping-Chinese-Corpus](https://github.com/zake7749/Gossiping-Chinese-Corpus) (repository Apache-2.0, Kai-Chou Yang; text by PTT users; DOI 10.34740/DVS/676336). Only numbers are shipped, never corpus text.
 - English word list: [FrequencyWords](https://github.com/hermitdave/FrequencyWords), CC-BY-SA-4.0, Hermit Dave.
 - Language models: [chengyi-di](https://huggingface.co/baihufox/chengyi-di) and [chengyi-lan](https://huggingface.co/baihufox/chengyi-lan), CC-BY-NC-SA-4.0, **non-commercial use only**. Trained from scratch, not derived from Qwen weights.

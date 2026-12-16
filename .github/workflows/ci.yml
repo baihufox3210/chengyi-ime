@@ -24,7 +24,7 @@ jobs:
       - run: cargo clippy --workspace --all-targets -- -D warnings
       - run: cargo test --workspace --locked
       - run: cargo clippy --workspace --all-targets --locked --features ime-daemon/llama -- -D warnings
-      - run: scripts/fetch_lexicon.sh "$RUNNER_TEMP/chengyi-ime"
+      - run: scripts/fetch_lexicon.sh --plain "$RUNNER_TEMP/chengyi-ime"
       - run: |
           cargo run --release --locked -q -p ime-cli -- eval eval/cases.tsv
           cargo run --release --locked -q -p ime-cli -- eval eval/homophones.tsv

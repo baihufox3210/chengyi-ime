@@ -3,7 +3,7 @@ use ime_protocol::CtxId;
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::sync::mpsc::{self, Receiver, Sender};
-use std::sync::{Arc, Condvar, Mutex, PoisonError};
+use std::sync::{Arc, Condvar, Mutex, OnceLock, PoisonError};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
@@ -15,6 +15,28 @@ mod softmax;
 struct Pick {
     index: usize,
     keep: Vec<bool>,
+}
+
+fn timing_enabled() -> bool {
+    static ENABLED: OnceLock<bool> = OnceLock::new();
+    *ENABLED.get_or_init(|| std::env::var_os("IME_LLM_TIMING").is_some_and(|v| v != "0"))
+}
+
+fn timed<T>(stage: &str, run: impl FnOnce() -> T) -> T {
+    if !timing_enabled() {
+        return run();
+    }
+    let start = Instant::now();
+    let value = run();
+    log_elapsed(stage, start);
+    value
+}
+
+fn log_elapsed(stage: &str, start: Instant) {
+    eprintln!(
+        "[ime-llm] {stage} {:.3} ms",
+        start.elapsed().as_secs_f64() * 1000.0
+    );
 }
 
 pub trait LanguageModel: Send {
@@ -44,6 +66,10 @@ pub trait LanguageModel: Send {
     }
 
     fn warm_up(&mut self) {}
+
+    fn wake_up(&mut self) {
+        self.warm_up();
+    }
 }
 
 pub struct NullModel;
@@ -83,7 +109,7 @@ pub struct PredictorConfig {
 impl Default for PredictorConfig {
     fn default() -> Self {
         PredictorConfig {
-            switch_margin: 4.0,
+            switch_margin: 3.0,
             switch_bias: 2.0,
             word_margin: 1.0,
             cost_weight: 0.75,
@@ -98,6 +124,7 @@ impl Default for PredictorConfig {
 }
 
 const NEUTRAL_CONTEXT: &str = "說：「";
+const HIGH_CONFIDENCE_COMPLETION: f32 = 0.8;
 const STOP_AFTER: &[char] = &['。', '！', '？', '!', '?', '…'];
 const STOP_BEFORE: &[char] = &['\n', '\r', '，', '、', '；', '：', ',', ';', ':'];
 
@@ -197,6 +224,11 @@ impl Predictor {
         shown: &str,
         hint: &CompletionHint,
     ) -> bool {
+        if (HIGH_CONFIDENCE_COMPLETION..=1.0).contains(&hint.conf)
+            && hint.rest.chars().nth(1).is_some()
+        {
+            return true;
+        }
         let text = format!("{}{shown}", self.window(context));
         self.model
             .score(&text, std::slice::from_ref(&hint.rest))
@@ -343,7 +375,7 @@ impl Predictor {
             self.prime(&job.context, stale);
             return;
         }
-        let pick = self.rerank(job, stale);
+        let pick = timed("rerank", || self.rerank(job, stale));
         if stale() {
             return;
         }
@@ -365,7 +397,9 @@ impl Predictor {
         if best.is_none()
             && let Some(hint) = &job.completion
             && let Some(shown) = job.candidates.first()
-            && self.confirms_completion(&job.context, shown, hint)
+            && timed("completion", || {
+                self.confirms_completion(&job.context, shown, hint)
+            })
         {
             if !stale() {
                 send(result(None, Some((hint.rest.clone(), Vec::new()))));
@@ -380,7 +414,7 @@ impl Predictor {
             return;
         }
         if !stale()
-            && let Some(ghost) = self.ghost(job, best, stale)
+            && let Some(ghost) = timed("ghost", || self.ghost(job, best, stale))
             && (best.is_none() || ghost.is_some())
         {
             send(result(None, ghost));
@@ -430,7 +464,7 @@ impl JobInput {
 }
 
 enum Next {
-    Job(JobInput),
+    Job(JobInput, Instant),
     Idle,
     Wanted,
     Reload,
@@ -489,7 +523,7 @@ impl PredictorWorker {
         let handle = std::thread::Builder::new()
             .name("ime-predictor".into())
             .spawn(move || {
-                predictor.model.warm_up();
+                timed("startup-warmup", || predictor.model.warm_up());
                 let mut debounce = predictor.debounce();
                 let mut loaded = true;
                 let idle_after = || idle.map(|idle| Instant::now() + idle);
@@ -505,10 +539,9 @@ impl PredictorWorker {
                             }
                         }
                         Some(Next::Wanted) => {
-                            if let Some(source) = source.as_mut()
-                                && let Some(mut model) = source.load()
+                            if let Some(mut model) = timed("idle-load", || source.as_mut()?.load())
                             {
-                                model.warm_up();
+                                timed("idle-warmup", || model.wake_up());
                                 predictor.model = model;
                                 debounce = predictor.debounce();
                             }
@@ -526,13 +559,16 @@ impl PredictorWorker {
                                 idle_at = idle_after();
                             }
                         }
-                        Some(Next::Job(input)) => {
+                        Some(Next::Job(input, queued_at)) => {
                             let (ctx, generation) = input.id();
                             let stale = || !worker.is_current(ctx, generation);
                             let send = |res| tx.send(res).is_ok();
                             let priming = input.is_priming();
+                            if timing_enabled() && !priming {
+                                log_elapsed("queue", queued_at);
+                            }
                             if !stale()
-                                && let Some(job) = input.prepare()
+                                && let Some(job) = timed("prepare", || input.prepare())
                             {
                                 predictor.work(&job, &stale, &send);
                             }
@@ -679,8 +715,8 @@ impl Shared {
             });
             if let Some(pos) = due {
                 let ctx = q.order.remove(pos);
-                if let Some((job, _)) = q.pending.remove(&ctx) {
-                    return Some(Next::Job(job));
+                if let Some((job, queued_at)) = q.pending.remove(&ctx) {
+                    return Some(Next::Job(job, queued_at));
                 }
                 continue;
             }
