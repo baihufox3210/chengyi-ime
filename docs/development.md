@@ -67,8 +67,8 @@ IME_LLAMA_MODEL=/usr/share/chengyi-ime/models/model.gguf \
 Pushing a tag `v<version>` that matches `pkgver` in `dist/arch/PKGBUILD` builds the package in an Arch container and publishes it with `SHA256SUMS`:
 
 ```sh
-git tag v1.3.1
-git push origin v1.3.1
+git tag v1.3.2
+git push origin v1.3.2
 ```
 
 Running the `release` workflow by hand builds without publishing and keeps the package as an artifact. The lexicon and word-pair tables are not in the repository; the PKGBUILD downloads them from the release `data-stats-<hash>` (see [data.md](data.md)).
