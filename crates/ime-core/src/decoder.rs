@@ -70,6 +70,7 @@ pub struct Decoder {
     cfg: DecodeConfig,
     runs: Vec<RunCache>,
     lead: String,
+    nbest_cache: NbestCache,
 }
 
 impl Decoder {
@@ -78,6 +79,7 @@ impl Decoder {
             cfg,
             runs: Vec::new(),
             lead: String::new(),
+            nbest_cache: NbestCache::default(),
         }
     }
 
@@ -240,6 +242,35 @@ impl Decoder {
         )
     }
 
+    /// [`Decoder::nbest_scored`] for repeated queries whose spans or locks change only a little:
+    /// each run's lattice is kept and rebuilt only from the first syllable where the syllables or
+    /// the run's locks differ from the previous query's, so queries with different locks and
+    /// queries on later keystrokes share the work. The result equals `nbest_scored`'s.
+    pub fn nbest_scored_cached(
+        &mut self,
+        spans: &[Span],
+        lex: &dyn Lexicon,
+        locks: &[Lock],
+        k: usize,
+    ) -> Vec<(f32, Vec<Segment>)> {
+        let mut cache = std::mem::take(&mut self.nbest_cache);
+        if cache.lead != self.lead {
+            cache.lead.clone_from(&self.lead);
+            cache.runs.clear();
+        }
+        let out = self.nbest_inner(
+            spans,
+            lex,
+            locks,
+            k,
+            Before::lead(&self.lead),
+            Some(BOUNDARY),
+            Some(&mut cache.runs),
+        );
+        self.nbest_cache = cache;
+        out
+    }
+
     pub fn nbest_between(
         &self,
         spans: &[Span],
@@ -248,6 +279,20 @@ impl Decoder {
         k: usize,
         before: Before,
         next: Option<&str>,
+    ) -> Vec<(f32, Vec<Segment>)> {
+        self.nbest_inner(spans, lex, locks, k, before, next, None)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn nbest_inner(
+        &self,
+        spans: &[Span],
+        lex: &dyn Lexicon,
+        locks: &[Lock],
+        k: usize,
+        before: Before,
+        next: Option<&str>,
+        mut cache: Option<&mut Vec<Vec<NbestRun>>>,
     ) -> Vec<(f32, Vec<Segment>)> {
         if k == 0 {
             return Vec::new();
@@ -259,7 +304,15 @@ impl Decoder {
             if is_zh(&group[0]) {
                 let before = if gi == 0 { before } else { Before::Nothing };
                 let next = if gi == last { next } else { Some(BOUNDARY) };
-                parts.push(run_nbest(group, lex, &self.cfg, locks, k, before, next));
+                let slot = cache.as_deref_mut().map(|runs| {
+                    if runs.len() <= gi {
+                        runs.resize_with(gi + 1, Vec::new);
+                    }
+                    &mut runs[gi]
+                });
+                parts.push(run_nbest(
+                    group, lex, &self.cfg, locks, k, before, next, slot,
+                ));
             } else {
                 parts.push(vec![Path {
                     cost: 0.0,
@@ -443,6 +496,14 @@ struct Lattice {
 }
 
 impl Lattice {
+    /// The nodes ending at or before syllable `p`, which a lattice extended from `p` builds on.
+    fn prefix(&self, p: usize) -> Lattice {
+        Lattice {
+            nodes: self.nodes[..=p].to_vec(),
+            spans: self.spans[..=p].to_vec(),
+        }
+    }
+
     fn text(&self, pos: usize, node: &Node) -> &str {
         if pos == 0 {
             ""
@@ -930,6 +991,35 @@ impl<T> Ord for Ranked<T> {
 
 const NBEST_POP_FACTOR: usize = 64;
 
+/// Lattices that [`Decoder::nbest_scored_cached`] keeps between queries.
+#[derive(Debug, Default)]
+struct NbestCache {
+    lead: String,
+    /// For each Chinese run, one lattice per lock set recently queried (the queries for different
+    /// edits each keep theirs, so each is extended keystroke by keystroke), least recent first.
+    runs: Vec<Vec<NbestRun>>,
+}
+
+const NBEST_SLOTS: usize = 8;
+
+#[derive(Debug, Default)]
+struct NbestRun {
+    syls: Vec<Syllable>,
+    locks: Vec<RunLock>,
+    max_len: usize,
+    lattice: Lattice,
+}
+
+/// First syllable at which two runs' locks differ, or `None` if they are the same. Both lists are
+/// sorted by start and do not overlap, so everything before the first mismatch is shared.
+fn first_lock_diff(a: &[RunLock], b: &[RunLock], n: usize) -> Option<usize> {
+    let i = a.iter().zip(b).take_while(|(x, y)| x == y).count();
+    match (a.get(i), b.get(i)) {
+        (None, None) => None,
+        (x, y) => Some(x.map_or(n, |l| l.start).min(y.map_or(n, |l| l.start))),
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn run_nbest(
     run: &[Span],
@@ -939,13 +1029,66 @@ fn run_nbest(
     k: usize,
     before: Before,
     next: Option<&str>,
+    slots: Option<&mut Vec<NbestRun>>,
 ) -> Vec<Path> {
     let items = run_items(run);
     let syls: Vec<Syllable> = items.iter().map(|x| x.0).collect();
     let run_locks = map_locks(&items, locks);
-    let mut lattice = Lattice::default();
-    lattice.extend(&syls, &run_locks, 0, lex, cfg, before);
-    lattice.kbest(&items, &syls, lex, before, next, k)
+    let Some(slots) = slots else {
+        let mut lattice = Lattice::default();
+        lattice.extend(&syls, &run_locks, 0, lex, cfg, before);
+        return lattice.kbest(&items, &syls, lex, before, next, k);
+    };
+    // Nodes ending at or before syllable p depend only on the first p syllables and on the locks
+    // starting before p, so a kept lattice is valid up to the first syllable or lock that differs
+    // and only the rest is rebuilt. Prefer a lattice with the same locks; failing that, start a new
+    // one from the longest valid prefix among the kept ones.
+    let max_len = lex.max_word_len();
+    let n = syls.len();
+    let mut best: Option<(usize, bool, usize)> = None;
+    for (i, slot) in slots.iter().enumerate() {
+        if slot.max_len != max_len || slot.lattice.nodes.is_empty() {
+            continue;
+        }
+        let same = slot
+            .syls
+            .iter()
+            .zip(&syls)
+            .take_while(|(a, b)| a == b)
+            .count();
+        let diff = first_lock_diff(&slot.locks, &run_locks, n);
+        let p = diff.map_or(same, |d| d.min(same));
+        let key = (diff.is_none(), p);
+        if best.is_none_or(|(_, eq, bp)| key > (eq, bp)) {
+            best = Some((i, diff.is_none(), p));
+        }
+    }
+    let (mut slot, p) = match best {
+        Some((i, false, p)) if slots.len() < NBEST_SLOTS => {
+            let lattice = slots[i].lattice.prefix(p);
+            (
+                NbestRun {
+                    lattice,
+                    ..NbestRun::default()
+                },
+                p,
+            )
+        }
+        Some((i, _, p)) => (slots.remove(i), p),
+        None => (NbestRun::default(), 0),
+    };
+    if p < n || slot.lattice.nodes.len() != n + 1 {
+        slot.lattice.extend(&syls, &run_locks, p, lex, cfg, before);
+    }
+    slot.syls = syls.clone();
+    slot.locks = run_locks;
+    slot.max_len = max_len;
+    let out = slot.lattice.kbest(&items, &syls, lex, before, next, k);
+    if slots.len() >= NBEST_SLOTS {
+        slots.remove(0);
+    }
+    slots.push(slot);
+    out
 }
 
 fn combine(parts: &[Vec<Path>], k: usize) -> Vec<(f32, Vec<Segment>)> {

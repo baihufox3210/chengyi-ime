@@ -933,7 +933,7 @@ impl Engine {
     /// are always kept, and the other edits stay so that a joint edit (上千｜名 → 上｜簽名) is not
     /// undone piece by piece.
     fn drop_absorbed_auto(s: &mut CtxState, spans: &[Span], lex: &dyn Lexicon) {
-        let autos: Vec<(usize, usize)> = s
+        let mut autos: Vec<(usize, usize)> = s
             .overrides
             .iter()
             .filter(|(_, o)| o.auto && !o.locked)
@@ -942,6 +942,10 @@ impl Engine {
         if autos.is_empty() {
             return;
         }
+        // The decoder keeps the n-best lattice between these queries and across keystrokes and
+        // rebuilds it only from the first syllable or lock that changed; going right to left keeps
+        // that suffix short.
+        autos.sort_unstable_by(|a, b| b.cmp(a));
         let syllables = |from: usize, to: usize| {
             spans
                 .iter()
@@ -962,7 +966,9 @@ impl Engine {
                     text: x.text.clone(),
                 })
                 .collect();
-            let nbest = s.decoder.nbest_scored(spans, lex, &base, ABSORB_NBEST);
+            let nbest = s
+                .decoder
+                .nbest_scored_cached(spans, lex, &base, ABSORB_NBEST);
             let Some((free_cost, free)) = nbest.first() else {
                 continue;
             };
@@ -992,7 +998,7 @@ impl Engine {
                 });
                 let (cost, _) = s
                     .decoder
-                    .nbest_scored(spans, lex, &locks, 1)
+                    .nbest_scored_cached(spans, lex, &locks, 1)
                     .into_iter()
                     .next()?;
                 Some((cost, b..e, o.text.clone()))
