@@ -104,6 +104,7 @@ impl Decoder {
 
     pub fn invalidate(&mut self) {
         self.runs.clear();
+        self.nbest_cache.runs.clear();
     }
 
     pub fn decode(&mut self, spans: &[Span], lex: &dyn Lexicon, locks: &[Lock]) -> Vec<Segment> {
@@ -246,7 +247,7 @@ impl Decoder {
     /// each run's lattice is kept and rebuilt only from the first syllable where the syllables or
     /// the run's locks differ from the previous query's, so queries with different locks and
     /// queries on later keystrokes share the work. The result equals `nbest_scored`'s.
-    pub fn nbest_scored_cached(
+    pub(crate) fn nbest_scored_cached(
         &mut self,
         spans: &[Span],
         lex: &dyn Lexicon,
@@ -1064,7 +1065,7 @@ fn run_nbest(
         }
     }
     let (mut slot, p) = match best {
-        Some((i, false, p)) if slots.len() < NBEST_SLOTS => {
+        Some((i, false, p)) if i != 0 || slots.len() < NBEST_SLOTS => {
             let lattice = slots[i].lattice.prefix(p);
             (
                 NbestRun {
@@ -1080,10 +1081,10 @@ fn run_nbest(
     if p < n || slot.lattice.nodes.len() != n + 1 {
         slot.lattice.extend(&syls, &run_locks, p, lex, cfg, before);
     }
-    slot.syls = syls.clone();
     slot.locks = run_locks;
     slot.max_len = max_len;
     let out = slot.lattice.kbest(&items, &syls, lex, before, next, k);
+    slot.syls = syls;
     if slots.len() >= NBEST_SLOTS {
         slots.remove(0);
     }

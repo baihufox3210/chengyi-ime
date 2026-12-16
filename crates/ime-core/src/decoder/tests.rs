@@ -76,6 +76,18 @@ impl Lexicon for Counting<'_> {
     fn has_prefix(&self, syls: &[Syllable]) -> bool {
         !self.use_prefix || self.inner.has_prefix(syls)
     }
+
+    fn bigram(&self, prev: &str, next: &str) -> f32 {
+        self.inner.bigram(prev, next)
+    }
+
+    fn bigram_cap(&self, prev: &str) -> Option<f32> {
+        self.inner.bigram_cap(prev)
+    }
+
+    fn backoff(&self, prev: &str) -> f32 {
+        self.inner.backoff(prev)
+    }
 }
 
 #[test]
@@ -296,6 +308,69 @@ fn set_config_invalidates_cache() {
         ..Default::default()
     });
     assert_eq!(dec.decode(&spans, &lex, &[])[0].alternatives, vec!["感"]);
+}
+
+#[test]
+fn nbest_cache_matches_fresh_with_changing_locks_and_spans() {
+    let lex = counting_lex();
+    let counting = Counting::new(&lex, true);
+    let spans = zh_run(&["ㄧˉ", "ㄦˋ", "ㄙㄢˉ", "ㄧˉ"]);
+    let mut dec = Decoder::default();
+    let locks = [Lock {
+        raw: 1..3,
+        text: "二三".into(),
+    }];
+
+    let first = dec.nbest_scored_cached(&spans, &counting, &locks, 4);
+    assert_eq!(first, dec.nbest_scored(&spans, &counting, &locks, 4));
+    dec.nbest_scored_cached(&spans, &counting, &[], 4);
+    counting.take();
+    assert_eq!(dec.nbest_scored_cached(&spans, &counting, &locks, 4), first);
+    assert_eq!(counting.take(), 0);
+
+    for i in 0..=NBEST_SLOTS {
+        let locks = [Lock {
+            raw: 1..3,
+            text: format!("二三{i}"),
+        }];
+        assert_eq!(
+            dec.nbest_scored_cached(&spans, &counting, &locks, 4),
+            dec.nbest_scored(&spans, &counting, &locks, 4),
+        );
+    }
+
+    let spans = zh_run(&["ㄧˉ", "ㄦˋ", "ㄦˋ"]);
+    assert_eq!(
+        dec.nbest_scored_cached(&spans, &counting, &locks, 1),
+        dec.nbest_scored(&spans, &counting, &locks, 1),
+    );
+}
+
+#[test]
+fn nbest_cache_is_invalidated_with_lexicon_or_config_changes() {
+    let original = lex("感\tㄍㄢˇ\t5\n");
+    let replacement = lex("敢\tㄍㄢˇ\t5\n");
+    let spans = zh_run(&["ㄍㄢˇ"]);
+    let mut dec = Decoder::default();
+    assert_eq!(
+        dec.nbest_scored_cached(&spans, &original, &[], 1)[0].1[0].text,
+        "感"
+    );
+
+    dec.invalidate();
+    assert_eq!(
+        dec.nbest_scored_cached(&spans, &replacement, &[], 1)[0].1[0].text,
+        "敢",
+    );
+
+    dec.set_config(DecodeConfig {
+        segment_penalty: 1.0,
+        ..Default::default()
+    });
+    assert_eq!(
+        dec.nbest_scored_cached(&spans, &replacement, &[], 1),
+        dec.nbest_scored(&spans, &replacement, &[], 1),
+    );
 }
 
 #[test]

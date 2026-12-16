@@ -933,11 +933,12 @@ impl Engine {
     /// are always kept, and the other edits stay so that a joint edit (上千｜名 → 上｜簽名) is not
     /// undone piece by piece.
     fn drop_absorbed_auto(s: &mut CtxState, spans: &[Span], lex: &dyn Lexicon) {
-        let mut autos: Vec<(usize, usize)> = s
+        let mut autos: Vec<_> = s
             .overrides
             .iter()
             .filter(|(_, o)| o.auto && !o.locked)
             .map(|(&k, _)| k)
+            .enumerate()
             .collect();
         if autos.is_empty() {
             return;
@@ -945,7 +946,7 @@ impl Engine {
         // The decoder keeps the n-best lattice between these queries and across keystrokes and
         // rebuilds it only from the first syllable or lock that changed; going right to left keeps
         // that suffix short.
-        autos.sort_unstable_by(|a, b| b.cmp(a));
+        autos.sort_unstable_by(|(_, a), (_, b)| b.cmp(a));
         let syllables = |from: usize, to: usize| {
             spans
                 .iter()
@@ -955,7 +956,7 @@ impl Engine {
                 .count()
         };
         let mut moves = Vec::new();
-        for &(b, e) in &autos {
+        for (order, (b, e)) in autos {
             let o = &s.overrides[&(b, e)];
             let base: Vec<Lock> = s
                 .overrides
@@ -1006,9 +1007,11 @@ impl Engine {
             let target = keep
                 .filter(|(cost, _, _)| cost - free_cost <= ABSORB_MARGIN)
                 .map(|(_, raw, text)| (raw, text));
-            moves.push(((b, e), target));
+            moves.push((order, (b, e), target));
         }
-        for (key, target) in moves {
+        // Moves can overlap, so apply them in the original override iteration order.
+        moves.sort_unstable_by_key(|&(order, _, _)| order);
+        for (_, key, target) in moves {
             s.overrides.remove(&key);
             if let Some((raw, text)) = target {
                 s.overrides.insert(
