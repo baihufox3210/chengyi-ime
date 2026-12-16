@@ -61,10 +61,16 @@ std::u16string_view textView(Text text) {
     return text.len ? std::u16string_view(text.data, text.len) : std::u16string_view{};
 }
 
-bool testFrontend() {
+bool testFrontend(bool connectDaemon) {
     std::unique_ptr<Frontend, decltype(&chengyi_tsf_free)> frontend(
         chengyi_tsf_new(u".", 1), chengyi_tsf_free);
     if (!check(frontend != nullptr, "initialize frontend with the sample dictionaries")) return false;
+
+    if (connectDaemon) {
+        constexpr std::u16string_view app = u"chengyi-windows-smoke";
+        chengyi_tsf_focus(frontend.get(), app.data(), app.size(), true);
+        if (!check(chengyi_tsf_has_remote(frontend.get()), "connect to the Windows daemon")) return false;
+    }
 
     UpdateView update{};
     const auto send = [&](uint32_t ch, NamedKey named = NamedKey::None) {
@@ -98,6 +104,7 @@ int main(int argc, char **argv) {
     if (argc != 2) return 2;
     const std::string_view test = argv[1];
     if (test == "dll") return testDll() ? 0 : 1;
-    if (test == "frontend") return testFrontend() ? 0 : 1;
+    if (test == "frontend") return testFrontend(false) ? 0 : 1;
+    if (test == "daemon") return testFrontend(true) ? 0 : 1;
     return 2;
 }

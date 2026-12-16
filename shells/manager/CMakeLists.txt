@@ -20,7 +20,15 @@ if(DEFINED ENV{CARGO_TARGET_DIR})
 else()
   set(CARGO_TARGET "${REPO_ROOT}/target")
 endif()
-set(FFI_LIB "${CARGO_TARGET}/${RUST_PROFILE}/libime_client_ffi.a")
+if(WIN32)
+  include(../cmake/WindowsRustTarget.cmake)
+  list(APPEND CARGO_FLAGS --target "${RUST_TARGET}")
+  set(FFI_LIB "${CARGO_TARGET}/${RUST_TARGET}/${RUST_PROFILE}/${RUST_LIB_PREFIX}ime_client_ffi${RUST_LIB_SUFFIX}")
+  set(FFI_SYSTEM_LIBRARIES ${RUST_WINDOWS_SYSTEM_LIBRARIES})
+else()
+  set(FFI_LIB "${CARGO_TARGET}/${RUST_PROFILE}/libime_client_ffi.a")
+  set(FFI_SYSTEM_LIBRARIES pthread dl m)
+endif()
 
 add_custom_target(ime_client_ffi_manager ALL
   COMMAND "${CARGO}" build --locked -p ime-client-ffi ${CARGO_FLAGS}
@@ -32,7 +40,11 @@ add_custom_target(ime_client_ffi_manager ALL
 qt_add_executable(chengyi-ime-manager src/main.cpp src/backend.cpp src/backend.h src/session.cpp src/session.h src/models.cpp src/models.h)
 add_dependencies(chengyi-ime-manager ime_client_ffi_manager)
 target_include_directories(chengyi-ime-manager PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src" "${REPO_ROOT}/shells/fcitx5/src")
-target_compile_options(chengyi-ime-manager PRIVATE -Wall -Wextra)
+if(MSVC)
+  target_compile_options(chengyi-ime-manager PRIVATE /W4 /utf-8)
+else()
+  target_compile_options(chengyi-ime-manager PRIVATE -Wall -Wextra)
+endif()
 
 qt_policy(SET QTP0001 NEW)
 set_source_files_properties(qml/Theme.qml PROPERTIES QT_QML_SINGLETON_TYPE TRUE)
@@ -61,7 +73,12 @@ qt_add_qml_module(chengyi-ime-manager
 
 target_link_libraries(chengyi-ime-manager PRIVATE
   Qt6::Core Qt6::Gui Qt6::Network Qt6::Qml Qt6::Quick Qt6::QuickControls2
-  "${FFI_LIB}" pthread dl m)
+  "${FFI_LIB}" ${FFI_SYSTEM_LIBRARIES})
 
-install(TARGETS chengyi-ime-manager RUNTIME DESTINATION "${CMAKE_INSTALL_BINDIR}")
-install(FILES chengyi-ime-manager.desktop DESTINATION "${CMAKE_INSTALL_DATADIR}/applications")
+if(WIN32)
+  set_target_properties(chengyi-ime-manager PROPERTIES WIN32_EXECUTABLE TRUE)
+  install(TARGETS chengyi-ime-manager RUNTIME DESTINATION ".")
+else()
+  install(TARGETS chengyi-ime-manager RUNTIME DESTINATION "${CMAKE_INSTALL_BINDIR}")
+  install(FILES chengyi-ime-manager.desktop DESTINATION "${CMAKE_INSTALL_DATADIR}/applications")
+endif()

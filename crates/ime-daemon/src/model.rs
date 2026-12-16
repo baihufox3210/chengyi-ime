@@ -273,6 +273,11 @@ pub fn load_llama(
 ) -> Result<(Box<dyn LanguageModel>, String), String> {
     use ime_predictor::llama::{LlamaConfig, LlamaModel};
     let mut cfg = LlamaConfig::new(path);
+    #[cfg(windows)]
+    {
+        cfg.n_threads = std::thread::available_parallelism()
+            .map_or(2, |count| (count.get() / 2).clamp(1, 4) as i32);
+    }
     if let Some(n) = opts.threads {
         cfg.n_threads = n;
     }

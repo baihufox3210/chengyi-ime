@@ -75,6 +75,14 @@ void ImeSession::setConnected(bool value) {
 }
 
 void ImeSession::watch() {
+#ifdef Q_OS_WIN
+    const bool online = ime_client_poll(client_) != 0;
+    apply();
+    if (!online && connected_) clearComposition();
+    setConnected(online);
+    const int interval = focused_ && online ? 40 : 1000;
+    if (retry_.interval() != interval) retry_.setInterval(interval);
+#else
     const int fd = ime_client_fd(client_);
     setConnected(fd >= 0);
     if (fd == watchedFd_ && notifier_) return;
@@ -92,6 +100,7 @@ void ImeSession::watch() {
             clearComposition();
         }
     });
+#endif
 }
 
 void ImeSession::clearComposition() {
@@ -119,6 +128,9 @@ void ImeSession::focusOut() {
     ime_focus_out(client_, kCtx);
     apply();
     clearComposition();
+#ifdef Q_OS_WIN
+    watch();
+#endif
 }
 
 void ImeSession::reset() {

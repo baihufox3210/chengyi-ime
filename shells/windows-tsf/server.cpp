@@ -3,6 +3,7 @@
 #include <new>
 #include <cwchar>
 #include <iterator>
+#include <string_view>
 
 HMODULE module;
 
@@ -130,21 +131,55 @@ extern "C" HRESULT WINAPI DllCanUnloadNow() {
     return ModuleObject::count == 0 && locks == 0 ? S_OK : S_FALSE;
 }
 
-extern "C" HRESULT WINAPI DllRegisterServer() {
+namespace {
+
+constexpr GUID kUiElementCategory =
+    {0x49d2f9cf, 0x1f5e, 0x11d7, {0xa6, 0xd3, 0x00, 0x06, 0x5b, 0x84, 0x43, 0x5c}};
+constexpr GUID kImmersiveCategory =
+    {0x13a016df, 0x560b, 0x46cd, {0x94, 0x7a, 0x4c, 0x3a, 0xf1, 0xe0, 0xe3, 0x5d}};
+constexpr const GUID *kCategories[] = {
+    &GUID_TFCAT_TIP_KEYBOARD, &kUiElementCategory, &kImmersiveCategory,
+};
+
+HRESULT registerServer(bool comOnly, bool forwarder) {
     wchar_t dll[32768];
     const DWORD len = GetModuleFileNameW(module, dll, static_cast<DWORD>(std::size(dll)));
     if (!len || len == std::size(dll)) return E_FAIL;
+    wchar_t shim[32768];
+    const wchar_t *server = dll;
+    DWORD serverLen = len;
+    if (forwarder) {
+        const auto folder = std::wstring_view(dll, len).find_last_of(L"\\/");
+        if (folder == std::wstring_view::npos) return E_FAIL;
+        constexpr wchar_t name[] = L"chengyi-tsf.dll";
+        if (folder + 1 + std::size(name) > std::size(shim)) return E_FAIL;
+        std::wmemcpy(shim, dll, folder + 1);
+        std::wmemcpy(shim + folder + 1, name, std::size(name));
+        if (GetFileAttributesW(shim) == INVALID_FILE_ATTRIBUTES) {
+            return HRESULT_FROM_WIN32(GetLastError());
+        }
+        server = shim;
+        serverLen = static_cast<DWORD>(folder + std::size(name));
+    }
+
+    if (comOnly) {
+        bool created = false;
+        const auto hr = registerClass(server, serverLen, created);
+        if (FAILED(hr) && created) removeClass();
+        return hr;
+    }
+
     const ComInitialization com;
     if (!com.usable()) return com.hr;
-
     ComPtr<ITfInputProcessorProfileMgr> profiles;
     auto hr = openProfiles(profiles.GetAddressOf());
     if (FAILED(hr)) return hr;
     ComPtr<ITfCategoryMgr> categories;
     hr = openCategories(categories.GetAddressOf());
     if (FAILED(hr)) return hr;
+
     bool created = false;
-    hr = registerClass(dll, len, created);
+    hr = registerClass(server, serverLen, created);
     if (FAILED(hr)) {
         if (created) removeClass();
         return hr;
@@ -153,13 +188,25 @@ extern "C" HRESULT WINAPI DllRegisterServer() {
                                    static_cast<ULONG>(std::size(kName) - 1),
                                    dll, len, 0, nullptr, 0, TRUE, 0);
     if (SUCCEEDED(hr)) {
-        hr = categories->RegisterCategory(kTextService, GUID_TFCAT_TIP_KEYBOARD, kTextService);
+        for (const GUID *category : kCategories) {
+            hr = categories->RegisterCategory(kTextService, *category, kTextService);
+            if (FAILED(hr)) break;
+        }
         if (FAILED(hr) && created) {
+            for (const GUID *category : kCategories) {
+                categories->UnregisterCategory(kTextService, *category, kTextService);
+            }
             profiles->UnregisterProfile(kTextService, kLanguage, kLanguageProfile, 0);
         }
     }
     if (FAILED(hr) && created) removeClass();
     return hr;
+}
+
+} // namespace
+
+extern "C" HRESULT WINAPI DllRegisterServer() {
+    return registerServer(false, false);
 }
 
 extern "C" HRESULT WINAPI DllUnregisterServer() {
@@ -168,7 +215,12 @@ extern "C" HRESULT WINAPI DllUnregisterServer() {
     ComPtr<ITfCategoryMgr> categories;
     auto category = openCategories(categories.GetAddressOf());
     if (SUCCEEDED(category)) {
-        category = categories->UnregisterCategory(kTextService, GUID_TFCAT_TIP_KEYBOARD, kTextService);
+        // Older builds only registered the keyboard category. Remove the profile even if
+        // a category is absent.
+        for (const GUID *guid : kCategories) {
+            if (const auto hr = categories->UnregisterCategory(kTextService, *guid, kTextService);
+                FAILED(hr) && guid == &GUID_TFCAT_TIP_KEYBOARD) category = hr;
+        }
     }
     ComPtr<ITfInputProcessorProfileMgr> profiles;
     auto profile = openProfiles(profiles.GetAddressOf());
@@ -177,4 +229,16 @@ extern "C" HRESULT WINAPI DllUnregisterServer() {
     if (FAILED(profile)) return profile;
     if (FAILED(category)) return category;
     return clsid;
+}
+
+
+extern "C" HRESULT WINAPI DllInstall(BOOL install, LPCWSTR options) {
+    const std::wstring_view mode = options ? options : L"";
+    if (mode == L"com-only") {
+        return install ? registerServer(true, false) : removeClass();
+    }
+    if (mode == L"arm64x") {
+        return install ? registerServer(false, true) : DllUnregisterServer();
+    }
+    return E_INVALIDARG;
 }

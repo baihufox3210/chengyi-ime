@@ -78,6 +78,7 @@ void ime_client_free(ImeClient *c);
 
 int ime_client_fd(ImeClient *c);
 int ime_client_current_fd(ImeClient *c);
+int ime_client_poll(ImeClient *c);
 void ime_client_read_ready(ImeClient *c);
 size_t ime_client_drain(ImeClient *c, ImeActionFn f, void *user);
 

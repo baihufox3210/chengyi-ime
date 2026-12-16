@@ -47,17 +47,55 @@ jobs:
           check_data
 
   windows-tsf:
-    runs-on: windows-latest
+    strategy:
+      matrix:
+        include:
+          - runner: windows-2022
+            platform: x64
+            target: x86_64-pc-windows-msvc
+          - runner: windows-2022
+            platform: Win32
+            target: i686-pc-windows-msvc
+          - runner: windows-11-arm
+            platform: ARM64
+            target: aarch64-pc-windows-msvc
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+      - run: cargo test --locked --target ${{ matrix.target }} -p ime-platform -p ime-daemon -p ime-windows-frontend
+      - run: cmake -S shells/windows-tsf -B build/windows-tsf -G "Visual Studio 17 2022" -A ${{ matrix.platform }}
+      - run: cmake --build build/windows-tsf --config Release
+      - run: ctest --test-dir build/windows-tsf -C Release --output-on-failure
+      - run: cargo build --locked --target ${{ matrix.target }} -p ime-daemon
+      - run: dist/windows/smoke-daemon.ps1 -Daemon target/${{ matrix.target }}/debug/chengyi-ime-daemon.exe -SmokeClient build/windows-tsf/Release/chengyi-tsf-smoke.exe
+      - if: matrix.platform == 'x64'
+        name: Register and unregister the TSF profile
+        shell: pwsh
+        run: |
+          $dll = (Resolve-Path build/windows-tsf/Release/chengyi-tsf.dll).Path
+          $reg = Join-Path $env:SystemRoot 'System32/regsvr32.exe'
+          $p = Start-Process $reg -ArgumentList @('/s', ('"' + $dll + '"')) -PassThru -Wait
+          if ($p.ExitCode -ne 0) { throw "Registration failed ($($p.ExitCode))" }
+          $p = Start-Process $reg -ArgumentList @('/s', '/u', ('"' + $dll + '"')) -PassThru -Wait
+          if ($p.ExitCode -ne 0) { throw "Unregistration failed ($($p.ExitCode))" }
+      - if: matrix.platform == 'x64'
+        run: cargo build --locked --release --target ${{ matrix.target }} -p ime-daemon --features llama
+      - run: cmake --install build/windows-tsf --config Release --prefix build/windows-tsf/stage
+
+  windows-manager:
+    runs-on: windows-2022
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: x86_64-pc-windows-msvc
-      - run: cargo test --locked -p ime-windows-frontend
-      - run: cmake -S shells/windows-tsf -B build/windows-tsf -A x64
-      - run: cmake --build build/windows-tsf --config Release
-      - run: ctest --test-dir build/windows-tsf -C Release --output-on-failure
-      - run: cmake --install build/windows-tsf --config Release --prefix build/windows-tsf/stage
+      - run: python -m pip install aqtinstall==3.3.0
+      - run: python -m aqt install-qt windows desktop 6.8.3 win64_msvc2022_64 --outputdir "${{ runner.temp }}/Qt"
+      - run: cmake -S shells/manager -B build/windows-manager -G "Visual Studio 17 2022" -A x64 -DCMAKE_PREFIX_PATH="${{ runner.temp }}/Qt/6.8.3/msvc2022_64"
+      - run: cmake --build build/windows-manager --config Release
 
   audit:
     runs-on: ubuntu-latest

@@ -13,9 +13,11 @@ struct Text {
 struct UpdateView {
     Text commit;
     Text preedit;
+    Text ghost;
     std::size_t cursor;
     std::size_t candidateCount;
     std::size_t selected;
+    bool disconnected;
 };
 
 // Named keys and modifiers use the values from ime-protocol.
@@ -29,6 +31,9 @@ extern "C" {
 Frontend *chengyi_tsf_new(const char16_t *dir, std::size_t len);
 void chengyi_tsf_free(Frontend *frontend);
 void chengyi_tsf_reset(Frontend *frontend);
+void chengyi_tsf_focus(Frontend *frontend, const char16_t *program, std::size_t len, bool useDaemon);
+bool chengyi_tsf_has_remote(const Frontend *frontend);
+bool chengyi_tsf_poll(Frontend *frontend, UpdateView *view);
 bool chengyi_tsf_test_key(const Frontend *frontend, uint32_t ch, uint32_t named, uint32_t mods);
 // Text views are valid until the next key, reset, or free.
 bool chengyi_tsf_key(Frontend *frontend, uint32_t ch, uint32_t named, uint32_t mods, UpdateView *view);

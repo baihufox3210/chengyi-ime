@@ -1,8 +1,10 @@
+#include "candidate_ui.h"
 #include "tsf.h"
 #include "frontend.h"
 
 #include <initguid.h>
 #include <inputscope.h>
+#include <commctrl.h>
 
 #include <algorithm>
 #include <iterator>
@@ -169,18 +171,17 @@ std::wstring wide(Text text) {
     return std::wstring(text.data, text.data + text.len);
 }
 
-std::wstring candidateRows(const Frontend *frontend, const UpdateView &update) {
-    constexpr size_t pageSize = 9;
-    const auto start = update.selected / pageSize * pageSize;
-    const auto end = std::min(start + pageSize, update.candidateCount);
+std::wstring candidateRows(const std::vector<std::wstring> &items, const UpdateView &update) {
+    const auto start = update.selected / kCandidatePage * kCandidatePage;
+    const auto end = std::min(start + kCandidatePage, items.size());
     std::wstring rows;
     for (size_t i = start; i < end; ++i) {
         if (!rows.empty()) rows += L"\r\n";
         rows += i == update.selected ? L"▶ " : L"   ";
         rows += std::to_wstring(i - start + 1) + L". ";
-        rows += wide(chengyi_tsf_candidate(frontend, i));
+        rows += items[i];
     }
-    return rows;
+    return rows.empty() ? wide(update.ghost) : rows;
 }
 
 bool caretRect(ITfContextView *view, TfEditCookie cookie, ITfRange *caret, HWND owner, RECT *rect) {
@@ -207,6 +208,9 @@ public:
         if (window_) DestroyWindow(window_);
         window_ = nullptr;
         owner_ = nullptr;
+        if (font_) DeleteObject(font_);
+        font_ = nullptr;
+        dpi_ = 0;
     }
 
     void show(ITfContext *context, TfEditCookie cookie, ITfRange *caret, std::wstring &rows) {
@@ -228,8 +232,21 @@ public:
                                       0, 0, 0, 0, owner, nullptr, module, nullptr);
             if (!window_) return;
             owner_ = owner;
+        }
+        const UINT dpi = GetDpiForWindow(owner);
+        if (dpi_ != dpi) {
+            NONCLIENTMETRICSW metrics{};
+            metrics.cbSize = sizeof(metrics);
+            HFONT font = nullptr;
+            if (dpi && SystemParametersInfoForDpi(SPI_GETNONCLIENTMETRICS, metrics.cbSize,
+                                                 &metrics, 0, dpi)) {
+                font = CreateFontIndirectW(&metrics.lfMessageFont);
+            }
             SendMessageW(window_, WM_SETFONT,
-                         reinterpret_cast<WPARAM>(GetStockObject(DEFAULT_GUI_FONT)), FALSE);
+                         reinterpret_cast<WPARAM>(font ? font : GetStockObject(DEFAULT_GUI_FONT)), FALSE);
+            if (font_) DeleteObject(font_);
+            font_ = font;
+            dpi_ = dpi;
         }
 
         HDC dc = GetDC(window_);
@@ -237,7 +254,7 @@ public:
             clear();
             return;
         }
-        const auto oldFont = SelectObject(dc, GetStockObject(DEFAULT_GUI_FONT));
+        const auto oldFont = SelectObject(dc, font_ ? font_ : GetStockObject(DEFAULT_GUI_FONT));
         RECT size{};
         DrawTextW(dc, rows.data(), static_cast<int>(rows.size()), &size, DT_CALCRECT | DT_NOPREFIX);
         if (oldFont) SelectObject(dc, oldFont);
@@ -246,8 +263,8 @@ public:
 
         int x = anchor.left;
         int y = anchor.bottom + 2;
-        const int width = size.right + 12;
-        const int height = size.bottom + 4;
+        const int width = size.right + MulDiv(12, dpi_ ? dpi_ : 96, 96);
+        const int height = size.bottom + MulDiv(4, dpi_ ? dpi_ : 96, 96);
         MONITORINFO monitor{};
         monitor.cbSize = sizeof(monitor);
         if (GetMonitorInfoW(MonitorFromRect(&anchor, MONITOR_DEFAULTTONEAREST), &monitor)) {
@@ -261,6 +278,8 @@ public:
 private:
     HWND window_ = nullptr;
     HWND owner_ = nullptr;
+    HFONT font_ = nullptr;
+    UINT dpi_ = 0;
 };
 
 class TextService final : public ITfTextInputProcessorEx, public ITfKeyEventSink,
@@ -300,7 +319,7 @@ public:
     }
 
     HRESULT STDMETHODCALLTYPE ActivateEx(ITfThreadMgr *manager, TfClientId client, DWORD flags) override {
-        if (flags & (TF_TMF_SECUREMODE | TF_TMF_UIELEMENTENABLEDONLY | TF_TMF_COMLESS)) {
+        if (flags & (TF_TMF_SECUREMODE | TF_TMF_COMLESS)) {
             return S_OK;
         }
         if (!manager || manager_) return E_UNEXPECTED;
@@ -319,6 +338,9 @@ public:
         }
 
         manager_ = manager;
+        uiLess_ = (flags & TF_TMF_UIELEMENTENABLEDONLY) != 0;
+        useDaemon_ = !uiLess_ && (flags & TF_TMF_IMMERSIVEMODE) == 0;
+        candidateUi_.setManager(manager);
         client_ = client;
         ComPtr<ITfSource> source;
         auto hr = manager_.As(&source);
@@ -348,6 +370,7 @@ public:
         }
         keySink_ = false;
         threadSink_ = TF_INVALID_COOKIE;
+        candidateUi_.setManager(nullptr);
         manager_.Reset();
         client_ = 0;
         frontend_.reset();
@@ -421,6 +444,7 @@ public:
         if (composition == composition_.Get()) {
             composition_.Reset();
             candidates_.clear();
+            candidateUi_.clear();
             if (frontend_) chengyi_tsf_reset(frontend_.get());
         }
         return S_OK;
@@ -470,7 +494,10 @@ private:
     }
 
     void finishContext() {
+        stopPolling();
+        backendFocused_ = false;
         candidates_.clear();
+        candidateUi_.clear();
         if (frontend_) chengyi_tsf_reset(frontend_.get());
         if (auto composition = std::move(composition_)) {
             requestEdit(context_.Get(), client_, TF_ES_ASYNC | TF_ES_READWRITE,
@@ -490,22 +517,111 @@ private:
         context_.Reset();
     }
 
+    void focusBackend() {
+        if (backendFocused_) return;
+        wchar_t path[32768];
+        const auto length = GetModuleFileNameW(nullptr, path, static_cast<DWORD>(std::size(path)));
+        const std::wstring_view image(path, length < std::size(path) ? length : 0);
+        const auto slash = image.find_last_of(L"\\/");
+        const auto file = image.substr(slash == std::wstring_view::npos ? 0 : slash + 1);
+        const std::u16string program(file.begin(), file.end());
+        chengyi_tsf_focus(frontend_.get(), program.data(), program.size(), useDaemon_);
+        backendFocused_ = true;
+    }
+
+    static LRESULT CALLBACK pollWindow(HWND window, UINT message, WPARAM wparam, LPARAM lparam,
+                                       UINT_PTR, DWORD_PTR owner) {
+        if (message == WM_TIMER && wparam == 1) {
+            reinterpret_cast<TextService *>(owner)->pollRemote();
+            return 0;
+        }
+        return DefSubclassProc(window, message, wparam, lparam);
+    }
+
+    void startPolling() {
+        if (!chengyi_tsf_has_remote(frontend_.get())) return;
+        pollUntil_ = GetTickCount64() + 5'000;
+        if (timerWindow_) return;
+        timerWindow_ = CreateWindowExW(0, L"STATIC", nullptr, 0, 0, 0, 0, 0,
+                                      HWND_MESSAGE, nullptr, module, nullptr);
+        if (timerWindow_ &&
+            (!SetWindowSubclass(timerWindow_, pollWindow, 1, reinterpret_cast<DWORD_PTR>(this)) ||
+             !SetTimer(timerWindow_, 1, 30, nullptr))) {
+            stopPolling();
+        }
+    }
+
+    void stopPolling() {
+        ++pollGeneration_;
+        pollPending_ = false;
+        if (timerWindow_) {
+            KillTimer(timerWindow_, 1);
+            DestroyWindow(timerWindow_);
+            timerWindow_ = nullptr;
+        }
+    }
+
+    void pollRemote() {
+        if (!frontend_ || !context_ || GetTickCount64() >= pollUntil_ ||
+            !chengyi_tsf_has_remote(frontend_.get())) {
+            stopPolling();
+            return;
+        }
+        if (pollPending_) return;
+        pollPending_ = true;
+        const auto generation = pollGeneration_;
+        const auto context = context_;
+        ComPtr<ITfTextInputProcessorEx> keepAlive(this);
+        const auto hr = requestEdit(context.Get(), client_, TF_ES_ASYNCDONTCARE | TF_ES_READWRITE,
+                                    [this, keepAlive, context, generation](TfEditCookie cookie) {
+            if (generation != pollGeneration_) return S_OK;
+            pollPending_ = false;
+            if (passwordScope(context.Get(), cookie)) {
+                finishContext();
+                return S_OK;
+            }
+            UpdateView update{};
+            if (!chengyi_tsf_poll(frontend_.get(), &update)) return S_OK;
+            BOOL changed = FALSE;
+            return applyUpdate(context.Get(), cookie, update, &changed);
+        });
+        if (FAILED(hr)) stopPolling();
+    }
+
     HRESULT editKey(ITfContext *context, TfEditCookie cookie, const Key &key, BOOL *eaten) {
         if (passwordScope(context, cookie)) {
             finishContext();
             return S_OK;
         }
+        focusBackend();
         UpdateView update{};
-        if (!chengyi_tsf_key(frontend_.get(), key.ch, static_cast<uint32_t>(key.named), key.mods, &update)) return S_OK;
-        if (!update.preedit.data && !update.commit.len) {
-            *eaten = TRUE;
-            return S_OK;
-        }
+        const bool handled = chengyi_tsf_key(frontend_.get(), key.ch, static_cast<uint32_t>(key.named), key.mods, &update);
+        BOOL changed = FALSE;
+        const auto hr = applyUpdate(context, cookie, update, &changed);
+        *eaten = handled && (SUCCEEDED(hr) || changed);
+        if (SUCCEEDED(hr)) startPolling();
+        return hr;
+    }
 
+    HRESULT applyUpdate(ITfContext *context, TfEditCookie cookie, const UpdateView &update, BOOL *changed) {
+        if (!update.preedit.data && !update.commit.len) return S_OK;
+        if (update.disconnected && !update.commit.len) {
+            // Keep the text the application already displays. Ghost text is only in the popup.
+            stopPolling();
+            candidates_.clear();
+            candidateUi_.clear();
+            auto composition = std::move(composition_);
+            return composition ? composition->EndComposition(cookie) : S_OK;
+        }
         // Copy the engine views before calling TSF, whose callbacks can reset the engine.
         const auto committed = wide(update.commit);
         const auto preedit = wide(update.preedit);
-        auto rows = candidateRows(frontend_.get(), update);
+        std::vector<std::wstring> items;
+        items.reserve(update.candidateCount);
+        for (size_t i = 0; i < update.candidateCount; ++i) {
+            items.push_back(wide(chengyi_tsf_candidate(frontend_.get(), i)));
+        }
+        auto rows = candidateRows(items, update);
         editing_ = true;
         struct ResetEditing {
             bool &flag;
@@ -514,7 +630,7 @@ private:
 
         const bool ending = !committed.empty() || (update.preedit.data && preedit.empty());
         if (ending && composition_) {
-            auto hr = replaceComposition(context, cookie, committed, committed.size(), eaten);
+            auto hr = replaceComposition(context, cookie, committed, committed.size(), changed);
             if (FAILED(hr)) return hr;
             auto composition = std::move(composition_);
             if (composition) hr = composition->EndComposition(cookie);
@@ -529,19 +645,30 @@ private:
             hr = insert->InsertTextAtSelection(cookie, TF_IAS_NOQUERY, committed.c_str(),
                                                static_cast<LONG>(committed.size()), nullptr);
             if (FAILED(hr)) return hr;
-            *eaten = TRUE;
+            *changed = TRUE;
         }
 
+        if (!candidateUi_.present(context, std::move(items), static_cast<UINT>(update.selected), !uiLess_)) {
+            rows.clear();
+        }
         if (preedit.empty()) {
             candidates_.clear();
-            *eaten = TRUE;
+            if (!rows.empty()) {
+                TF_SELECTION selection{};
+                ULONG count = 0;
+                if (SUCCEEDED(context->GetSelection(cookie, TF_DEFAULT_SELECTION, 1, &selection, &count)) && count) {
+                    ComPtr<ITfRange> caret;
+                    caret.Attach(selection.range);
+                    candidates_.show(context, cookie, caret.Get(), rows);
+                }
+            }
             return S_OK;
         }
         if (!composition_) {
             const auto hr = beginComposition(context, cookie, preedit);
             if (FAILED(hr)) return hr;
         }
-        return replaceComposition(context, cookie, preedit, update.cursor, eaten, &rows);
+        return replaceComposition(context, cookie, preedit, update.cursor, changed, &rows);
     }
 
     HRESULT beginComposition(ITfContext *context, TfEditCookie cookie, const std::wstring &preedit) {
@@ -592,11 +719,19 @@ private:
     ComPtr<ITfComposition> composition_;
     std::unique_ptr<Frontend, decltype(&chengyi_tsf_free)> frontend_{nullptr, chengyi_tsf_free};
     CandidateWindow candidates_;
+    CandidateUi candidateUi_;
     TfClientId client_ = 0;
     DWORD threadSink_ = TF_INVALID_COOKIE;
     DWORD editSink_ = TF_INVALID_COOKIE;
     bool keySink_ = false;
     bool editing_ = false;
+    bool backendFocused_ = false;
+    bool uiLess_ = false;
+    bool useDaemon_ = true;
+    HWND timerWindow_ = nullptr;
+    ULONGLONG pollUntil_ = 0;
+    unsigned pollGeneration_ = 0;
+    bool pollPending_ = false;
 };
 
 } // namespace

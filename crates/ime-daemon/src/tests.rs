@@ -1,8 +1,28 @@
 use super::*;
 use ime_core::Lexicon;
 use ime_core::llm::LlmJob;
+use ime_platform::transport::Stream;
 use ime_protocol::{Action, KeyEvent, NamedKey, Response};
-use std::os::unix::net::UnixStream;
+
+#[cfg(unix)]
+fn stream_pair() -> (Stream, Stream) {
+    Stream::pair().unwrap()
+}
+
+#[cfg(windows)]
+fn stream_pair() -> (Stream, Stream) {
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    let endpoint = format!(
+        "{}-test-{}-{}",
+        paths::ipc_endpoint(),
+        std::process::id(),
+        NEXT.fetch_add(1, Ordering::Relaxed)
+    );
+    let listener = transport::bind(&endpoint).unwrap();
+    let client = transport::connect(&endpoint).unwrap();
+    let server = listener.incoming().next().unwrap().unwrap();
+    (client, server)
+}
 
 fn args(v: &[&str]) -> Result<Option<Args>, String> {
     parse_args(v.iter().map(|s| s.to_string()))
@@ -84,6 +104,9 @@ fn effects_map_to_history_events() {
 #[test]
 fn refuses_to_steal_a_live_endpoint() {
     let dir = std::env::temp_dir().join(format!("chengyi-daemon-test-{}", std::process::id()));
+    #[cfg(windows)]
+    let ep = format!("{}-bind-test-{}", paths::ipc_endpoint(), std::process::id());
+    #[cfg(unix)]
     let ep = dir
         .join("run")
         .join("d.sock")
@@ -121,7 +144,7 @@ fn shared() -> (Arc<Shared>, PredictorWorker) {
     (shared, worker)
 }
 
-fn request(stream: &mut UnixStream, id: u32, msg: ShellMsg) -> Response {
+fn request(stream: &mut Stream, id: u32, msg: ShellMsg) -> Response {
     write_frame(stream, &Frame::Request { id, msg }).unwrap();
     match read_frame(stream).unwrap() {
         Frame::Response { id: got, resp } => {
@@ -185,7 +208,7 @@ fn a_model_result_cannot_reopen_preedit_after_reset() {
 #[test]
 fn serves_a_typing_session_end_to_end() {
     let (shared, _worker) = shared();
-    let (mut client, server) = UnixStream::pair().unwrap();
+    let (mut client, server) = stream_pair();
     client
         .set_read_timeout(Some(Duration::from_secs(5)))
         .unwrap();
@@ -229,8 +252,8 @@ fn serves_a_typing_session_end_to_end() {
     assert!(lock(&shared.routes).is_empty());
 }
 
-fn spawn_client(shared: &Arc<Shared>) -> (UnixStream, thread::JoinHandle<io::Result<()>>) {
-    let (client, server) = UnixStream::pair().unwrap();
+fn spawn_client(shared: &Arc<Shared>) -> (Stream, thread::JoinHandle<io::Result<()>>) {
+    let (client, server) = stream_pair();
     client
         .set_read_timeout(Some(Duration::from_secs(5)))
         .unwrap();
@@ -238,7 +261,7 @@ fn spawn_client(shared: &Arc<Shared>) -> (UnixStream, thread::JoinHandle<io::Res
     (client, thread::spawn(move || serve(&s, server)))
 }
 
-fn focus(stream: &mut UnixStream, id: u32, ctx: CtxId, program: &str, caps: u32) -> Response {
+fn focus(stream: &mut Stream, id: u32, ctx: CtxId, program: &str, caps: u32) -> Response {
     request(
         stream,
         id,
@@ -297,7 +320,7 @@ fn the_first_run_tip_is_given_once() {
     assert_eq!(take_first_run_tip(&dir.0), None);
 }
 
-fn type_keys(stream: &mut UnixStream, ctx: CtxId, keys: &str) -> Response {
+fn type_keys(stream: &mut Stream, ctx: CtxId, keys: &str) -> Response {
     let mut last = Response::default();
     for (i, c) in keys.chars().enumerate() {
         last = request(
@@ -358,7 +381,7 @@ fn disconnect_drops_engine_state_of_that_connection() {
 #[test]
 fn stalled_client_cannot_block_writes_forever() {
     let (shared, _worker) = shared();
-    let (client, server) = UnixStream::pair().unwrap();
+    let (client, server) = stream_pair();
     let probe = server.try_clone().unwrap();
     let s = Arc::clone(&shared);
     let h = thread::spawn(move || serve(&s, server));

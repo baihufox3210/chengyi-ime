@@ -1,32 +1,38 @@
-# 澄意注音 Windows 原型
+# 澄意注音 Windows 版
 
-支援 Windows 11 x64 桌面應用程式。Windows 透過 Text Services Framework（TSF）載入 DLL，DLL 直接使用 Rust 解碼引擎與唯讀詞庫。原型包含大千鍵位、中英混輸、游標編輯、鍵盤選字與送字。模型、個人詞庫、輸入紀錄、Qt 管理器、UI-less 模式，以及 x86／ARM64 應用程式支援留待後續。
+Windows 11 使用 TSF 輸入法。桌面應用程式透過每使用者的本機 named pipe 連到 `chengyi-ime-daemon.exe`，共用模型、個人詞庫和輸入紀錄。背景程序未啟動或處於 AppContainer／UI-less 模式時，TSF DLL 仍可用唯讀詞庫離線解碼。密碼、PIN 與私人欄位不送入引擎。歷史紀錄加密金鑰由目前 Windows 帳戶的 DPAPI 保護。
 
-## 建置與註冊
+## 建置套件
 
-需要 Visual Studio 2022 的「使用 C++ 的桌面開發」工作負載、Windows SDK、CMake 3.21+ 與 Rust stable。在 PowerShell 的專案根目錄執行：
-
-```powershell
-rustup target add x86_64-pc-windows-msvc
-cmake -S shells/windows-tsf -B build/windows-tsf -G "Visual Studio 17 2022" -A x64
-cmake --build build/windows-tsf --config Release
-```
-
-預設使用內建的範例詞庫。若要使用完整詞庫，在 CMake 設定時加上 `-DCHENGYI_LEXICON=<中文 TSV 的路徑>` 和 `-DCHENGYI_ENGLISH=<英文字表的路徑>`。安裝時會把兩個檔案複製到 DLL 旁，分別命名為 `lexicon.tsv` 和 `english.txt`。資料來源與格式見 [資料文件](../../docs/data.md)。
-
-在 **64 位元、以系統管理員身分執行的 PowerShell** 安裝及註冊：
+需要 Visual Studio 2022（C++ 桌面開發與相應架構的 Windows SDK）、CMake 3.21+ 和 Rust stable。語言模型預設使用 CPU，減少顯示驅動及 SDK 依賴。`-Backend Vulkan` 可選用 Vulkan SDK 和 GPU 加速。管理器使用同架構的 Qt 6.5+ MSVC SDK，傳入 `-QtRoot` 時才會編譯且部署 Qt runtime。
 
 ```powershell
-$imeDir = Join-Path $env:ProgramFiles 'Chengyi IME'
-cmake --install build/windows-tsf --config Release --prefix "$imeDir"
-& "$env:SystemRoot\System32\regsvr32.exe" "$imeDir\chengyi-tsf.dll"
+.\dist\windows\build.ps1 -Architecture x64 -QtRoot C:\Qt\6.8.3\msvc2022_64 -Lexicon C:\data\lexicon.tsv -English C:\data\english.txt -Model C:\data\chengyi-di.gguf
 ```
 
-在 Windows **設定 → 時間與語言 → 語言與地區 → 中文（繁體，台灣）→ 語言選項 → 鍵盤** 加入「澄意注音」。如果語言清單沒有「中文（繁體，台灣）」，先新增該語言。重新開啟測試程式，再按 `Win + Space` 切換到澄意注音。
+可用 `-Bigram` 和 `-Unigram` 啟用詞頻表。省略完整詞庫時使用內建範例資料。模型放在與程式同層的 `models\model.gguf`，下載或自行安裝的模型可存入 `%LOCALAPPDATA%\chengyi-ime\models`。完整資料的來源和格式見 [資料文件](../../docs/data.md)。
 
-在記事本測試 `su3cl3` 是否出現「你好」。按 `↓` 打開候選清單，按 `1` 選字，輸入空白與大寫 `OK`，再按 `Enter` 送字。另可測試 `Esc` 取消組字，以及在兩個視窗之間切換時清除候選視窗。
+x64 套件同時編譯 x86 DLL，供 32 位元應用程式使用。ARM64 套件從 Visual Studio 的 ARM64 Developer Command Prompt 執行 `-Architecture ARM64`，以 Arm64X 轉送 DLL 讓 ARM64 與 x64 模擬應用程式共用一筆註冊。只需原生 ARM64 時可加 `-NativeArm64Only`。x86、x64 和 ARM64 的 TSF 路徑共用同一個原生 daemon。 [Microsoft Arm64X 建置說明](https://learn.microsoft.com/en-us/windows/arm/arm64x-build)
 
-這個開發建置未簽署。受控環境可能會阻擋它。正式散布前須簽署 DLL，並在目標 Windows 版本驗證安裝與輸入。見 [Microsoft 第三方 IME 規格](https://learn.microsoft.com/en-us/windows/apps/design/input/input-method-editors)。
+`-SigningThumbprint` 使用目前使用者憑證存放區中的程式碼簽章憑證和 Windows SDK 的 SignTool。未提供憑證時產出開發套件。正式散布前須簽署並在目標 Windows 版本做安裝測試。 [Microsoft 第三方 IME 規格](https://learn.microsoft.com/en-us/windows/apps/design/input/input-method-editors)
+
+## 安裝與驗證
+
+建置腳本會輸出套件目錄。在該目錄開啟原生 **64 位元系統管理員 PowerShell** 後執行：
+
+```powershell
+.\setup.ps1 -Action Install
+```
+
+回到一般使用者的 PowerShell 啟動 daemon，並設定登入時啟動：
+
+```powershell
+& "$env:ProgramW6432\Chengyi IME\setup.ps1" -Action EnableStartup
+```
+
+在 Windows 的 **設定 → 時間與語言 → 語言與地區 → 中文（繁體，台灣）→ 語言選項 → 鍵盤** 加入「澄意注音」。重新開啟記事本後按 `Win + Space` 切換。用範例詞庫可以輸入 `su3cl3`，按 `↓` 顯示候選，按 `1` 選字，接著輸入空白與大寫 `OK` 再按 `Enter` 送字。測試時也請確認 `Esc` 取消、切換視窗時候選窗關閉、密碼欄不攔截按鍵，以及停止 daemon 後仍能用唯讀詞庫輸入。
+
+有打包 Qt 管理器時，可從安裝目錄啟動 `chengyi-ime-manager.exe`，調整模型或個人詞庫。背景程序預設會在模型閒置後釋放記憶體，桌面按鍵回應走有逾時的 pipe，預測執行緒的優先級低於打字流程。
 
 ## 在 Linux 測試
 
@@ -64,13 +70,15 @@ cmake -S shells/windows-tsf -B shells/windows-tsf/build -G Ninja \
 
 設定完成後重新啟動編輯器的 Clangd。若 Clangd 仍找不到 MinGW 的系統標頭，在 Clangd 啟動參數加入 `--query-driver=/usr/bin/x86_64-w64-mingw32-g++`。如果 MinGW 安裝在別處，使用編譯資料庫裡的編譯器絕對路徑。
 
-## 移除
 
-先從語言選項移除澄意注音、關閉使用過它的應用程式，再以系統管理員身分執行：
+若要在 Linux 交叉編譯帶 CPU 模型的 MinGW daemon，使用一個新的 Cargo 目標目錄，並指定 ggml 的 Windows 靜態函式庫前綴修正。
 
-```powershell
-$imeDir = Join-Path $env:ProgramFiles 'Chengyi IME'
-& "$env:SystemRoot\System32\regsvr32.exe" /u "$imeDir\chengyi-tsf.dll"
+```sh
+CARGO_TARGET_DIR="$PWD/build/windows-gnu-model" \
+CMAKE_PROJECT_ggml_INCLUDE="$PWD/shells/cmake/MinGWGgml.cmake" \
+  cargo build --locked --release --target x86_64-pc-windows-gnu -p ime-daemon --features llama
 ```
 
-取消註冊成功後即可刪除安裝目錄。若 DLL 仍被佔用，登出再登入後重試。
+## 移除
+
+先從 Windows 語言選項移除澄意注音，關閉使用它的應用程式。在一般使用者的 PowerShell 執行 `setup.ps1 -Action DisableStartup`，再以系統管理員身分執行 `setup.ps1 -Action Unregister`。關閉 daemon 後即可刪除安裝目錄。個人資料位於 `%LOCALAPPDATA%\chengyi-ime`，取消註冊時會保留。

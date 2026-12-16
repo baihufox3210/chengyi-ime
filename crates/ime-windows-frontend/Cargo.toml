@@ -9,5 +9,7 @@ publish = false
 crate-type = ["staticlib"]
 
 [dependencies]
+ime-client-ffi = { path = "../ime-client-ffi" }
 ime-core.workspace = true
+ime-platform.workspace = true
 ime-protocol.workspace = true

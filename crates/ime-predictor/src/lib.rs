@@ -523,6 +523,13 @@ impl PredictorWorker {
         let handle = std::thread::Builder::new()
             .name("ime-predictor".into())
             .spawn(move || {
+                #[cfg(windows)]
+                {
+                    use windows_sys::Win32::System::Threading::{
+                        GetCurrentThread, SetThreadPriority, THREAD_PRIORITY_BELOW_NORMAL,
+                    };
+                    unsafe { SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL) };
+                }
                 timed("startup-warmup", || predictor.model.warm_up());
                 let mut debounce = predictor.debounce();
                 let mut loaded = true;

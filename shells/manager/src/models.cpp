@@ -1,6 +1,7 @@
 #include "models.h"
 
 #include <QDesktopServices>
+#include <QCoreApplication>
 #include <QDir>
 #include <QFileInfo>
 #include <QNetworkReply>
@@ -120,8 +121,13 @@ void Models::poll() {
 }
 
 QString Models::userDir() const {
+#ifdef Q_OS_WIN
+    const auto local = qEnvironmentVariable("LOCALAPPDATA", QDir::homePath());
+    return QDir(local).filePath(QStringLiteral("chengyi-ime/models"));
+#else
     return QStandardPaths::writableLocation(QStandardPaths::GenericDataLocation) +
            QStringLiteral("/chengyi-ime/models");
+#endif
 }
 
 QString Models::activeName() const {
@@ -135,8 +141,12 @@ void Models::scan() {
     const QString mine = canonical(userDir());
     const QString active = activePath_.isEmpty() ? QString() : canonical(activePath_);
     QStringList dirs{userDir()};
+#ifdef Q_OS_WIN
+    dirs.append(QCoreApplication::applicationDirPath() + QStringLiteral("/models"));
+#else
     for (const QString &d : QStandardPaths::standardLocations(QStandardPaths::GenericDataLocation))
         dirs.append(d + QStringLiteral("/chengyi-ime/models"));
+#endif
 
     QVariantList local;
     QSet<QString> seen;

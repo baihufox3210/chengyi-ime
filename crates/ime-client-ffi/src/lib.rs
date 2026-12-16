@@ -109,6 +109,11 @@ impl ImeClient {
         self.stream.is_some()
     }
 
+    pub fn with_request_timeout(mut self, timeout: Duration) -> Self {
+        self.timeout = timeout;
+        self
+    }
+
     fn disconnect(&mut self) {
         if self.stream.take().is_none() {
             return;
@@ -293,6 +298,10 @@ impl ImeClient {
     }
 
     pub fn request(&mut self, msg: ShellMsg, ctx: CtxId) -> bool {
+        self.request_result(msg, ctx).unwrap_or(false)
+    }
+
+    pub fn request_result(&mut self, msg: ShellMsg, ctx: CtxId) -> Option<bool> {
         let focusing = matches!(msg, ShellMsg::FocusIn { .. });
         match &msg {
             ShellMsg::FocusIn { program, caps, .. } => {
@@ -310,9 +319,9 @@ impl ImeClient {
             _ => {}
         }
         if !self.connect(focusing.then_some(ctx)) {
-            return false;
+            return None;
         }
-        self.exchange(msg, ctx).unwrap_or(false)
+        self.exchange(msg, ctx)
     }
 
     pub fn read_ready(&mut self) {
@@ -406,6 +415,19 @@ pub unsafe extern "C" fn ime_client_fd(c: *mut ImeClient) -> c_int {
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn ime_client_current_fd(c: *mut ImeClient) -> c_int {
     guard(-1, || unsafe { client(c) }.map_or(-1, |c| c.raw_fd()))
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn ime_client_poll(c: *mut ImeClient) -> c_int {
+    guard(0, || {
+        let Some(c) = (unsafe { client(c) }) else {
+            return 0;
+        };
+        if c.connect(None) {
+            c.read_ready();
+        }
+        c_int::from(c.is_connected())
+    })
 }
 
 #[unsafe(no_mangle)]

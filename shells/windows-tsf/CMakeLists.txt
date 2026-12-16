@@ -5,26 +5,20 @@ set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
 
-if(NOT WIN32 OR NOT CMAKE_SIZEOF_VOID_P EQUAL 8 OR
-   CMAKE_GENERATOR_PLATFORM MATCHES "ARM" OR CMAKE_SYSTEM_PROCESSOR MATCHES "^(ARM|arm|aarch64)")
-  message(FATAL_ERROR "Build the TSF prototype with a Windows x64 compiler.")
+if(NOT WIN32)
+  message(FATAL_ERROR "The TSF frontend needs a Windows target.")
 endif()
+include(../cmake/WindowsRustTarget.cmake)
 
 find_program(CARGO cargo REQUIRED)
 get_filename_component(REPO_ROOT "${CMAKE_CURRENT_SOURCE_DIR}/../.." ABSOLUTE)
 set(CARGO_TARGET_DIR "${CMAKE_CURRENT_BINARY_DIR}/cargo")
 
-if(MSVC)
-  set(RUST_TARGET x86_64-pc-windows-msvc)
-  set(RUST_LIBRARY ime_windows_frontend.lib)
-elseif(MINGW)
-  set(RUST_TARGET x86_64-pc-windows-gnu)
-  set(RUST_LIBRARY libime_windows_frontend.a)
-else()
-  message(FATAL_ERROR "Use MSVC or MinGW-w64.")
+set(RUST_LIBRARY "${CARGO_TARGET_DIR}/${RUST_TARGET}/release/${RUST_LIB_PREFIX}ime_windows_frontend${RUST_LIB_SUFFIX}")
+set(SERVER_EXPORTS chengyi-tsf.def)
+if(RUST_TARGET STREQUAL "i686-pc-windows-msvc")
+  set(SERVER_EXPORTS chengyi-tsf-x86.def)
 endif()
-
-set(RUST_LIBRARY "${CARGO_TARGET_DIR}/${RUST_TARGET}/release/${RUST_LIBRARY}")
 add_custom_target(chengyi-tsf-rust
   COMMAND "${CARGO}" build --release --locked -p ime-windows-frontend
           --target "${RUST_TARGET}" --target-dir "${CARGO_TARGET_DIR}"
@@ -33,13 +27,12 @@ add_custom_target(chengyi-tsf-rust
   VERBATIM
 )
 
-add_library(chengyi-tsf SHARED server.cpp text_service.cpp chengyi-tsf.def resources.rc)
+add_library(chengyi-tsf SHARED server.cpp text_service.cpp candidate_ui.cpp "${SERVER_EXPORTS}" resources.rc)
 add_dependencies(chengyi-tsf chengyi-tsf-rust)
 set_target_properties(chengyi-tsf PROPERTIES PREFIX "" OUTPUT_NAME "chengyi-tsf")
 target_compile_definitions(chengyi-tsf PRIVATE UNICODE _UNICODE NOMINMAX _WIN32_WINNT=0x0A00)
-set(RUST_SYSTEM_LIBRARIES ws2_32 userenv ntdll dbghelp)
 target_link_libraries(chengyi-tsf PRIVATE "${RUST_LIBRARY}" uuid ole32 oleaut32 user32
-  gdi32 advapi32 ${RUST_SYSTEM_LIBRARIES})
+  gdi32 comctl32 ${RUST_WINDOWS_SYSTEM_LIBRARIES})
 if(MSVC)
   target_compile_options(chengyi-tsf PRIVATE $<$<COMPILE_LANGUAGE:CXX>:/W4;/utf-8>)
 else()
@@ -53,7 +46,7 @@ if(BUILD_TESTING)
   add_dependencies(chengyi-tsf-smoke chengyi-tsf)
   target_include_directories(chengyi-tsf-smoke PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
   target_compile_definitions(chengyi-tsf-smoke PRIVATE UNICODE _UNICODE NOMINMAX _WIN32_WINNT=0x0A00)
-  target_link_libraries(chengyi-tsf-smoke PRIVATE "${RUST_LIBRARY}" uuid ole32 ${RUST_SYSTEM_LIBRARIES})
+  target_link_libraries(chengyi-tsf-smoke PRIVATE "${RUST_LIBRARY}" uuid ole32 ${RUST_WINDOWS_SYSTEM_LIBRARIES})
   if(MSVC)
     target_compile_options(chengyi-tsf-smoke PRIVATE /W4 /utf-8)
   else()

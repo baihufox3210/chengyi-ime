@@ -220,6 +220,45 @@ fn pass() -> Response {
     }
 }
 
+/// State needed to answer key tests without applying them to the engine.
+#[derive(Default)]
+pub struct KeyPreview {
+    pub caps: u32,
+    pub composing: bool,
+    pub candidates: bool,
+    pub ghost: bool,
+}
+
+impl KeyPreview {
+    pub fn would_handle(&self, keymap: &dyn Keymap, key: &KeyEvent) -> bool {
+        if self.caps & caps::PASSWORD != 0 {
+            return false;
+        }
+        if !self.composing && self.ghost && matches!(key.named, NamedKey::Right | NamedKey::Tab) {
+            return true;
+        }
+        if CtxState::ctrl_punct(self.caps, key).is_some() {
+            return true;
+        }
+        if key.mods & (mods::CTRL | mods::ALT | mods::SUPER) != 0 {
+            return false;
+        }
+        if self.candidates {
+            return true;
+        }
+        if key.named != NamedKey::None {
+            return self.composing;
+        }
+        key.ch.is_some_and(|c| {
+            c.is_ascii() && !c.is_control() && (self.composing || can_start_composition(keymap, c))
+        })
+    }
+}
+
+fn can_start_composition(keymap: &dyn Keymap, c: char) -> bool {
+    c != ' ' && (keymap.map(c).is_some() || c.is_ascii_alphanumeric())
+}
+
 fn eat(actions: Vec<Action>) -> Response {
     Response {
         handled: true,
@@ -424,35 +463,13 @@ impl Engine {
     /// A key that passes through can still produce actions when dispatched.
     pub fn would_handle_key(&self, ctx: CtxId, key: &KeyEvent) -> bool {
         let state = self.ctxs.get(&ctx);
-        if state.is_some_and(CtxState::disabled) {
-            return false;
+        KeyPreview {
+            caps: state.map_or(0, |s| s.caps),
+            composing: state.is_some_and(|s| !s.raw.is_empty()),
+            candidates: state.is_some_and(|s| s.cand.is_some()),
+            ghost: state.is_some_and(|s| s.ghost.is_some()),
         }
-        let empty = state.is_none_or(|s| s.raw.is_empty());
-        if empty
-            && state.is_some_and(|s| s.ghost.is_some())
-            && matches!(key.named, NamedKey::Right | NamedKey::Tab)
-        {
-            return true;
-        }
-        if CtxState::ctrl_punct(state.map_or(0, |s| s.caps), key).is_some() {
-            return true;
-        }
-        if key.mods & (mods::CTRL | mods::ALT | mods::SUPER) != 0 {
-            return false;
-        }
-        if state.is_some_and(|s| s.cand.is_some()) {
-            return true;
-        }
-        if key.named != NamedKey::None {
-            return !empty;
-        }
-        key.ch.is_some_and(|c| {
-            c.is_ascii() && !c.is_control() && (!empty || self.can_start_composition(c))
-        })
-    }
-
-    fn can_start_composition(&self, c: char) -> bool {
-        c != ' ' && (self.keymap.map(c).is_some() || c.is_ascii_alphanumeric())
+        .would_handle(&*self.keymap, key)
     }
 
     fn prime(&mut self, ctx: CtxId) {
@@ -595,7 +612,7 @@ impl Engine {
                 pass_with(self.commit(ctx, None))
             };
         }
-        if empty && !self.can_start_composition(c) {
+        if empty && !can_start_composition(&*self.keymap, c) {
             return pass();
         }
 

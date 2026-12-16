@@ -11,6 +11,11 @@ use llama_cpp_2::{LlamaBackendDeviceType, list_llama_ggml_backend_devices};
 use std::collections::HashMap;
 use std::mem::ManuallyDrop;
 use std::num::NonZeroU32;
+
+// llama.cpp queries the Windows registry on GNU targets as well as MSVC.
+#[cfg(all(windows, target_env = "gnu"))]
+#[link(name = "advapi32")]
+unsafe extern "system" {}
 use std::path::PathBuf;
 use std::sync::{Arc, OnceLock};
 

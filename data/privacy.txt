@@ -43,3 +43,10 @@ terminal	cool-retro-term
 terminal	tabby
 terminal	contour
 terminal	st-256color
+
+terminal	windowsterminal
+terminal	openconsole
+terminal	conhost
+terminal	cmd.exe
+terminal	powershell.exe
+terminal	pwsh.exe

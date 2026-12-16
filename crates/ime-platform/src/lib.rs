@@ -4,6 +4,9 @@ use zeroize::Zeroizing;
 
 pub const APP: &str = "chengyi-ime";
 
+#[cfg(windows)]
+mod windows;
+
 pub mod paths {
     use super::*;
 
@@ -43,6 +46,12 @@ pub mod paths {
     /// 系統安裝的詞庫、模型（唯讀）。
     pub fn system_data_dirs() -> Vec<PathBuf> {
         let mut v = vec![data_dir()];
+        #[cfg(windows)]
+        if let Ok(exe) = std::env::current_exe()
+            && let Some(dir) = exe.parent()
+        {
+            v.push(dir.to_owned());
+        }
         #[cfg(target_os = "linux")]
         {
             let dirs = std::env::var("XDG_DATA_DIRS")
@@ -84,9 +93,7 @@ pub mod paths {
                 .into_owned()
         }
         #[cfg(windows)]
-        {
-            format!(r"\\.\pipe\{APP}")
-        }
+        return super::windows::endpoint();
     }
 }
 
@@ -95,11 +102,11 @@ pub mod mapped {
     use std::path::Path;
 
     pub struct MappedFile {
-        #[cfg(unix)]
-        ptr: *mut libc::c_void,
-        #[cfg(unix)]
+        #[cfg(any(unix, windows))]
+        ptr: *mut std::ffi::c_void,
+        #[cfg(any(unix, windows))]
         len: usize,
-        #[cfg(not(unix))]
+        #[cfg(not(any(unix, windows)))]
         data: Vec<u8>,
     }
 
@@ -136,7 +143,45 @@ pub mod mapped {
             Ok(MappedFile { ptr, len })
         }
 
-        #[cfg(not(unix))]
+        #[cfg(windows)]
+        pub fn open(path: &Path) -> io::Result<Self> {
+            use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
+            use windows_sys::Win32::System::Memory::{
+                CreateFileMappingW, FILE_MAP_READ, MapViewOfFile, PAGE_READONLY,
+            };
+            let file = std::fs::File::open(path)?;
+            let len = usize::try_from(file.metadata()?.len())
+                .map_err(|_| io::Error::other("檔案太大，無法映射"))?;
+            if len == 0 {
+                return Ok(Self {
+                    ptr: std::ptr::null_mut(),
+                    len,
+                });
+            }
+            // The view keeps the mapping alive after its handle closes.
+            let mapping = unsafe {
+                CreateFileMappingW(
+                    file.as_raw_handle(),
+                    std::ptr::null(),
+                    PAGE_READONLY,
+                    0,
+                    0,
+                    std::ptr::null(),
+                )
+            };
+            if mapping.is_null() {
+                return Err(io::Error::last_os_error());
+            }
+            let mapping = unsafe { OwnedHandle::from_raw_handle(mapping) };
+            let ptr =
+                unsafe { MapViewOfFile(mapping.as_raw_handle(), FILE_MAP_READ, 0, 0, len) }.Value;
+            if ptr.is_null() {
+                return Err(io::Error::last_os_error());
+            }
+            Ok(Self { ptr, len })
+        }
+
+        #[cfg(not(any(unix, windows)))]
         pub fn open(path: &Path) -> io::Result<Self> {
             Ok(MappedFile {
                 data: std::fs::read(path)?,
@@ -146,14 +191,14 @@ pub mod mapped {
 
     impl AsRef<[u8]> for MappedFile {
         fn as_ref(&self) -> &[u8] {
-            #[cfg(unix)]
+            #[cfg(any(unix, windows))]
             {
                 if self.len == 0 {
                     return &[];
                 }
                 unsafe { std::slice::from_raw_parts(self.ptr.cast::<u8>(), self.len) }
             }
-            #[cfg(not(unix))]
+            #[cfg(not(any(unix, windows)))]
             {
                 &self.data
             }
@@ -168,9 +213,22 @@ pub mod mapped {
             }
         }
     }
+
+    #[cfg(windows)]
+    impl Drop for MappedFile {
+        fn drop(&mut self) {
+            use windows_sys::Win32::System::Memory::{MEMORY_MAPPED_VIEW_ADDRESS, UnmapViewOfFile};
+            if self.len > 0 {
+                unsafe { UnmapViewOfFile(MEMORY_MAPPED_VIEW_ADDRESS { Value: self.ptr }) };
+            }
+        }
+    }
 }
 
 pub mod transport {
+    #[cfg(windows)]
+    pub use super::windows::{Listener, Stream, bind, connect};
+
     #[cfg(unix)]
     pub use std::os::unix::net::{UnixListener as Listener, UnixStream as Stream};
 
@@ -469,7 +527,15 @@ impl FileKeyStore {
             f.set_permissions(std::fs::Permissions::from_mode(0o600))?;
         }
         let mut bytes = Zeroizing::new(Vec::with_capacity(KEY_LEN + 1));
-        Read::take(&mut f, KEY_LEN as u64 + 1).read_to_end(&mut bytes)?;
+        let limit = if cfg!(windows) {
+            4096
+        } else {
+            KEY_LEN as u64 + 1
+        };
+        Read::take(&mut f, limit).read_to_end(&mut bytes)?;
+        #[cfg(windows)]
+        let bytes = windows::protect_key(&bytes, true)
+            .map_err(|err| io::Error::new(io::ErrorKind::InvalidData, err))?;
         to_key(bytes, &path.display().to_string()).map(Some)
     }
 
@@ -488,8 +554,14 @@ impl FileKeyStore {
             .join(format!(".{name}.{}.{seq}.tmp", std::process::id()));
         let key = new_key()?;
         {
+            #[cfg(windows)]
+            let protected = windows::protect_key(key.as_ref(), false)?;
+            #[cfg(windows)]
+            let bytes = protected.as_slice();
+            #[cfg(not(windows))]
+            let bytes = key.as_ref();
             let mut f = secret_options().write(true).create_new(true).open(&tmp)?;
-            f.write_all(&*key)?;
+            f.write_all(bytes)?;
             f.sync_all()?;
         }
         let linked = std::fs::hard_link(&tmp, &path);
