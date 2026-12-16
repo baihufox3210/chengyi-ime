@@ -38,6 +38,8 @@ No mode switch. Nothing leaves your computer.</p>
 
 ## Install
 
+For the Windows 11 x64 prototype, see the [Windows build and registration guide](shells/windows-tsf/README.md).
+
 ### Arch Linux
 
 ```sh

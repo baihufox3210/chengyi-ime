@@ -28,6 +28,17 @@ IME_LLAMA_MODEL=$PWD/dist/arch/chengyi-di-Q4_K_M-2be7348.gguf \
 | `shells/fcitx5` | fcitx5 addon (C++) |
 | `shells/manager` | Manager window (Qt 6 / QML) |
 
+## Clangd
+
+Generate a compilation database for each frontend you edit. Clangd discovers the databases in the `build` subdirectories and uses the corresponding Fcitx or Qt headers.
+
+```sh
+cmake -S shells/fcitx5 -B shells/fcitx5/build -DCMAKE_EXPORT_COMPILE_COMMANDS=ON
+cmake -S shells/manager -B shells/manager/build -DCMAKE_EXPORT_COMPILE_COMMANDS=ON
+```
+
+After moving or renaming the checkout, regenerate the build directories because the databases contain absolute paths. See the [TSF guide](../shells/windows-tsf/README.md#linux-上的-clangd-診斷) for the Windows frontend's cross-compilation settings.
+
 ## ime-cli
 
 `ime-cli` reads `IME_LEXICON`, `IME_ENGLISH`, `IME_BIGRAM` and `IME_UNIGRAM` (both optional), `IME_LLAMA_MODEL` for `--llm` and `IME_LLAMA_LOG` for llama.cpp's log. `IME_SWITCH_BIAS`, `IME_COST_WEIGHT`, `IME_SWITCH_MARGIN` and `IME_GHOST_MIN_PROB` override model weights and thresholds (see `ime-cli --help`).

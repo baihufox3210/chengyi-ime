@@ -46,6 +46,19 @@ jobs:
           prepare_data
           check_data
 
+  windows-tsf:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-pc-windows-msvc
+      - run: cargo test --locked -p ime-windows-frontend
+      - run: cmake -S shells/windows-tsf -B build/windows-tsf -A x64
+      - run: cmake --build build/windows-tsf --config Release
+      - run: ctest --test-dir build/windows-tsf -C Release --output-on-failure
+      - run: cmake --install build/windows-tsf --config Release --prefix build/windows-tsf/stage
+
   audit:
     runs-on: ubuntu-latest
     steps:

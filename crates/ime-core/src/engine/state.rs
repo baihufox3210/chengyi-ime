@@ -65,12 +65,12 @@ impl CtxState {
         self.caps & caps::PASSWORD != 0
     }
 
-    pub(super) fn ctrl_punct(&self, key: &KeyEvent) -> Option<char> {
+    pub(super) fn ctrl_punct(caps: u32, key: &KeyEvent) -> Option<char> {
         let ch = key.ch?;
         if key.mods & mods::CTRL == 0 || key.mods & (mods::ALT | mods::SUPER) != 0 {
             return None;
         }
-        if ch == '[' && self.caps & caps::TERMINAL != 0 {
+        if ch == '[' && caps & caps::TERMINAL != 0 {
             return None;
         }
         punct::fullwidth(ch)

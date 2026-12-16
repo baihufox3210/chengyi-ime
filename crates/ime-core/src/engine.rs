@@ -420,6 +420,41 @@ impl Engine {
         }
     }
 
+    /// Predicts whether a key is consumed without changing the composition.
+    /// A key that passes through can still produce actions when dispatched.
+    pub fn would_handle_key(&self, ctx: CtxId, key: &KeyEvent) -> bool {
+        let state = self.ctxs.get(&ctx);
+        if state.is_some_and(CtxState::disabled) {
+            return false;
+        }
+        let empty = state.is_none_or(|s| s.raw.is_empty());
+        if empty
+            && state.is_some_and(|s| s.ghost.is_some())
+            && matches!(key.named, NamedKey::Right | NamedKey::Tab)
+        {
+            return true;
+        }
+        if CtxState::ctrl_punct(state.map_or(0, |s| s.caps), key).is_some() {
+            return true;
+        }
+        if key.mods & (mods::CTRL | mods::ALT | mods::SUPER) != 0 {
+            return false;
+        }
+        if state.is_some_and(|s| s.cand.is_some()) {
+            return true;
+        }
+        if key.named != NamedKey::None {
+            return !empty;
+        }
+        key.ch.is_some_and(|c| {
+            c.is_ascii() && !c.is_control() && (!empty || self.can_start_composition(c))
+        })
+    }
+
+    fn can_start_composition(&self, c: char) -> bool {
+        c != ' ' && (self.keymap.map(c).is_some() || c.is_ascii_alphanumeric())
+    }
+
     fn prime(&mut self, ctx: CtxId) {
         if !self.cfg.enable_llm {
             return;
@@ -455,7 +490,7 @@ impl Engine {
             return Response { actions, ..r };
         }
 
-        if let Some(p) = s.ctrl_punct(&key) {
+        if let Some(p) = CtxState::ctrl_punct(s.caps, &key) {
             s.cand = None;
             if empty {
                 return eat(self.commit(ctx, Some(p.to_string())));
@@ -560,7 +595,7 @@ impl Engine {
                 pass_with(self.commit(ctx, None))
             };
         }
-        if empty && (c == ' ' || (self.keymap.map(c).is_none() && !c.is_ascii_alphanumeric())) {
+        if empty && !self.can_start_composition(c) {
             return pass();
         }
 
