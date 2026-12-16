@@ -100,7 +100,7 @@ Put a model at `~/.local/share/chengyi-ime/models/model.gguf`: `chengyi-di-Q4_K_
 |---|---|
 | Dachen keys | Type Zhuyin; a tone key converts the syllable |
 | Uppercase letter | Force English |
-| `↓` | Candidates for the word at the cursor; pick with `1`–`9`, Space or `Enter` |
+| `↓` | Chinese character and word candidates, or English word candidates; pick with `1`–`9`, Space or `Enter` |
 | `Tab` or `→` at the end | Accept the gray hint (add `Shift` to take one word) |
 | `Tab` with no hint | Toggle the word before the cursor between Chinese and English |
 | `Ctrl` + punctuation | Full-width punctuation (`Ctrl` `Shift` for shifted symbols) |
@@ -113,7 +113,7 @@ Put a model at `~/.local/share/chengyi-ime/models/model.gguf`: `chengyi-di-Q4_K_
 
 | Key | Action |
 |---|---|
-| `↓` | With the cursor at the end, candidates for the word before it; elsewhere, for the word after it. The last Chinese candidate is the Zhuyin itself (such as ㄅㄚˋ) and is not recorded in history |
+| `↓` | At the end, Chinese candidates ending at the cursor. Elsewhere, move to the first syllable of the word you want to select. Single characters and whole words appear in the same list. The last Chinese candidate is the Zhuyin itself (such as ㄅㄚˋ) and is not recorded in history |
 | `←` `→` in candidates | Previous / next page ("page a/b" at the top). `↑` `↓` move the highlight; `PageUp` `PageDown` also change page |
 | `←` `→` `Home` `End` | Move the cursor by syllable |
 | `Tab` after punctuation | Toggle full-width / half-width |

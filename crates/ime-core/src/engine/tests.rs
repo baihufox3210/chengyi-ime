@@ -1144,12 +1144,12 @@ fn segment_penalty_groups_characters_into_words() {
 }
 
 #[test]
-fn candidate_window_lists_single_chars_before_the_end_and_after_the_cursor_elsewhere() {
+fn candidate_window_lists_chars_and_words_ending_or_starting_at_the_cursor() {
     let mut e = engine_with(LEX_WORD, EngineConfig::default());
     type_str(&mut e, "wu0 fu4");
     assert_eq!(segment_texts(&e), ["天氣"]);
     let r = named(&mut e, NamedKey::Down);
-    assert_eq!(candidate_items(&r), ["氣", "器", "ㄑㄧˋ"]);
+    assert_eq!(candidate_items(&r), ["氣", "器", "天氣", "ㄑㄧˋ"]);
     named(&mut e, NamedKey::Escape);
     named(&mut e, NamedKey::Left);
     let r = named(&mut e, NamedKey::Down);
@@ -1157,7 +1157,77 @@ fn candidate_window_lists_single_chars_before_the_end_and_after_the_cursor_elsew
     named(&mut e, NamedKey::Escape);
     named(&mut e, NamedKey::Home);
     let r = named(&mut e, NamedKey::Down);
-    assert_eq!(candidate_items(&r), ["天", "添", "ㄊㄧㄢ"]);
+    assert_eq!(candidate_items(&r), ["天", "添", "天氣", "ㄊㄧㄢ"]);
+}
+
+#[test]
+fn down_can_select_a_whole_word_at_the_end() {
+    let mut e = engine_with(LEX_JIA_PICK, EngineConfig::default());
+    type_str(&mut e, "ru8 rm4");
+    let menu = named(&mut e, NamedKey::Down);
+    assert_eq!(
+        candidate_items(&menu),
+        ["具", "劇", "家具", "加具", "加劇", "ㄐㄩˋ"]
+    );
+    press(&mut e, KeyEvent::char('5'));
+    assert_eq!(e.composition(CTX), "加劇");
+    assert!(e.ctxs[&CTX].at_end());
+    let effects = e.take_effects();
+    assert!(effects.iter().any(|f| matches!(
+        f,
+        Effect::CandidateChosen { zhuyin, chosen, .. } if zhuyin == "ㄐㄧㄚ ㄐㄩˋ" && chosen == "加劇"
+    )));
+
+    named(&mut e, NamedKey::Down);
+    press(&mut e, KeyEvent::char('1'));
+    assert_eq!(e.composition(CTX), "加具");
+}
+
+#[test]
+fn a_long_list_of_homophones_keeps_words_on_the_first_page() {
+    let mut lexicon = LEX_JIA_PICK.to_string();
+    for c in "局菊桔拘居駒舉矩咀巨句聚距鉅鋸".chars() {
+        lexicon.push_str(&format!("{c}\tㄐㄩˋ\t1\n"));
+    }
+    let cfg = EngineConfig::default();
+    let page_size = cfg.page_size;
+    let mut e = engine_with(&lexicon, cfg);
+    type_str(&mut e, "ru8 rm4");
+    let items = candidate_items(&named(&mut e, NamedKey::Down));
+    assert!(items.len() > page_size);
+    let first_page = &items[..page_size];
+    assert!(first_page.iter().any(|c| c == "加劇"));
+    assert!(first_page.iter().any(|c| c == "劇"));
+    assert_eq!(items.last().map(String::as_str), Some("ㄐㄩˋ"));
+}
+
+#[test]
+fn a_three_character_pick_in_the_middle_leaves_the_suffix_editable() {
+    let lexicon =
+        format!("{LEX_JIA_PICK}{LEX_SPLIT}化\tㄏㄨㄚˋ\t100\n加劇化\tㄐㄧㄚ ㄐㄩˋ ㄏㄨㄚˋ\t400\n");
+    let mut e = engine_with(&lexicon, EngineConfig::default());
+    type_str(&mut e, "ru8 rm4cj84su3");
+    named(&mut e, NamedKey::Home);
+    let menu = named(&mut e, NamedKey::Down);
+    assert_eq!(
+        candidate_items(&menu),
+        ["家", "加", "加劇化", "家具", "加具", "加劇", "ㄐㄧㄚ"]
+    );
+    press(&mut e, KeyEvent::char('3'));
+
+    assert_eq!(e.composition(CTX), "加劇化你");
+    assert_eq!(e.ctxs[&CTX].cursor, e.ctxs[&CTX].stops[3]);
+    let job = last_job(&mut e);
+    assert!(job.candidates.iter().all(|c| c.starts_with("加劇化")));
+    let best = job.candidates.iter().position(|c| c == "加劇化妳").unwrap();
+    assert!(
+        e.apply_llm(LlmResult {
+            best: Some(best),
+            ..LlmResult::empty(&job)
+        })
+        .is_some()
+    );
+    assert_eq!(e.composition(CTX), "加劇化妳");
 }
 
 #[test]
@@ -1165,7 +1235,7 @@ fn the_zhuyin_itself_can_be_picked_and_is_kept_out_of_history() {
     let mut e = engine_with(LEX_WORD, EngineConfig::default());
     type_str(&mut e, "wu0 fu4");
     named(&mut e, NamedKey::Down);
-    type_str(&mut e, "3");
+    type_str(&mut e, "4");
     assert_eq!(e.composition(CTX), "天ㄑㄧˋ");
     let r = named(&mut e, NamedKey::Enter);
     assert_eq!(commits(&r), ["天ㄑㄧˋ"]);

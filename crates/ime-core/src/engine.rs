@@ -213,10 +213,6 @@ fn with_zhuyin(mut cands: Vec<Candidate>, sp: Option<&Span>) -> Vec<Candidate> {
     cands
 }
 
-fn single_chars(cands: Vec<Candidate>) -> Vec<Candidate> {
-    cands.into_iter().filter(|c| c.syllables == 1).collect()
-}
-
 fn pass() -> Response {
     Response {
         handled: false,
@@ -672,12 +668,7 @@ impl Engine {
 
     fn cands_after_cursor(s: &CtxState, lex: &dyn Lexicon, en: &EnglishLexicon) -> Vec<Candidate> {
         if let Some(sp) = s.zh_spans().find(|sp| sp.start == s.cursor) {
-            let zh = Self::rank_by_context(
-                s,
-                lex,
-                single_chars(s.decoder.candidates_at(&s.spans, lex, s.cursor)),
-            );
-            return with_zhuyin(zh, Some(sp));
+            return Self::zh_cands(s, lex, s.decoder.candidates_at(&s.spans, lex, s.cursor), sp);
         }
         s.en_word(|g| g.raw.start == s.cursor)
             .map(|g| Self::english_word_cands(g, en))
@@ -691,12 +682,12 @@ impl Engine {
         let Some(sp) = s.zh_spans().find(|sp| sp.end == s.cursor) else {
             return Vec::new();
         };
-        let zh = Self::rank_by_context(
+        let zh = Self::zh_cands(
             s,
             lex,
-            single_chars(s.decoder.candidates_ending_at(&s.spans, lex, s.cursor)),
+            s.decoder.candidates_ending_at(&s.spans, lex, s.cursor),
+            sp,
         );
-        let zh = with_zhuyin(zh, Some(sp));
         let Some(run) = s.pending_letter_run() else {
             return zh;
         };
@@ -704,6 +695,28 @@ impl Engine {
         Self::english_cands(run, english::alternatives(&word, en, EN_CANDIDATES))
             .chain(zh)
             .collect()
+    }
+
+    fn zh_cands(
+        s: &CtxState,
+        lex: &dyn Lexicon,
+        mut cands: Vec<Candidate>,
+        sp: &Span,
+    ) -> Vec<Candidate> {
+        cands.retain(|c| c.syllables == 1 || c.text.chars().count() == c.syllables);
+        let (chars, words): (Vec<_>, Vec<_>) = Self::rank_by_context(s, lex, cands)
+            .into_iter()
+            .partition(|c| c.syllables == 1);
+        let mut chars = chars.into_iter();
+        // Keep the two most likely characters on their usual keys, then interleave
+        // both groups so that common words and characters are easy to reach.
+        let mut items: Vec<_> = chars.by_ref().take(2).collect();
+        for word in words {
+            items.push(word);
+            items.extend(chars.next());
+        }
+        items.extend(chars);
+        with_zhuyin(items, Some(sp))
     }
 
     fn cands_at_cursor(s: &CtxState, lex: &dyn Lexicon, en: &EnglishLexicon) -> Vec<Candidate> {

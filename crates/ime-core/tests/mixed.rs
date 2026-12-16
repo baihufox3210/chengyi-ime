@@ -152,12 +152,12 @@ fn candidate_selection_locks() {
 }
 
 #[test]
-fn candidate_window_lists_the_char_before_the_cursor() {
+fn candidate_window_lists_the_char_and_word_before_the_cursor() {
     let mut e = engine(false);
     type_str(&mut e, "gj bj4z83");
     assert_eq!(e.composition(CTX), "輸入法");
     let r = named(&mut e, NamedKey::Down);
-    assert_eq!(candidates(&r), ["法", "ㄈㄚˇ"]);
+    assert_eq!(candidates(&r), ["法", "輸入法", "ㄈㄚˇ"]);
 }
 
 #[test]
@@ -166,7 +166,7 @@ fn editing_one_char_keeps_the_word() {
     type_str(&mut e, "su3cl3");
     named(&mut e, NamedKey::Home);
     let r = named(&mut e, NamedKey::Down);
-    assert_eq!(candidates(&r), ["你", "妳", "擬", "ㄋㄧˇ"]);
+    assert_eq!(candidates(&r), ["你", "妳", "你好", "擬", "ㄋㄧˇ"]);
     press(&mut e, KeyEvent::char('2'));
     assert_eq!(e.composition(CTX), "妳好");
 

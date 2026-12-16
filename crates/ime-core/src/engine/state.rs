@@ -364,31 +364,58 @@ impl CtxState {
     }
 
     pub(super) fn pick(&mut self, candidate: &Candidate) -> bool {
-        let kind = if candidate.syllables == 0 {
-            SpanKind::English(candidate.text.clone())
-        } else if let Some(span) = self
-            .zh_spans()
-            .find(|sp| sp.start == candidate.raw.start && sp.end == candidate.raw.end)
-        {
-            span.kind.clone()
+        let picks = if candidate.syllables == 0 {
+            vec![Pick {
+                span: Span {
+                    start: candidate.raw.start,
+                    end: candidate.raw.end,
+                    kind: SpanKind::English(candidate.text.clone()),
+                },
+                text: candidate.text.clone(),
+            }]
         } else {
-            return false;
+            let start = self
+                .spans
+                .partition_point(|sp| sp.start < candidate.raw.start);
+            let Some(spans) = self.spans.get(start..start + candidate.syllables) else {
+                return false;
+            };
+            if spans
+                .first()
+                .is_none_or(|sp| sp.start != candidate.raw.start)
+                || spans.last().is_none_or(|sp| sp.end != candidate.raw.end)
+                || !spans
+                    .iter()
+                    .all(|sp| matches!(sp.kind, SpanKind::Zhuyin(_)))
+            {
+                return false;
+            }
+            if let [span] = spans {
+                vec![Pick {
+                    span: span.clone(),
+                    text: candidate.text.clone(),
+                }]
+            } else {
+                if candidate.text.chars().count() != spans.len() {
+                    return false;
+                }
+                // Confirm the whole word while keeping each syllable editable on its own.
+                spans
+                    .iter()
+                    .cloned()
+                    .zip(candidate.text.chars())
+                    .map(|(span, c)| Pick {
+                        span,
+                        text: c.to_string(),
+                    })
+                    .collect()
+            }
         };
         self.clear_picks(&candidate.raw);
         let at = self
             .picks
             .partition_point(|p| p.span.start < candidate.raw.start);
-        self.picks.insert(
-            at,
-            Pick {
-                span: Span {
-                    start: candidate.raw.start,
-                    end: candidate.raw.end,
-                    kind,
-                },
-                text: candidate.text.clone(),
-            },
-        );
+        self.picks.splice(at..at, picks);
         true
     }
 
