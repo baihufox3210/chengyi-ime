@@ -49,6 +49,20 @@ pub struct Lock {
     pub text: String,
 }
 
+/// Word locks preserve segmentation. Character picks constrain the text at one
+/// syllable and can be included in any matching dictionary word.
+#[derive(Clone, Copy)]
+pub(crate) struct Constraints<'a> {
+    pub(crate) locks: &'a [Lock],
+    pub(crate) picks: &'a [Lock],
+}
+
+impl<'a> Constraints<'a> {
+    fn words(locks: &'a [Lock]) -> Self {
+        Self { locks, picks: &[] }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct Candidate {
     pub text: String,
@@ -108,6 +122,15 @@ impl Decoder {
     }
 
     pub fn decode(&mut self, spans: &[Span], lex: &dyn Lexicon, locks: &[Lock]) -> Vec<Segment> {
+        self.decode_constrained(spans, lex, Constraints::words(locks))
+    }
+
+    pub(crate) fn decode_constrained(
+        &mut self,
+        spans: &[Span],
+        lex: &dyn Lexicon,
+        constraints: Constraints<'_>,
+    ) -> Vec<Segment> {
         let mut out = Vec::new();
         let mut run_idx = 0;
         for (gi, group) in spans.chunk_by(|a, b| is_zh(a) == is_zh(b)).enumerate() {
@@ -119,7 +142,7 @@ impl Decoder {
                 self.runs.push(RunCache::default());
             }
             let lead = if gi == 0 { self.lead.as_str() } else { "" };
-            out.extend(self.runs[run_idx].decode(group, lex, &self.cfg, locks, lead));
+            out.extend(self.runs[run_idx].decode(group, lex, &self.cfg, constraints, lead));
             run_idx += 1;
         }
         self.runs.truncate(run_idx);
@@ -251,7 +274,7 @@ impl Decoder {
         &mut self,
         spans: &[Span],
         lex: &dyn Lexicon,
-        locks: &[Lock],
+        constraints: Constraints<'_>,
         k: usize,
     ) -> Vec<(f32, Vec<Segment>)> {
         let mut cache = std::mem::take(&mut self.nbest_cache);
@@ -262,7 +285,7 @@ impl Decoder {
         let out = self.nbest_inner(
             spans,
             lex,
-            locks,
+            constraints,
             k,
             Before::lead(&self.lead),
             Some(BOUNDARY),
@@ -281,7 +304,7 @@ impl Decoder {
         before: Before,
         next: Option<&str>,
     ) -> Vec<(f32, Vec<Segment>)> {
-        self.nbest_inner(spans, lex, locks, k, before, next, None)
+        self.nbest_inner(spans, lex, Constraints::words(locks), k, before, next, None)
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -289,7 +312,7 @@ impl Decoder {
         &self,
         spans: &[Span],
         lex: &dyn Lexicon,
-        locks: &[Lock],
+        constraints: Constraints<'_>,
         k: usize,
         before: Before,
         next: Option<&str>,
@@ -312,7 +335,14 @@ impl Decoder {
                     &mut runs[gi]
                 });
                 parts.push(run_nbest(
-                    group, lex, &self.cfg, locks, k, before, next, slot,
+                    group,
+                    lex,
+                    &self.cfg,
+                    constraints,
+                    k,
+                    before,
+                    next,
+                    slot,
                 ));
             } else {
                 parts.push(vec![Path {
@@ -330,10 +360,21 @@ impl Decoder {
         lex: &'a dyn Lexicon,
         before: Before<'a>,
     ) -> Prefixes<'a> {
+        self.prefixes_with_picks(spans, lex, before, &[])
+    }
+
+    pub(crate) fn prefixes_with_picks<'a>(
+        &self,
+        spans: &[Span],
+        lex: &'a dyn Lexicon,
+        before: Before<'a>,
+        picks: &[Lock],
+    ) -> Prefixes<'a> {
         let items = run_items(spans);
         let syls: Vec<Syllable> = items.iter().map(|x| x.0).collect();
         let mut lattice = Lattice::default();
-        lattice.extend(&syls, &[], 0, lex, &self.cfg, before);
+        let locks = map_locks(&items, Constraints { locks: &[], picks });
+        lattice.extend(&syls, &locks, 0, lex, &self.cfg, before);
         Prefixes {
             lattice,
             items,
@@ -433,6 +474,7 @@ struct RunLock {
     start: usize,
     end: usize,
     text: String,
+    pick: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -599,8 +641,13 @@ impl Lattice {
         }
 
         let mut lock_at: Vec<Option<usize>> = vec![None; n];
+        let mut picks = vec![None; n];
         for (li, l) in locks.iter().enumerate() {
-            lock_at[l.start] = Some(li);
+            if l.pick {
+                picks[l.start] = Some(l.text.as_str());
+            } else {
+                lock_at[l.start] = Some(li);
+            }
         }
         let mut next_lock = vec![n; n + 1];
         for k in (0..n).rev() {
@@ -652,16 +699,27 @@ impl Lattice {
                 if end <= p {
                     continue;
                 }
-                if joins_pending(syls, k, end) {
+                if joins_pending(syls, k, end) && picks[end - 1].is_none() {
                     break;
                 }
                 let seg = &syls[k..end];
                 let prefix = lex.has_prefix(seg);
                 let mut entries = if prefix { lex.lookup(seg) } else { Vec::new() };
+                let required = &picks[k..end];
+                if required.iter().any(Option::is_some) {
+                    entries.retain(|e| {
+                        e.text.chars().count() == required.len()
+                            && e.text.chars().zip(required).all(|(c, pick)| {
+                                pick.is_none_or(|text| {
+                                    text.len() == c.len_utf8() && text.starts_with(c)
+                                })
+                            })
+                    });
+                }
                 entries.truncate(SPAN_ENTRIES.max(cfg.max_alternatives));
                 if entries.is_empty() && seg.len() == 1 {
                     entries.push(Entry {
-                        text: seg[0].to_string(),
+                        text: picks[k].map_or_else(|| seg[0].to_string(), str::to_owned),
                         cost: cfg.unknown_syllable_cost,
                     });
                 }
@@ -882,13 +940,13 @@ impl RunCache {
         run: &[Span],
         lex: &dyn Lexicon,
         cfg: &DecodeConfig,
-        locks: &[Lock],
+        constraints: Constraints<'_>,
         lead: &str,
     ) -> Vec<Segment> {
         let items = run_items(run);
         let syls: Vec<Syllable> = items.iter().map(|x| x.0).collect();
         let max_len = lex.max_word_len();
-        let run_locks = map_locks(&items, locks);
+        let run_locks = map_locks(&items, constraints);
 
         let p = if self.max_len == max_len
             && self.locks == run_locks
@@ -932,27 +990,60 @@ fn joins_pending(syls: &[Syllable], from: usize, end: usize) -> bool {
     end - from > 1 && syls[end - 1].is_pending()
 }
 
-fn map_locks(items: &[(Syllable, usize, usize)], locks: &[Lock]) -> Vec<RunLock> {
-    let mut mapped: Vec<RunLock> = locks
+fn map_locks(items: &[(Syllable, usize, usize)], constraints: Constraints<'_>) -> Vec<RunLock> {
+    let map = |l: &Lock, pick: bool| {
+        let start = items.iter().position(|it| it.1 == l.raw.start)?;
+        let last = items.iter().position(|it| it.2 == l.raw.end)?;
+        (start <= last && (!pick || start == last)).then(|| RunLock {
+            start,
+            end: last + 1,
+            text: l.text.clone(),
+            pick,
+        })
+    };
+    let picks: Vec<_> = constraints
+        .picks
         .iter()
-        .filter_map(|l| {
-            let start = items.iter().position(|it| it.1 == l.raw.start)?;
-            let last = items.iter().position(|it| it.2 == l.raw.end)?;
-            (start <= last).then(|| RunLock {
-                start,
-                end: last + 1,
-                text: l.text.clone(),
-            })
+        .filter_map(|l| map(l, true))
+        .collect();
+    let mut mapped: Vec<_> = constraints
+        .locks
+        .iter()
+        .filter_map(|l| map(l, false))
+        .filter(|l| {
+            // Segmentation around a pick can change as the surrounding keys
+            // are parsed again. Only reuse a word lock if its text still
+            // agrees with the pick at the resulting syllable position.
+            picks
+                .iter()
+                .filter(|p| l.start <= p.start && p.start < l.end)
+                .all(|p| {
+                    l.text.chars().count() == l.end - l.start
+                        && l.text
+                            .chars()
+                            .nth(p.start - l.start)
+                            .is_some_and(|c| p.text.len() == c.len_utf8() && p.text.starts_with(c))
+                })
         })
         .collect();
     mapped.sort_by_key(|l| l.start);
 
-    let mut kept: Vec<RunLock> = Vec::with_capacity(mapped.len());
+    let mut kept: Vec<RunLock> = Vec::with_capacity(mapped.len() + picks.len());
     for l in mapped {
         if kept.last().is_none_or(|prev| l.start >= prev.end) {
             kept.push(l);
         }
     }
+    for pick in picks {
+        // A compatible word lock already enforces the pick.
+        if !kept
+            .iter()
+            .any(|l| l.start <= pick.start && pick.start < l.end)
+        {
+            kept.push(pick);
+        }
+    }
+    kept.sort_by_key(|l| l.start);
     kept
 }
 
@@ -1026,7 +1117,7 @@ fn run_nbest(
     run: &[Span],
     lex: &dyn Lexicon,
     cfg: &DecodeConfig,
-    locks: &[Lock],
+    constraints: Constraints<'_>,
     k: usize,
     before: Before,
     next: Option<&str>,
@@ -1034,7 +1125,7 @@ fn run_nbest(
 ) -> Vec<Path> {
     let items = run_items(run);
     let syls: Vec<Syllable> = items.iter().map(|x| x.0).collect();
-    let run_locks = map_locks(&items, locks);
+    let run_locks = map_locks(&items, constraints);
     let Some(slots) = slots else {
         let mut lattice = Lattice::default();
         lattice.extend(&syls, &run_locks, 0, lex, cfg, before);

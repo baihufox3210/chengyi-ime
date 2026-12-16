@@ -1243,20 +1243,21 @@ fn text_before_the_composition_steers_the_first_word() {
 }
 
 #[test]
-fn editing_one_char_keeps_word_bound() {
+fn editing_one_char_only_locks_the_selected_syllable() {
     let mut e = engine_with(LEX_WORD, EngineConfig::default());
     type_str(&mut e, "wu0 fu4");
     named(&mut e, NamedKey::Home);
     named(&mut e, NamedKey::Down);
     press(&mut e, KeyEvent::char('2'));
-    assert_eq!(segment_texts(&e), ["添氣"]);
+    assert_eq!(segment_texts(&e), ["添", "氣"]);
     assert!(e.ctxs[&CTX].segments[0].locked);
+    assert!(!e.ctxs[&CTX].segments[1].locked);
     assert_eq!(e.ctxs[&CTX].cursor, e.ctxs[&CTX].stops[1]);
 
     named(&mut e, NamedKey::End);
     named(&mut e, NamedKey::Down);
     press(&mut e, KeyEvent::char('2'));
-    assert_eq!(segment_texts(&e), ["添器"]);
+    assert_eq!(segment_texts(&e), ["添", "器"]);
     assert!(e.take_effects().iter().any(|f| matches!(
         f,
         Effect::CandidateChosen { zhuyin, chosen, .. } if zhuyin == "ㄑㄧˋ" && chosen == "器"
@@ -1280,6 +1281,8 @@ fn choosing_characters_that_form_a_new_word_learns_it() {
     named(&mut e, NamedKey::Home);
     named(&mut e, NamedKey::Down);
     press(&mut e, KeyEvent::char('2'));
+    named(&mut e, NamedKey::Down);
+    press(&mut e, KeyEvent::char('1'));
     e.take_effects();
     named(&mut e, NamedKey::Enter);
     assert_eq!(
@@ -1482,22 +1485,25 @@ fn llm_candidates_keep_locked_words() {
 }
 
 #[test]
-fn inserting_inside_a_bound_word_keeps_both_halves() {
+fn inserting_between_picks_keeps_both_picks() {
     let mut e = engine_with(LEX_WORD, EngineConfig::default());
     type_str(&mut e, "wu0 fu4");
     named(&mut e, NamedKey::Home);
     named(&mut e, NamedKey::Down);
     press(&mut e, KeyEvent::char('2'));
-    assert_eq!(segment_texts(&e), ["添氣"]);
+    named(&mut e, NamedKey::Down);
+    press(&mut e, KeyEvent::char('1'));
+    assert_eq!(segment_texts(&e), ["添", "氣"]);
     named(&mut e, NamedKey::Home);
     named(&mut e, NamedKey::Right);
     type_str(&mut e, "wu0 ");
     assert_eq!(e.composition(CTX), "添天氣");
     assert!(e.ctxs[&CTX].segments[0].locked);
+    assert_eq!(e.ctxs[&CTX].picks[1].raw(), 8..11);
 }
 
 #[test]
-fn deleting_inside_a_bound_word_keeps_the_rest() {
+fn deleting_an_unselected_character_keeps_the_pick() {
     let mut e = engine_with(LEX_WORD, EngineConfig::default());
     type_str(&mut e, "wu0 fu4");
     named(&mut e, NamedKey::Home);
@@ -1988,4 +1994,124 @@ fn choosing_an_earlier_word_lets_the_model_decide_the_later_words_again() {
     named(&mut e, NamedKey::Down);
     press(&mut e, KeyEvent::char('2'));
     assert_eq!(e.composition(CTX), "妳好");
+}
+
+const LEX_JIA_PICK: &str = "家	ㄐㄧㄚ	200
+加	ㄐㄧㄚ	100
+劇	ㄐㄩˋ	50
+具	ㄐㄩˋ	100
+家具	ㄐㄧㄚ ㄐㄩˋ	1000
+加具	ㄐㄧㄚ ㄐㄩˋ	600
+加劇	ㄐㄧㄚ ㄐㄩˋ	500
+";
+
+fn choose(e: &mut Engine, text: &str) {
+    let r = named(e, NamedKey::Down);
+    let index = candidate_items(&r).iter().position(|c| c == text).unwrap();
+    for _ in 0..index {
+        named(e, NamedKey::Down);
+    }
+    named(e, NamedKey::Enter);
+}
+
+#[test]
+fn changing_the_first_char_of_a_word_keeps_its_suffix_editable() {
+    let mut e = engine_with(LEX_JIA_PICK, EngineConfig::default());
+    type_str(&mut e, "ru8 rm4");
+    assert_eq!(segment_texts(&e), ["家具"]);
+    let stale = last_job(&mut e);
+    named(&mut e, NamedKey::Home);
+    choose(&mut e, "加");
+    assert_eq!(segment_texts(&e), ["加具"]);
+    assert!(
+        e.apply_llm(LlmResult {
+            best: Some(1),
+            ..LlmResult::empty(&stale)
+        })
+        .is_none()
+    );
+
+    let job = last_job(&mut e);
+    assert!(job.candidates.iter().all(|c| c.starts_with('加')));
+    assert!(!job.want_prediction);
+    let best = job
+        .candidates
+        .iter()
+        .position(|c| c == "加劇")
+        .expect("後半字仍可修正");
+    e.apply_llm(LlmResult {
+        best: Some(best),
+        ..LlmResult::empty(&job)
+    })
+    .unwrap();
+    assert_eq!(segment_texts(&e), ["加劇"]);
+    named(&mut e, NamedKey::Backspace);
+    assert_eq!(e.composition(CTX), "加具");
+}
+
+#[test]
+fn typing_after_a_pick_can_form_and_correct_a_longer_word() {
+    let mut e = engine_with(LEX_JIA_PICK, EngineConfig::default());
+    type_str(&mut e, "ru8 ");
+    choose(&mut e, "加");
+    type_str(&mut e, "rm");
+    assert_eq!(e.composition(CTX), "加rm");
+    assert_eq!(last_job(&mut e).candidates, ["加"]);
+    type_str(&mut e, "4");
+    assert_eq!(segment_texts(&e), ["加具"]);
+    pick_auto(&mut e, "加劇");
+    assert_eq!(segment_texts(&e), ["加劇"]);
+}
+
+#[test]
+fn accepting_a_pending_syllable_keeps_it_when_more_keys_arrive() {
+    let mut e = engine_with(LEX_JIA_PICK, EngineConfig::default());
+    type_str(&mut e, "ru8");
+    choose(&mut e, "加");
+    assert_eq!(last_job(&mut e).candidates, ["加"]);
+    type_str(&mut e, "rm4");
+    assert_eq!(segment_texts(&e), ["加具"]);
+    pick_auto(&mut e, "加劇");
+}
+
+#[test]
+fn the_model_can_fix_text_between_two_explicit_picks() {
+    let lexicon = format!("{LEX_JIA_PICK}{LEX_SPLIT}");
+    let mut e = engine_with(&lexicon, EngineConfig::default());
+    type_str(&mut e, "ru8 rm4su3");
+    choose(&mut e, "妳");
+    named(&mut e, NamedKey::Home);
+    choose(&mut e, "加");
+
+    let job = last_job(&mut e);
+    assert!(
+        job.candidates
+            .iter()
+            .all(|c| c.starts_with('加') && c.ends_with('妳'))
+    );
+    let best = job.candidates.iter().position(|c| c == "加劇妳").unwrap();
+    e.apply_llm(LlmResult {
+        best: Some(best),
+        ..LlmResult::empty(&job)
+    })
+    .unwrap();
+    assert_eq!(e.composition(CTX), "加劇妳");
+}
+
+#[test]
+fn the_open_candidate_list_stays_stable_and_escape_resumes_correction() {
+    let mut e = engine_with(LEX_SPLIT, EngineConfig::default());
+    type_str(&mut e, "su3cl3");
+    let job = last_job(&mut e);
+    let best = job.candidates.iter().position(|c| c == "你郝").unwrap();
+    let res = LlmResult {
+        best: Some(best),
+        ..LlmResult::empty(&job)
+    };
+    named(&mut e, NamedKey::Down);
+    assert!(e.apply_llm(res.clone()).is_none());
+    assert_eq!(e.composition(CTX), "你好");
+    named(&mut e, NamedKey::Escape);
+    assert!(e.apply_llm(res).is_none());
+    pick_auto(&mut e, "你郝");
 }

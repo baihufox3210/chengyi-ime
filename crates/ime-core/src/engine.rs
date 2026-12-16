@@ -1,5 +1,7 @@
 use crate::context::ContextBuffer;
-use crate::decoder::{Before, Candidate, DecodeConfig, Decoder, Lock, SegKind, Segment};
+use crate::decoder::{
+    Before, Candidate, Constraints, DecodeConfig, Decoder, Lock, SegKind, Segment,
+};
 use crate::english;
 use crate::keymap::Keymap;
 use crate::lexicon::{EnglishLexicon, Lexicon, bigram_after, bigram_before, context_tail};
@@ -7,7 +9,7 @@ use crate::llm::{CompletionHint, LlmJob, LlmResult};
 use crate::phrases::PhraseBook;
 use crate::privacy;
 use crate::punct;
-use crate::segment::{Costs, Span, SpanKind, segment};
+use crate::segment::{Costs, Span, SpanKind, segment_with_pins};
 use crate::{LangHint, RawKey};
 use ime_protocol::{
     Action, CtxId, KeyEvent, NamedKey, PreeditSeg, Response, ShellMsg, caps, mods, style,
@@ -308,7 +310,7 @@ impl Engine {
     }
 
     fn can_apply_llm(enabled: bool, s: &CtxState, generation: u64) -> bool {
-        enabled && generation == s.generation && s.record() && !s.raw.is_empty()
+        enabled && generation == s.generation && s.record() && !s.raw.is_empty() && s.cand.is_none()
     }
 
     pub fn snapshot_llm(&self, request: LlmRequest) -> Option<LlmPreparation> {
@@ -325,6 +327,7 @@ impl Engine {
                 cursor: s.cursor,
                 spans: s.spans.clone(),
                 overrides: s.overrides.clone(),
+                picks: s.picks.clone(),
                 segments: s.segments.clone(),
                 generation: s.generation,
                 context: s.context.clone(),
@@ -718,6 +721,7 @@ impl Engine {
         let items = Self::cands_at_cursor(s, &*self.lex, &self.en);
         if !items.is_empty() {
             s.cand = Some(CandMode { items, selected: 0 });
+            s.ghost = None;
         }
         self.render(ctx)
     }
@@ -733,7 +737,7 @@ impl Engine {
         let pick = match (key.named, key.ch) {
             (NamedKey::Escape, _) => {
                 s.cand = None;
-                return eat(self.render(ctx));
+                return eat(self.refresh(ctx, false));
             }
             (NamedKey::Down, _) => {
                 cm.selected = (cm.selected + 1).min(last);
@@ -775,23 +779,12 @@ impl Engine {
         let Some(c) = pick else {
             return eat(vec![]);
         };
-        let (range, text) = s.bind_into_word(&c);
-        if c.syllables == 0 && !s.segments.iter().any(|g| g.raw == range) {
-            for k in &mut s.raw[range.clone()] {
-                k.hint = LangHint::En;
-            }
+        if !s.pick(&c) {
+            return eat(vec![]);
         }
-        s.clear_overlapping(&range, false);
+        s.clear_overlapping(&c.raw, false);
         s.overrides
-            .retain(|&(b, _), o| !(o.auto && !o.locked && b >= range.end));
-        s.overrides.insert(
-            (range.start, range.end),
-            Override {
-                text,
-                locked: true,
-                auto: false,
-            },
-        );
+            .retain(|&(b, _), o| !(o.auto && !o.locked && b >= c.raw.end));
         s.cursor = c.raw.end;
         s.cand = None;
         s.last_auto = None;
@@ -838,6 +831,7 @@ impl Engine {
             k.hint = hint;
         }
         s.clear_overlapping(&range, false);
+        s.clear_picks(&range);
         s.last_auto = None;
         let (program, record) = s.meta();
         self.effects.push(Effect::LangToggled {
@@ -932,7 +926,7 @@ impl Engine {
     /// follows, keeping 從 would force the much costlier 從新 over 重新. Edits the user made (locked)
     /// are always kept, and the other edits stay so that a joint edit (上千｜名 → 上｜簽名) is not
     /// undone piece by piece.
-    fn drop_absorbed_auto(s: &mut CtxState, spans: &[Span], lex: &dyn Lexicon) {
+    fn drop_absorbed_auto(s: &mut CtxState, spans: &[Span], lex: &dyn Lexicon, picks: &[Lock]) {
         let mut autos: Vec<_> = s
             .overrides
             .iter()
@@ -958,7 +952,7 @@ impl Engine {
         let mut moves = Vec::new();
         for (order, (b, e)) in autos {
             let o = &s.overrides[&(b, e)];
-            let base: Vec<Lock> = s
+            let mut base: Vec<Lock> = s
                 .overrides
                 .iter()
                 .filter(|&(&k, x)| x.locked || (x.auto && k != (b, e)))
@@ -967,9 +961,16 @@ impl Engine {
                     text: x.text.clone(),
                 })
                 .collect();
-            let nbest = s
-                .decoder
-                .nbest_scored_cached(spans, lex, &base, ABSORB_NBEST);
+            base.extend(s.literal_picks());
+            let nbest = s.decoder.nbest_scored_cached(
+                spans,
+                lex,
+                Constraints {
+                    locks: &base,
+                    picks,
+                },
+                ABSORB_NBEST,
+            );
             let Some((free_cost, free)) = nbest.first() else {
                 continue;
             };
@@ -999,7 +1000,15 @@ impl Engine {
                 });
                 let (cost, _) = s
                     .decoder
-                    .nbest_scored_cached(spans, lex, &locks, 1)
+                    .nbest_scored_cached(
+                        spans,
+                        lex,
+                        Constraints {
+                            locks: &locks,
+                            picks,
+                        },
+                        1,
+                    )
                     .into_iter()
                     .next()?;
                 Some((cost, b..e, o.text.clone()))
@@ -1033,22 +1042,45 @@ impl Engine {
         en: &EnglishLexicon,
         costs: &Costs,
     ) {
-        let spans = segment(&s.raw, km, lex, en, costs);
+        let spans = segment_with_pins(&s.raw, km, lex, en, costs, s.picks.iter().map(|p| &p.span));
         s.decoder.set_lead(context_tail(s.context.text()));
-        Self::drop_absorbed_auto(s, &spans, lex);
-        let locks = s.locks(true);
-        let mut segs = s.decoder.decode(&spans, lex, &locks);
+        let picks = s.character_picks();
+        Self::drop_absorbed_auto(s, &spans, lex, &picks);
+        let locks = s.locks();
+        let mut segs = s.decoder.decode_constrained(
+            &spans,
+            lex,
+            Constraints {
+                locks: &locks,
+                picks: &picks,
+            },
+        );
         let mut before = s.context.text().to_string();
         for g in &mut segs {
-            if let Some(o) = s.overrides.get(&(g.raw.start, g.raw.end)) {
+            let mut confirmed = 0;
+            for p in s
+                .picks
+                .iter()
+                .filter(|p| g.raw.start <= p.span.start && p.span.end <= g.raw.end)
+            {
+                confirmed += p.raw().len();
+                if p.span.end == g.raw.end {
+                    g.pending = false;
+                }
+            }
+            if (g.kind == SegKind::En || g.locked)
+                && let Some(o) = s.overrides.get(&(g.raw.start, g.raw.end))
+            {
                 g.text = o.text.clone();
                 g.locked = o.locked;
                 g.auto_corrected = o.auto;
             } else if g.kind == SegKind::En
+                && confirmed == 0
                 && let Some(t) = english::auto_case(&g.text, &before)
             {
                 g.text = t;
             }
+            g.locked |= confirmed == g.raw.len();
             before.push_str(&s.seg_text(g));
         }
         s.segments = segs;
@@ -1517,6 +1549,14 @@ impl Engine {
             .filter(|((b, _), _)| *b >= cut)
             .map(|((b, e), o)| ((b - cut, e - cut), o))
             .collect();
+        s.picks.retain_mut(|p| {
+            if p.span.start < cut {
+                return false;
+            }
+            p.span.start -= cut;
+            p.span.end -= cut;
+            true
+        });
         s.segments.drain(..n);
         for g in &mut s.segments {
             g.raw = g.raw.start - cut..g.raw.end - cut;
@@ -1554,6 +1594,7 @@ impl Engine {
         s.stops.clear();
         s.spans.clear();
         s.overrides.clear();
+        s.picks.clear();
         s.segments.clear();
         s.cand = None;
         s.ghost = None;

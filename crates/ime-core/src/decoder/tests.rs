@@ -321,11 +321,14 @@ fn nbest_cache_matches_fresh_with_changing_locks_and_spans() {
         text: "二三".into(),
     }];
 
-    let first = dec.nbest_scored_cached(&spans, &counting, &locks, 4);
+    let first = dec.nbest_scored_cached(&spans, &counting, Constraints::words(&locks), 4);
     assert_eq!(first, dec.nbest_scored(&spans, &counting, &locks, 4));
-    dec.nbest_scored_cached(&spans, &counting, &[], 4);
+    dec.nbest_scored_cached(&spans, &counting, Constraints::words(&[]), 4);
     counting.take();
-    assert_eq!(dec.nbest_scored_cached(&spans, &counting, &locks, 4), first);
+    assert_eq!(
+        dec.nbest_scored_cached(&spans, &counting, Constraints::words(&locks), 4),
+        first
+    );
     assert_eq!(counting.take(), 0);
 
     for i in 0..=NBEST_SLOTS {
@@ -334,16 +337,48 @@ fn nbest_cache_matches_fresh_with_changing_locks_and_spans() {
             text: format!("二三{i}"),
         }];
         assert_eq!(
-            dec.nbest_scored_cached(&spans, &counting, &locks, 4),
+            dec.nbest_scored_cached(&spans, &counting, Constraints::words(&locks), 4),
             dec.nbest_scored(&spans, &counting, &locks, 4),
         );
     }
 
     let spans = zh_run(&["ㄧˉ", "ㄦˋ", "ㄦˋ"]);
     assert_eq!(
-        dec.nbest_scored_cached(&spans, &counting, &locks, 1),
+        dec.nbest_scored_cached(&spans, &counting, Constraints::words(&locks), 1),
         dec.nbest_scored(&spans, &counting, &locks, 1),
     );
+}
+
+#[test]
+fn changing_picks_rebuilds_the_cached_lattice_and_takes_priority_over_word_locks() {
+    let lex = lex("家具\tㄐㄧㄚ ㄐㄩˋ\t100\n加劇\tㄐㄧㄚ ㄐㄩˋ\t100\n");
+    let spans = zh_run(&["ㄐㄧㄚˉ", "ㄐㄩˋ"]);
+    let locks = [Lock {
+        raw: 0..2,
+        text: "家具".into(),
+    }];
+    let mut dec = Decoder::default();
+
+    for (pick, expected, locked) in [
+        ("家", "家具", true),
+        ("加", "加劇", false),
+        ("家", "家具", true),
+    ] {
+        let picks = [Lock {
+            raw: 0..1,
+            text: pick.into(),
+        }];
+        let constraints = Constraints {
+            locks: &locks,
+            picks: &picks,
+        };
+        let one = dec.decode_constrained(&spans, &lex, constraints);
+        let nbest = dec.nbest_scored_cached(&spans, &lex, constraints, 1);
+        assert_eq!(texts(&one), [expected]);
+        assert_eq!(texts(&nbest[0].1), [expected]);
+        assert_eq!(one[0].locked, locked);
+        assert_eq!(nbest[0].1[0].locked, locked);
+    }
 }
 
 #[test]
@@ -353,13 +388,13 @@ fn nbest_cache_is_invalidated_with_lexicon_or_config_changes() {
     let spans = zh_run(&["ㄍㄢˇ"]);
     let mut dec = Decoder::default();
     assert_eq!(
-        dec.nbest_scored_cached(&spans, &original, &[], 1)[0].1[0].text,
+        dec.nbest_scored_cached(&spans, &original, Constraints::words(&[]), 1)[0].1[0].text,
         "感"
     );
 
     dec.invalidate();
     assert_eq!(
-        dec.nbest_scored_cached(&spans, &replacement, &[], 1)[0].1[0].text,
+        dec.nbest_scored_cached(&spans, &replacement, Constraints::words(&[]), 1)[0].1[0].text,
         "敢",
     );
 
@@ -368,7 +403,7 @@ fn nbest_cache_is_invalidated_with_lexicon_or_config_changes() {
         ..Default::default()
     });
     assert_eq!(
-        dec.nbest_scored_cached(&spans, &replacement, &[], 1),
+        dec.nbest_scored_cached(&spans, &replacement, Constraints::words(&[]), 1),
         dec.nbest_scored(&spans, &replacement, &[], 1),
     );
 }

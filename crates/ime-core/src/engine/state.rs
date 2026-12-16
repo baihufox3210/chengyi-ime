@@ -8,6 +8,18 @@ pub(super) struct Override {
 }
 
 #[derive(Debug, Clone)]
+pub(super) struct Pick {
+    pub(super) span: Span,
+    pub(super) text: String,
+}
+
+impl Pick {
+    pub(super) fn raw(&self) -> Range<usize> {
+        self.span.start..self.span.end
+    }
+}
+
+#[derive(Debug, Clone)]
 pub(super) struct CandMode {
     pub(super) items: Vec<Candidate>,
     pub(super) selected: usize,
@@ -33,6 +45,7 @@ pub(super) struct CtxState {
     pub(super) cursor: usize,
     pub(super) stops: Vec<usize>,
     pub(super) spans: Vec<Span>,
+    pub(super) picks: Vec<Pick>,
     pub(super) overrides: HashMap<(usize, usize), Override>,
     pub(super) segments: Vec<Segment>,
     pub(super) generation: u64,
@@ -152,14 +165,14 @@ impl CtxState {
 
     pub(super) fn insert_key(&mut self, key: RawKey) {
         let at = self.cursor;
-        self.reshape_overrides(at, at, 1);
+        self.reshape_choices(at, at, 1);
         self.raw.insert(at, key);
         self.cursor += 1;
     }
 
     pub(super) fn remove_keys(&mut self, r: Range<usize>) {
         let n = r.len();
-        self.reshape_overrides(r.start, r.end, -(n as isize));
+        self.reshape_choices(r.start, r.end, -(n as isize));
         self.raw.drain(r.clone());
         if self.cursor >= r.end {
             self.cursor -= n;
@@ -197,13 +210,24 @@ impl CtxState {
             })
     }
 
-    pub(super) fn reshape_overrides(&mut self, lo: usize, hi: usize, delta: isize) {
+    fn reshape_choices(&mut self, lo: usize, hi: usize, delta: isize) {
         let shift = |(b, e): (usize, usize)| {
             (
                 b.checked_add_signed(delta).unwrap(),
                 e.checked_add_signed(delta).unwrap(),
             )
         };
+        // Picks move with their keys and are released when an edit touches those keys.
+        self.picks.retain_mut(|pick| {
+            if pick.span.end <= lo {
+                true
+            } else if pick.span.start >= hi {
+                (pick.span.start, pick.span.end) = shift((pick.span.start, pick.span.end));
+                true
+            } else {
+                false
+            }
+        });
         for ((b, e), o) in std::mem::take(&mut self.overrides) {
             if e <= lo {
                 self.overrides.insert((b, e), o);
@@ -276,15 +300,25 @@ impl CtxState {
             .unwrap_or(self.raw.len())
     }
 
-    pub(super) fn locks(&self, include_auto: bool) -> Vec<Lock> {
+    pub(super) fn locks(&self) -> Vec<Lock> {
         self.overrides
             .iter()
-            .filter(|(_, o)| include_auto || o.locked)
             .map(|(&(b, e), o)| Lock {
                 raw: b..e,
                 text: o.text.clone(),
             })
+            .chain(self.literal_picks())
             .collect()
+    }
+
+    pub(super) fn literal_picks(&self) -> impl Iterator<Item = Lock> + '_ {
+        self.picks
+            .iter()
+            .filter(|p| matches!(p.span.kind, SpanKind::Zhuyin(_)) && is_zhuyin_text(&p.text))
+            .map(|p| Lock {
+                raw: p.raw(),
+                text: p.text.clone(),
+            })
     }
 
     pub(super) fn clear_overlapping(&mut self, r: &Range<usize>, keep_locked: bool) {
@@ -329,29 +363,48 @@ impl CtxState {
             .join(" ")
     }
 
-    pub(super) fn bind_into_word(&self, c: &Candidate) -> (Range<usize>, String) {
-        let fallback = (c.raw.clone(), c.text.clone());
-        let Some(g) = self.segments.iter().find(|g| {
-            g.kind == SegKind::Zh
-                && !g.pending
-                && g.raw.start <= c.raw.start
-                && c.raw.end <= g.raw.end
-                && g.raw != c.raw
-        }) else {
-            return fallback;
-        };
-        let chars: Vec<char> = g.text.chars().collect();
-        if chars.len() != g.syllables.len() || c.text.chars().count() != c.syllables {
-            return fallback;
-        }
-        let off = self
+    pub(super) fn pick(&mut self, candidate: &Candidate) -> bool {
+        let kind = if candidate.syllables == 0 {
+            SpanKind::English(candidate.text.clone())
+        } else if let Some(span) = self
             .zh_spans()
-            .filter(|sp| sp.start >= g.raw.start && sp.end <= c.raw.start)
-            .count();
-        let mut text: String = chars[..off].iter().collect();
-        text.push_str(&c.text);
-        text.extend(&chars[off + c.syllables..]);
-        (g.raw.clone(), text)
+            .find(|sp| sp.start == candidate.raw.start && sp.end == candidate.raw.end)
+        {
+            span.kind.clone()
+        } else {
+            return false;
+        };
+        self.clear_picks(&candidate.raw);
+        let at = self
+            .picks
+            .partition_point(|p| p.span.start < candidate.raw.start);
+        self.picks.insert(
+            at,
+            Pick {
+                span: Span {
+                    start: candidate.raw.start,
+                    end: candidate.raw.end,
+                    kind,
+                },
+                text: candidate.text.clone(),
+            },
+        );
+        true
+    }
+
+    pub(super) fn clear_picks(&mut self, range: &Range<usize>) {
+        self.picks.retain(|p| !overlaps(&p.raw(), range));
+    }
+
+    pub(super) fn character_picks(&self) -> Vec<Lock> {
+        self.picks
+            .iter()
+            .filter(|p| matches!(p.span.kind, SpanKind::Zhuyin(_)) && !is_zhuyin_text(&p.text))
+            .map(|p| Lock {
+                raw: p.raw(),
+                text: p.text.clone(),
+            })
+            .collect()
     }
 
     pub(super) fn seg_before_cursor(&self, pred: impl Fn(&Segment) -> bool) -> Option<usize> {

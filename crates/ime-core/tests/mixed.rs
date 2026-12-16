@@ -326,5 +326,5 @@ fn committed_words_follow_the_chosen_text() {
         })
         .unwrap();
     assert_eq!(text, "妳好 docker");
-    assert_eq!(words, ["妳好"]);
+    assert_eq!(words, ["妳", "好"]);
 }

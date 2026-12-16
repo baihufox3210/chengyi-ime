@@ -335,6 +335,19 @@ pub fn segment(
     en: &EnglishLexicon,
     costs: &Costs,
 ) -> Vec<Span> {
+    segment_with_pins(raw, km, zh, en, costs, std::iter::empty())
+}
+
+/// Keep the raw span of each manual pick intact while parsing the surrounding keys.
+pub(crate) fn segment_with_pins<'a>(
+    raw: &[RawKey],
+    km: &dyn Keymap,
+    zh: &dyn Lexicon,
+    en: &EnglishLexicon,
+    costs: &Costs,
+    pins: impl Iterator<Item = &'a Span>,
+) -> Vec<Span> {
+    let mut pins = pins.peekable();
     let n = raw.len();
     let mut lat = Lattice::new(n);
     let mut toned = Vec::new();
@@ -343,6 +356,14 @@ pub fn segment(
         let Some(base) = lat.best[i] else {
             continue;
         };
+        if let Some(pin) = pins.peek()
+            && pin.start == i
+        {
+            lat.relax(base, i, pin.end, 0.0, || pin.kind.clone());
+            pins.next();
+            continue;
+        }
+        let raw = &raw[..pins.peek().map_or(n, |pin| pin.start)];
         let k = raw[i];
 
         if k.hint != LangHint::En
@@ -398,13 +419,16 @@ pub fn segment(
             _ => 0.0,
         };
         if k.ch.is_ascii_digit() {
-            let limit = i.saturating_add(costs.max_en_word).saturating_add(1).min(n);
+            let limit = i
+                .saturating_add(costs.max_en_word)
+                .saturating_add(1)
+                .min(raw.len());
             toned_reach(raw, i, limit, km, &mut toned);
         }
         let mut word = String::new();
         let mut chars = 0usize;
         let mut all_digit = true;
-        for j in i..n {
+        for j in i..raw.len() {
             let kj = raw[j];
             if kj.ch == ' '
                 || !kj.ch.is_ascii()

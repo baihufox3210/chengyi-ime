@@ -25,18 +25,27 @@ fn before_window(s: &CtxState, i: usize) -> Before<'_> {
     }
 }
 
+fn fixed_word(s: &CtxState, g: &Segment) -> bool {
+    g.locked
+        && (is_zhuyin_text(&g.text)
+            || s.overrides
+                .get(&(g.raw.start, g.raw.end))
+                .is_some_and(|o| o.locked && o.text == g.text))
+}
+
 fn after_window(s: &CtxState, j: usize) -> Option<&str> {
     match s.segments.get(j + 1) {
         None => Some(BOUNDARY),
         Some(g) if g.kind != SegKind::Zh => Some(BOUNDARY),
-        Some(g) if g.locked || g.auto_corrected => None,
+        Some(g) if g.auto_corrected || fixed_word(s, g) => None,
         Some(g) => Some(g.text.as_str()),
     }
 }
 
 pub(super) fn window_edits(s: &CtxState, lex: &dyn Lexicon, parts: &[String]) -> Vec<WindowEdit> {
     let segs = &s.segments;
-    let editable = |g: &Segment| g.kind == SegKind::Zh && !g.pending && !g.locked;
+    let picks = s.character_picks();
+    let editable = |g: &Segment| g.kind == SegKind::Zh && !g.pending && !fixed_word(s, g);
     let mut out: Vec<WindowEdit> = Vec::new();
     for i in 0..segs.len() {
         let mut ends = Vec::new();
@@ -59,7 +68,7 @@ pub(super) fn window_edits(s: &CtxState, lex: &dyn Lexicon, parts: &[String]) ->
         let end = s.spans.partition_point(|sp| sp.end <= raw.end);
         let spans = &s.spans[start..end];
         let before = before_window(s, i);
-        let prefixes = s.decoder.prefixes(spans, lex, before);
+        let prefixes = s.decoder.prefixes_with_picks(spans, lex, before, &picks);
         for (j, syllables) in ends {
             let next = after_window(s, j);
             let paths = prefixes.nbest(syllables, WINDOW_NBEST, next);
