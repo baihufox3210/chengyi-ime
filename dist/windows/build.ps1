@@ -2,6 +2,7 @@
 param(
     [ValidateSet('x64', 'ARM64')][string]$Architecture = 'x64',
     [ValidateSet('CPU', 'Vulkan')][string]$Backend = 'CPU',
+    [string]$Generator,
     [string]$QtRoot,
     [string]$Lexicon,
     [string]$English,
@@ -19,6 +20,7 @@ $buildRoot = Join-Path $root "build/windows-$Architecture"
 $stage = Join-Path $buildRoot ('package-' + [Guid]::NewGuid().ToString('N'))
 $rustTarget = if ($Architecture -eq 'ARM64') { 'aarch64-pc-windows-msvc' } else { 'x86_64-pc-windows-msvc' }
 $feature = if ($Backend -eq 'Vulkan') { 'vulkan' } else { 'llama' }
+$generatorArgs = if ($Generator) { @('-G', $Generator) } else { @() }
 
 function Invoke-Native {
     param([string]$Program, [string[]]$Arguments)
@@ -30,7 +32,7 @@ function Build-Tsf {
     param([string]$Platform, [string]$Target, [string]$Destination)
     $dir = Join-Path $buildRoot "tsf-$Platform"
     Invoke-Native rustup @('target', 'add', $Target)
-    Invoke-Native cmake @('-S', "$root/shells/windows-tsf", '-B', $dir, '-G', 'Visual Studio 17 2022', '-A', $Platform, '-DBUILD_TESTING=OFF')
+    Invoke-Native cmake (@('-S', "$root/shells/windows-tsf", '-B', $dir, '-A', $Platform, '-DBUILD_TESTING=OFF') + $generatorArgs)
     Invoke-Native cmake @('--build', $dir, '--config', 'Release')
     Copy-Item -LiteralPath "$dir/Release/chengyi-tsf.dll" -Destination $Destination
 }
@@ -77,8 +79,8 @@ try {
     if ($QtRoot) {
         $QtRoot = (Resolve-Path $QtRoot).Path
         $manager = Join-Path $buildRoot 'manager'
-        Invoke-Native cmake @('-S', "$root/shells/manager", '-B', $manager, '-G', 'Visual Studio 17 2022',
-            '-A', $Architecture, "-DCMAKE_PREFIX_PATH=$QtRoot")
+        Invoke-Native cmake (@('-S', "$root/shells/manager", '-B', $manager,
+            '-A', $Architecture, "-DCMAKE_PREFIX_PATH=$QtRoot") + $generatorArgs)
         Invoke-Native cmake @('--build', $manager, '--config', 'Release')
         Invoke-Native cmake @('--install', $manager, '--config', 'Release', '--prefix', $stage)
         Invoke-Native "$QtRoot/bin/windeployqt.exe" @('--release', '--no-compiler-runtime',

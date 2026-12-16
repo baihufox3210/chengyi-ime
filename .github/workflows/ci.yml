@@ -48,6 +48,7 @@ jobs:
 
   windows-tsf:
     strategy:
+      fail-fast: false
       matrix:
         include:
           - runner: windows-2022
@@ -66,7 +67,7 @@ jobs:
         with:
           targets: ${{ matrix.target }}
       - run: cargo test --locked --target ${{ matrix.target }} -p ime-platform -p ime-daemon -p ime-windows-frontend
-      - run: cmake -S shells/windows-tsf -B build/windows-tsf -G "Visual Studio 17 2022" -A ${{ matrix.platform }}
+      - run: cmake -S shells/windows-tsf -B build/windows-tsf -A ${{ matrix.platform }}
       - run: cmake --build build/windows-tsf --config Release
       - run: ctest --test-dir build/windows-tsf -C Release --output-on-failure
       - run: cargo build --locked --target ${{ matrix.target }} -p ime-daemon
