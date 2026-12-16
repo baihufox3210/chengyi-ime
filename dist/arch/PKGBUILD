@@ -41,11 +41,19 @@ _env() {
   cd "$_root"
   export CARGO_TARGET_DIR="$srcdir/target"
   export RUSTFLAGS="$RUSTFLAGS -C target-cpu=$_march"
-  export CFLAGS="${CFLAGS//-march=x86-64/-march=$_march}"
-  export CXXFLAGS="${CXXFLAGS//-march=x86-64/-march=$_march}"
+  local variable flags march_pattern='(^|[[:space:]])-march=[^[:space:]]+'
+  for variable in CFLAGS CXXFLAGS; do
+    flags=${!variable}
+    if [[ $flags =~ $march_pattern ]]; then
+      flags=${flags/"${BASH_REMATCH[0]}"/"${BASH_REMATCH[1]}-march=$_march"}
+    else
+      flags="${flags:+$flags }-march=$_march"
+    fi
+    export "$variable=$flags"
+  done
 }
 
-build() {
+build() (
   _env
   cargo build --release --locked -p ime-daemon --features llama
   cargo build --release --locked -p ime-cli
@@ -56,7 +64,7 @@ build() {
     -DCMAKE_INSTALL_PREFIX=/usr -DCMAKE_BUILD_TYPE=Release
   cmake --build "$srcdir/build-manager"
   prepare_data
-}
+)
 
 prepare_data() {
   python3 -I scripts/convert_english.py "$srcdir/en_50k-${_freqwords:0:7}.txt" >"$srcdir/english.txt"
@@ -83,10 +91,10 @@ check_data() (
     cargo test --release --locked -p ime-predictor --features llama -- --ignored --test-threads=1
 )
 
-check() {
+check() (
   _env
   cargo test --release --locked --workspace && check_data
-}
+)
 
 package() {
   cd "$_root"
