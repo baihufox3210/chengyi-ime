@@ -11,7 +11,7 @@ $startupLink = Join-Path ([Environment]::GetFolderPath('Startup')) 'Chengyi IME.
 
 function Register-Dll {
     param([string]$HostExe, [string]$Dll, [string[]]$Options)
-    $process = Start-Process -FilePath $HostExe -ArgumentList (@('/s') + $Options + ('"' + $Dll + '"')) -Wait -PassThru
+    $process = Start-Process -FilePath $HostExe -ArgumentList (@('/s') + @($Options | Where-Object { $_ }) + ('"' + $Dll + '"')) -Wait -PassThru
     if ($process.ExitCode -ne 0) { throw "Registration failed for $Dll (code $($process.ExitCode))" }
 }
 
@@ -56,7 +56,7 @@ if ($Action -eq 'Install') {
 }
 $native = Join-Path $InstallDir 'chengyi-tsf.dll'
 $x86 = Join-Path $InstallDir 'x86/chengyi-tsf.dll'
-$nativeMode = if ($manifest.arm64x) { @('/n', '/i:arm64x') } else { @() }
+$nativeMode = @(if ($manifest.arm64x) { '/n', '/i:arm64x' })
 
 if ($Action -eq 'Unregister') {
     Register-Dll $x86Regsvr $x86 @('/u', '/n', '/i:com-only')

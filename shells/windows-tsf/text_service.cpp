@@ -77,6 +77,21 @@ bool compartmentOn(IUnknown *object, REFGUID guid) {
     return on;
 }
 
+// Legacy (IMM32) apps only route keys to a TIP whose keyboard is marked open.
+void openKeyboard(ITfThreadMgr *manager, TfClientId client) {
+    ComPtr<ITfCompartmentMgr> compartments;
+    ComPtr<ITfCompartment> open;
+    if (compartmentOn(manager, GUID_COMPARTMENT_KEYBOARD_OPENCLOSE) ||
+        FAILED(manager->QueryInterface(IID_PPV_ARGS(compartments.GetAddressOf()))) ||
+        FAILED(compartments->GetCompartment(GUID_COMPARTMENT_KEYBOARD_OPENCLOSE, open.GetAddressOf()))) {
+        return;
+    }
+    VARIANT value{};
+    value.vt = VT_I4;
+    value.lVal = TRUE;
+    open->SetValue(client, &value);
+}
+
 bool passwordScope(ITfContext *context, TfEditCookie cookie) {
     TF_SELECTION selection{};
     ULONG count = 0;
@@ -319,7 +334,7 @@ public:
     }
 
     HRESULT STDMETHODCALLTYPE ActivateEx(ITfThreadMgr *manager, TfClientId client, DWORD flags) override {
-        if (flags & (TF_TMF_SECUREMODE | TF_TMF_COMLESS)) {
+        if (flags & TF_TMF_SECUREMODE) {
             return S_OK;
         }
         if (!manager || manager_) return E_UNEXPECTED;
@@ -354,6 +369,7 @@ public:
             hr = keys->AdviseKeyEventSink(client_, static_cast<ITfKeyEventSink *>(this), TRUE);
             keySink_ = SUCCEEDED(hr);
         }
+        if (SUCCEEDED(hr)) openKeyboard(manager, client_);
         if (FAILED(hr)) Deactivate();
         return hr;
     }
