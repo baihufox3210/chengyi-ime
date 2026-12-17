@@ -13,8 +13,10 @@ $keys = @{
 }
 
 try {
-    $p = Start-Process -FilePath $Installer -Wait -PassThru -ArgumentList @(
+    # The installer leaves the daemon running, so wait for the installer alone, not its process tree.
+    $p = Start-Process -FilePath $Installer -PassThru -ArgumentList @(
         '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', ('/DIR="' + $dir + '"'), ('/LOG="' + $log + '"'))
+    if (!$p.WaitForExit(600000)) { throw 'The installer did not finish in 10 minutes.' }
     if ($p.ExitCode -ne 0) { throw "The installer exited with code $($p.ExitCode)." }
     foreach ($name in $keys.Keys) {
         if (!(Test-Path -LiteralPath $keys[$name])) { throw "The installer did not register the $name." }
@@ -26,8 +28,9 @@ try {
     if (!(Test-Path -LiteralPath (Join-Path $dir 'chengyi-ime-daemon.exe'))) { throw 'The daemon was not installed.' }
     Write-Host 'Installed the package silently and registered both TSF DLLs.'
 
-    $p = Start-Process -FilePath (Join-Path $dir 'unins000.exe') -Wait -PassThru `
+    $p = Start-Process -FilePath (Join-Path $dir 'unins000.exe') -PassThru `
         -ArgumentList @('/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART')
+    if (!$p.WaitForExit(600000)) { throw 'The uninstaller did not finish in 10 minutes.' }
     if ($p.ExitCode -ne 0) { throw "The uninstaller exited with code $($p.ExitCode)." }
     $deadline = [DateTime]::UtcNow.AddSeconds(120)
     while ((Test-Path -LiteralPath $keys['native COM server']) -and [DateTime]::UtcNow -lt $deadline) {
