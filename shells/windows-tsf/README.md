@@ -6,7 +6,9 @@ Windows 11 使用 TSF 輸入法。桌面應用程式透過每使用者的本機 
 
 從 [GitHub Release](https://github.com/baihufox3210/chengyi-ime/releases/tag/windows-v1.4.0-preview.1) 下載 ZIP 和 `SHA256SUMS`。用 PowerShell 執行 `Get-FileHash .\chengyi-ime-1.4.0-windows-x64-preview.zip` 並核對 SHA-256。這是未簽署的預覽版。若 Windows 封鎖已核對的 ZIP，可在 ZIP 的內容視窗選擇「解除封鎖」再解壓縮。
 
-安裝 [Microsoft Visual C++ v14 Redistributable](https://learn.microsoft.com/en-us/cpp/windows/latest-supported-vc-redist/) 的 x64 與 x86 版本，然後依下方的安裝步驟執行 `setup.ps1`。
+之後的預覽版另附單一安裝檔 `chengyi-ime-<版本>-windows-x64-setup.exe`，同樣列在 `SHA256SUMS`。執行後會一次完成全部步驟：安裝 Microsoft Visual C++ 執行階段（x64 與 x86）、複製檔案、註冊兩個 TSF DLL、把「澄意注音」加入目前使用者的鍵盤清單、設定登入時啟動 daemon 並立即啟動。解除安裝可從 Windows 的「已安裝的應用程式」移除。
+
+使用 ZIP 時，先安裝 [Microsoft Visual C++ v14 Redistributable](https://learn.microsoft.com/en-us/cpp/windows/latest-supported-vc-redist/) 的 x64 與 x86 版本，然後依下方的安裝步驟執行 `setup.ps1`。
 
 ## 建置套件
 
@@ -24,7 +26,9 @@ x64 套件同時編譯 x86 DLL，供 32 位元應用程式使用。ARM64 套件�
 
 ## 安裝與驗證
 
-解壓縮 ZIP 或使用建置腳本取得套件目錄。在該目錄開啟原生 **64 位元系統管理員 PowerShell** 後執行：
+使用安裝檔時只需執行它，再跳到下方切換輸入法的測試。安裝檔由 `dist\windows\build-installer.ps1 -Stage <套件目錄> -Version <版本> -OutputDir <輸出目錄>` 以 Inno Setup 6 產生。
+
+使用 ZIP 時，解壓縮 ZIP 或使用建置腳本取得套件目錄。在該目錄開啟原生 **64 位元系統管理員 PowerShell** 後執行：
 
 ```powershell
 Set-ExecutionPolicy -Scope Process RemoteSigned

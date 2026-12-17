@@ -132,9 +132,16 @@ jobs:
           $hash = (Get-FileHash -LiteralPath $zip -Algorithm SHA256).Hash.ToLowerInvariant()
           "$hash  $name" | Set-Content -LiteralPath "$out/SHA256SUMS" -Encoding ascii
           "CHENGYI_RELEASE_ZIP=$zip" >> $env:GITHUB_ENV
+          $exe = ./dist/windows/build-installer.ps1 -Stage $stage -Version $version -OutputDir $out.FullName
+          $hash = (Get-FileHash -LiteralPath $exe -Algorithm SHA256).Hash.ToLowerInvariant()
+          "$hash  $(Split-Path -Leaf $exe)" | Add-Content -LiteralPath "$out/SHA256SUMS" -Encoding ascii
+          "CHENGYI_RELEASE_INSTALLER=$exe" >> $env:GITHUB_ENV
       - name: Verify the archived package on Windows
         shell: pwsh
         run: ./dist/windows/smoke-package.ps1 -Zip $env:CHENGYI_RELEASE_ZIP
+      - name: Verify the installer on Windows
+        shell: pwsh
+        run: ./dist/windows/smoke-installer.ps1 -Installer $env:CHENGYI_RELEASE_INSTALLER
       - uses: actions/upload-artifact@v4
         with:
           name: windows-x64-preview
