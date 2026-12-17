@@ -78,8 +78,10 @@ IME_LLAMA_MODEL=/usr/share/chengyi-ime/models/model.gguf \
 Pushing a tag `v<version>` that matches `pkgver` in `dist/arch/PKGBUILD` builds the package in an Arch container and publishes it with `SHA256SUMS`:
 
 ```sh
-git tag v1.3.2
-git push origin v1.3.2
+git tag v1.4.0
+git push origin v1.4.0
 ```
 
 Running the `release` workflow by hand builds without publishing and keeps the package as an artifact. The lexicon and word-pair tables are not in the repository; the PKGBUILD downloads them from the release `data-stats-<hash>` (see [data.md](data.md)).
+
+For a Windows 11 x64 preview, dispatch the same workflow with `-f package=windows-preview` on the branch to package. It builds the CPU bundle with the pinned release data, tests installation and startup on Windows, and uploads the ZIP and SHA-256 manifest in the `windows-x64-preview` artifact. Download both files and attach them to a GitHub prerelease with a tag of the form `windows-v<version>-preview.<number>`. Use the build run's commit as the tag target so the release's source matches the binaries.

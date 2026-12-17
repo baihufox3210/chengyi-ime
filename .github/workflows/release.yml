@@ -4,12 +4,23 @@ on:
   push:
     tags: ['v*']
   workflow_dispatch:
+    inputs:
+      package:
+        description: Package to build
+        type: choice
+        options:
+          - arch
+          - windows-preview
+        default: arch
 
 permissions:
-  contents: write
+  contents: read
 
 jobs:
   arch:
+    if: github.event_name == 'push' || inputs.package == 'arch'
+    permissions:
+      contents: write
     runs-on: ubuntu-latest
     container: archlinux:base-devel
     steps:
@@ -47,3 +58,85 @@ jobs:
           gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" \
             --title "$GITHUB_REF_NAME" --generate-notes \
             dist/arch/chengyi-ime-x86_64.pkg.tar.zst dist/arch/SHA256SUMS
+
+  windows-data:
+    if: github.event_name == 'workflow_dispatch' && inputs.package == 'windows-preview'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Prepare the pinned release data
+        shell: bash
+        run: |
+          startdir="$GITHUB_WORKSPACE/dist/arch"
+          srcdir=$(mktemp -d "$RUNNER_TEMP/chengyi-data.XXXXXX")
+          source "$startdir/PKGBUILD"
+          for i in "${!source[@]}"; do
+            artifact=${source[i]%%::*}
+            curl -fsSL --proto '=https' --tlsv1.2 --retry 3 --max-time 300 \
+              "${source[i]#*::}" -o "$srcdir/$artifact"
+            (cd "$srcdir" && sha256sum --check --status <<<"${sha256sums[i]}  $artifact")
+          done
+          cargo build --release --locked -p ime-cli
+          prepare_data
+          output="$RUNNER_TEMP/windows-data"
+          mkdir -p "$output/moe"
+          cp "$srcdir/"{lexicon.tsv,english.txt,bigram.bin} "$output/"
+          cp "$srcdir/$_model-${_model_rev:0:7}.gguf" "$output/model.gguf"
+          cp "$srcdir/$_moe_name" "$srcdir/conciseddict_10312.pdf" "$output/moe/"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows-data
+          path: ${{ runner.temp }}/windows-data
+          if-no-files-found: error
+
+  windows-preview:
+    needs: windows-data
+    runs-on: windows-2022
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-pc-windows-msvc, i686-pc-windows-msvc
+      - uses: actions/download-artifact@v4
+        with:
+          name: windows-data
+          path: ${{ runner.temp }}/windows-data
+      - run: python -m pip install aqtinstall==3.3.0
+      - run: python -m aqt install-qt windows desktop 6.8.3 win64_msvc2022_64 --outputdir "${{ runner.temp }}/Qt"
+      - name: Build and archive the Windows x64 package
+        shell: pwsh
+        run: |
+          $data = Join-Path $env:RUNNER_TEMP 'windows-data'
+          $qt = Join-Path $env:RUNNER_TEMP 'Qt/6.8.3/msvc2022_64'
+          $stage = $null
+          ./dist/windows/build.ps1 -Architecture x64 -Generator 'Visual Studio 17 2022' `
+            -QtRoot $qt -Lexicon "$data/lexicon.tsv" -English "$data/english.txt" `
+            -Bigram "$data/bigram.bin" -Model "$data/model.gguf" | ForEach-Object {
+              Write-Host $_
+              $stage = $_
+            }
+          Copy-Item -LiteralPath "$data/moe" -Destination $stage -Recurse
+          $qtLicenses = New-Item -ItemType Directory -Path "$stage/licenses/qt"
+          foreach ($license in @('LGPL-3.0-only', 'GPL-3.0-only')) {
+            $url = "https://raw.githubusercontent.com/qt/qtbase/v6.8.3/LICENSES/$license.txt"
+            Invoke-WebRequest -Uri $url -OutFile "$($qtLicenses.FullName)/$license.txt"
+          }
+          $version = (cargo metadata --locked --no-deps --format-version 1 | ConvertFrom-Json).packages |
+            Where-Object name -eq 'ime-daemon' | Select-Object -ExpandProperty version
+          if (!$version) { throw 'Could not determine the Windows package version.' }
+          $name = "chengyi-ime-$version-windows-x64-preview.zip"
+          $out = New-Item -ItemType Directory -Path "$env:RUNNER_TEMP/windows-release"
+          $zip = Join-Path $out.FullName $name
+          Compress-Archive -Path "$stage/*" -DestinationPath $zip
+          $hash = (Get-FileHash -LiteralPath $zip -Algorithm SHA256).Hash.ToLowerInvariant()
+          "$hash  $name" | Set-Content -LiteralPath "$out/SHA256SUMS" -Encoding ascii
+          "CHENGYI_RELEASE_ZIP=$zip" >> $env:GITHUB_ENV
+      - name: Verify the archived package on Windows
+        shell: pwsh
+        run: ./dist/windows/smoke-package.ps1 -Zip $env:CHENGYI_RELEASE_ZIP
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows-x64-preview
+          path: ${{ runner.temp }}/windows-release
+          if-no-files-found: error

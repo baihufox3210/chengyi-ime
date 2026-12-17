@@ -76,6 +76,8 @@ Built from source by the `llama-cpp-2` crate when the daemon is compiled with `-
 
 Used only by `shells/manager`. The manager links Qt dynamically, which is what the LGPL-3.0 requires for a closed or differently licensed application. Do not statically link Qt into it.
 
+The Windows preview bundles the Qt 6.8.3 runtime DLLs and Qt Quick modules. You can replace those DLLs with compatible builds. Corresponding source and upstream notices are in the [Qt 6.8.3 source archive](https://download.qt.io/archive/qt/6.8/6.8.3/single/). The LGPL and GPL texts are in `licenses/qt/` in the preview ZIP.
+
 ### fcitx5
 
 `shells/fcitx5` builds a plugin that fcitx5 loads. fcitx5 is LGPL-2.1-or-later.

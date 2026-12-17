@@ -38,7 +38,9 @@ No mode switch. Nothing leaves your computer.</p>
 
 ## Install
 
-For the Windows 11 x64 prototype, see the [Windows build and registration guide](shells/windows-tsf/README.md).
+### Windows 11 x64
+
+Download the [Windows preview](https://github.com/baihufox3210/chengyi-ime/releases/tag/windows-v1.4.0-preview.1) and follow the [Windows installation guide](shells/windows-tsf/README.md). The ZIP includes the TSF input method, daemon, Qt manager, dictionaries and CPU model.
 
 ### Arch Linux
 
