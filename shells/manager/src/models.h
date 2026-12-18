@@ -8,6 +8,7 @@
 #include <QString>
 #include <QTimer>
 #include <QVariantList>
+#include <QtQml/qqmlregistration.h>
 
 extern "C" {
 #include "ime_client.h"
@@ -17,6 +18,8 @@ class QNetworkReply;
 
 class Models : public QObject {
     Q_OBJECT
+    QML_ELEMENT
+    QML_UNCREATABLE("Provided by the manager")
     Q_PROPERTY(bool connected READ connected NOTIFY statusChanged)
     Q_PROPERTY(int state READ state NOTIFY statusChanged)
     Q_PROPERTY(QString activePath READ activePath NOTIFY statusChanged)

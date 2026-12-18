@@ -3,6 +3,7 @@
 #include <QObject>
 #include <QString>
 #include <QVariantList>
+#include <QtQml/qqmlregistration.h>
 
 extern "C" {
 #include "ime_client.h"
@@ -10,6 +11,8 @@ extern "C" {
 
 class Backend : public QObject {
     Q_OBJECT
+    QML_ELEMENT
+    QML_UNCREATABLE("Provided by the manager")
     Q_PROPERTY(QVariantList words READ words NOTIFY wordsChanged)
     Q_PROPERTY(int total READ total NOTIFY wordsChanged)
     Q_PROPERTY(bool connected READ connected NOTIFY wordsChanged)

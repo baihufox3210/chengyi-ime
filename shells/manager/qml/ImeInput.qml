@@ -1,3 +1,4 @@
+pragma ComponentBehavior: Bound
 import QtQuick
 import ChengyiManager
 import QtQuick.Controls.Basic
@@ -250,7 +251,7 @@ FocusScope {
                 let w = 120
                 for (let i = 0; i < rows.count; ++i) {
                     const r = rows.itemAt(i)
-                    if (r) w = Math.max(w, r.contentWidth)
+                    if (r) w = Math.max(w, r.implicitWidth)
                 }
                 return w
             }
@@ -263,7 +264,7 @@ FocusScope {
                     required property string modelData
                     required property int index
                     readonly property bool selected: list.base + index === ime.candidateSelected
-                    readonly property real contentWidth: label.implicitWidth + 20
+                    implicitWidth: label.implicitWidth + 20
                     width: list.rowWidth
                     height: 30
                     radius: Theme.radius - 2
