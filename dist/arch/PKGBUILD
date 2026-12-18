@@ -78,6 +78,7 @@ check_data() (
   export IME_LEXICON="$srcdir/lexicon.tsv"
   export IME_ENGLISH="$srcdir/english.txt"
   export IME_BIGRAM="$srcdir/bigram.bin"
+  export IME_UNIGRAM="$_root/data/zh/unigram.tsv"
   export IME_LLAMA_MODEL="$srcdir/$_model-${_model_rev:0:7}.gguf"
   local cli="${CARGO_TARGET_DIR:-target}/release/ime-cli"
   cargo build --release --locked -p ime-cli --features llama &&
@@ -108,6 +109,7 @@ package() {
   install -Dm644 "$srcdir/conciseddict_10312.pdf" "$pkgdir/usr/share/chengyi-ime/moe/conciseddict_10312.pdf"
   install -Dm644 "$srcdir/english.txt" "$pkgdir/usr/share/chengyi-ime/english.txt"
   install -Dm644 "$srcdir/bigram.bin" "$pkgdir/usr/share/chengyi-ime/bigram.bin"
+  install -Dm644 data/zh/unigram.tsv "$pkgdir/usr/share/chengyi-ime/unigram.tsv"
   install -Dm644 "$srcdir/$_model-${_model_rev:0:7}.gguf" \
     "$pkgdir/usr/share/chengyi-ime/models/model.gguf"
   install -Dm644 LICENSE "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
