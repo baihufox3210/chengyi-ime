@@ -1,3 +1,5 @@
+#![cfg(feature = "llama")]
+
 use ime_core::llm::LlmJob;
 use ime_predictor::llama::{LlamaConfig, LlamaModel};
 use ime_predictor::{LanguageModel, Predictor, PredictorConfig};

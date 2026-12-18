@@ -25,7 +25,7 @@ jobs:
     container: archlinux:base-devel
     steps:
       - run: pacman -Syu --noconfirm --needed git github-cli
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
       - name: Check the tag against pkgver
         if: github.ref_type == 'tag'
         run: |
@@ -43,7 +43,7 @@ jobs:
           sudo -u builder env CHENGYI_MARCH=x86-64-v3 makepkg -s --noconfirm
           mv chengyi-ime-*.pkg.tar.zst chengyi-ime-x86_64.pkg.tar.zst
           sha256sum chengyi-ime-x86_64.pkg.tar.zst >SHA256SUMS
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v6
         if: github.ref_type != 'tag'
         with:
           name: chengyi-ime-x86_64
@@ -63,7 +63,7 @@ jobs:
     if: github.event_name == 'workflow_dispatch' && inputs.package == 'windows-preview'
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
       - uses: dtolnay/rust-toolchain@stable
       - name: Prepare the pinned release data
         shell: bash
@@ -84,7 +84,7 @@ jobs:
           cp "$srcdir/"{lexicon.tsv,english.txt,bigram.bin} "$output/"
           cp "$srcdir/$_model-${_model_rev:0:7}.gguf" "$output/model.gguf"
           cp "$srcdir/$_moe_name" "$srcdir/conciseddict_10312.pdf" "$output/moe/"
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v6
         with:
           name: windows-data
           path: ${{ runner.temp }}/windows-data
@@ -94,11 +94,11 @@ jobs:
     needs: windows-data
     runs-on: windows-2022
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: x86_64-pc-windows-msvc, i686-pc-windows-msvc
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v7
         with:
           name: windows-data
           path: ${{ runner.temp }}/windows-data
@@ -142,7 +142,7 @@ jobs:
       - name: Verify the installer on Windows
         shell: pwsh
         run: ./dist/windows/smoke-installer.ps1 -Installer $env:CHENGYI_RELEASE_INSTALLER
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v6
         with:
           name: windows-x64-preview
           path: ${{ runner.temp }}/windows-release
