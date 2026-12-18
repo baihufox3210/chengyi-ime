@@ -2,6 +2,8 @@
 **/*.rs.bk
 
 shells/fcitx5/build/
+shells/manager/build/
+shells/windows-tsf/build/
 /build/
 *.o
 *.so
