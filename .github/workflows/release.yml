@@ -82,6 +82,7 @@ jobs:
           output="$RUNNER_TEMP/windows-data"
           mkdir -p "$output/moe"
           cp "$srcdir/"{lexicon.tsv,english.txt,bigram.bin} "$output/"
+          cp data/zh/unigram.tsv "$output/"
           cp "$srcdir/$_model-${_model_rev:0:7}.gguf" "$output/model.gguf"
           cp "$srcdir/$_moe_name" "$srcdir/conciseddict_10312.pdf" "$output/moe/"
       - uses: actions/upload-artifact@v6
@@ -112,7 +113,7 @@ jobs:
           $stage = $null
           ./dist/windows/build.ps1 -Architecture x64 -Generator 'Visual Studio 17 2022' `
             -QtRoot $qt -Lexicon "$data/lexicon.tsv" -English "$data/english.txt" `
-            -Bigram "$data/bigram.bin" -Model "$data/model.gguf" | ForEach-Object {
+            -Bigram "$data/bigram.bin" -Unigram "$data/unigram.tsv" -Model "$data/model.gguf" | ForEach-Object {
               Write-Host $_
               $stage = $_
             }
