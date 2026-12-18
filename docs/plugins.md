@@ -14,10 +14,24 @@ and long entries scale to fit their column. Single-symbol previews display
 larger than multi-character faces. A divider separates the search row from
 the grid. Selection inserts the full entry.
 Arrow keys move between cells, and Page Up and
-Page Down change pages. Apply the patch to the matching Fcitx source, build the `classicui`
-target, and expose the resulting `libclassicui.so` through
-`FCITX_ADDON_DIRS`. Set `CHENGYI_SYMBOL_GRID=1` in the Fcitx process when
-using that patched UI.
+Page Down change pages.
+
+The Arch package builds this patched `classicui` automatically and enables the
+grid by default: it installs the patched `libclassicui.so` into the private
+addon directory `/usr/lib/chengyi-ime/fcitx5` and ships
+`/usr/lib/environment.d/50-chengyi-ime.conf`, which points `FCITX_ADDON_DIRS`
+at that directory (ahead of the stock one) and sets `CHENGYI_SYMBOL_GRID=1`.
+The stock `fcitx5` package is left untouched. Log out and back in once so the
+session picks up the environment file. The bundled Classic UI is built from the
+Fcitx source pinned in the [PKGBUILD](../dist/arch/PKGBUILD) (`_fcitxver`) but
+links only against the stable public Fcitx 5 libraries, so it keeps working on
+newer 5.x releases. While it is loaded it replaces the stock Classic UI, so bump
+`_fcitxver` and refresh the patch to pick up upstream Classic UI fixes.
+
+To wire it up by hand instead, apply the patch to the matching Fcitx source,
+build the `classicui` target, and expose the resulting `libclassicui.so`
+through `FCITX_ADDON_DIRS`. Set `CHENGYI_SYMBOL_GRID=1` in the Fcitx process
+when using that patched UI.
 
 The emoji picker includes all 3,972 RGI entries in [Unicode Emoji 18.0](https://www.unicode.org/Public/18.0.0/emoji/emoji-test.txt),
 including standalone components. The kaomoji picker includes 530 entries.

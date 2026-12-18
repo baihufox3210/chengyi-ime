@@ -34,6 +34,9 @@ Thumbs.db
 /dist/arch/*.gguf
 /dist/arch/*.txt
 /dist/arch/*.tsv
+/dist/arch/*.tar.gz
+/dist/arch/*.zip
+/dist/arch/*.pdf
 
 /eval/lm/results/
 /eval/bench/results/

@@ -6,7 +6,8 @@ arch=('x86_64')
 url='https://github.com/baihufox3210/chengyi-ime'
 license=('MIT' 'LGPL-2.1-or-later' 'CC-BY-4.0' 'Apache-2.0' 'CC-BY-SA-4.0' 'CC-BY-NC-SA-4.0' 'LicenseRef-CC-BY-ND-3.0-TW')
 depends=('fcitx5' 'gcc-libs' 'glibc' 'qt6-base' 'qt6-declarative')
-makedepends=('cargo' 'clang' 'cmake' 'python')
+makedepends=('cargo' 'clang' 'cmake' 'git' 'extra-cmake-modules' 'nlohmann-json'
+             'wayland-protocols' 'plasma-wayland-protocols' 'python')
 options=('!lto' '!debug' '!strip')
 conflicts=('senti-ime')
 replaces=('senti-ime')
@@ -21,18 +22,24 @@ _lexicon=f6f4f55
 _moe=2014_20260929
 _moe_name=dict_concised_$_moe.zip
 _moe_base=https://language.moe.gov.tw/001/Upload/Files/site_content/M0001/respub
+# Fcitx 5 source the patched Classic UI is built from. The result links only
+# against the stable public Fcitx 5 libraries, so it runs on other 5.x
+# releases too; bump this (and the patch) to pick up upstream Classic UI fixes.
+_fcitxver=5.1.25
 source=("en_50k-${_freqwords:0:7}.txt::https://raw.githubusercontent.com/hermitdave/FrequencyWords/$_freqwords/content/2018/en/en_50k.txt"
         "$_model-${_model_rev:0:7}.gguf::https://huggingface.co/baihufox/$_model_repo/resolve/$_model_rev/$_model.gguf"
         "lexicon-$_lexicon.tsv::https://github.com/baihufox3210/chengyi-ime/releases/download/data-stats-$_stats/lexicon-$_lexicon.tsv"
         "bigram-$_stats.tsv::https://github.com/baihufox3210/chengyi-ime/releases/download/data-stats-$_stats/bigram-$_stats.tsv"
         "$_moe_name::$_moe_base/download/$_moe_name"
-        "conciseddict_10312.pdf::$_moe_base/conciseddict_10312.pdf")
+        "conciseddict_10312.pdf::$_moe_base/conciseddict_10312.pdf"
+        "fcitx5-$_fcitxver.tar.gz::https://github.com/fcitx/fcitx5/archive/refs/tags/$_fcitxver.tar.gz")
 sha256sums=('5351ff405b1126ef555791dd4d9798a48e3e9a501a9fc481a9da957752cfb458'
             '407844af936a89a8d9d946112878046c753ab2272b640fe9d60f93417df440a3'
             'f6f4f551f7909d8d910618938730b8301fc1b668a93bbf0654e6e87a36f787dc'
             '9f0b7c91ff1c96e17442e695a3cf36eef14db08bddb56ff567a58e87b1f4607a'
             '5bab99dac44ad7a6ccdcf481e770e8aca05ede7445c4cc25b8199e0e5df64cf2'
-            '0bb35da2444915b3b747e57b0b5833698b54dc439edb0e3b2873bef74bb259b6')
+            '0bb35da2444915b3b747e57b0b5833698b54dc439edb0e3b2873bef74bb259b6'
+            'b23ee86542c6edb85d6a90036d93501d16c6d9ebd5d84e9b72b8be72cca12c05')
 
 _root=$(realpath "$startdir/../..")
 _march=${CHENGYI_MARCH:-native}
@@ -63,8 +70,22 @@ build() (
   cmake -B "$srcdir/build-manager" -S shells/manager \
     -DCMAKE_INSTALL_PREFIX=/usr -DCMAKE_BUILD_TYPE=Release
   cmake --build "$srcdir/build-manager"
+  build_classicui
   prepare_data
 )
+
+# Patched Classic UI that renders the symbol-picker grid (layout hint 3,
+# six columns). Built as a private addon so it never conflicts with the
+# stock fcitx5 package; it is exposed through FCITX_ADDON_DIRS at runtime.
+build_classicui() {
+  cd "$srcdir/fcitx5-$_fcitxver"
+  patch -p1 <"$_root/dist/fcitx5/symbol-grid-$_fcitxver.patch"
+  cmake -B build-classicui -S . \
+    -DCMAKE_BUILD_TYPE=Release -DUSE_SYSTEM_YOGA=On \
+    -DCMAKE_INSTALL_PREFIX=/usr
+  cmake --build build-classicui --target classicui
+  cd "$_root"
+}
 
 prepare_data() {
   python3 -I scripts/convert_english.py "$srcdir/en_50k-${_freqwords:0:7}.txt" >"$srcdir/english.txt"
@@ -114,6 +135,10 @@ package() {
   install -Dm644 "$srcdir/english.txt" "$pkgdir/usr/share/chengyi-ime/english.txt"
   install -Dm644 "$srcdir/bigram.bin" "$pkgdir/usr/share/chengyi-ime/bigram.bin"
   install -Dm644 data/zh/unigram.tsv "$pkgdir/usr/share/chengyi-ime/unigram.tsv"
+  install -Dm755 "$srcdir/fcitx5-$_fcitxver/build-classicui/bin/libclassicui.so" \
+    "$pkgdir/usr/lib/chengyi-ime/fcitx5/libclassicui.so"
+  install -Dm644 dist/fcitx5/50-chengyi-ime.conf \
+    "$pkgdir/usr/lib/environment.d/50-chengyi-ime.conf"
   install -Dm644 "$srcdir/$_model-${_model_rev:0:7}.gguf" \
     "$pkgdir/usr/share/chengyi-ime/models/model.gguf"
   install -Dm644 LICENSE "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
