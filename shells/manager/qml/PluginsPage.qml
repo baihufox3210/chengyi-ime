@@ -15,12 +15,8 @@ Item {
     function activate() { backend.refreshPlugins() }
 
     ColumnLayout {
-        anchors.top: parent.top
-        anchors.bottom: parent.bottom
-        anchors.horizontalCenter: parent.horizontalCenter
-        anchors.topMargin: Theme.gutter
-        anchors.bottomMargin: Theme.gutter
-        width: Math.min(parent.width - 2 * Theme.gutter, 820)
+        anchors.fill: parent
+        anchors.margins: Theme.gutter
         spacing: 16
 
         PageHeader {
