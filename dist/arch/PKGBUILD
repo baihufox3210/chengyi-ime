@@ -1,5 +1,5 @@
 pkgname=chengyi-ime
-pkgver=1.6.0
+pkgver=1.6.1
 pkgrel=1
 pkgdesc='Chinese-English zhuyin input method for fcitx5 with an on-device language model'
 arch=('x86_64')
@@ -9,8 +9,6 @@ depends=('fcitx5' 'gcc-libs' 'glibc' 'qt6-base' 'qt6-declarative')
 makedepends=('cargo' 'clang' 'cmake' 'git' 'extra-cmake-modules' 'nlohmann-json'
              'wayland-protocols' 'plasma-wayland-protocols' 'python')
 options=('!lto' '!debug' '!strip')
-conflicts=('senti-ime')
-replaces=('senti-ime')
 install=chengyi-ime.install
 
 _freqwords=525f9b560de45753a5ea01069454e72e9aa541c6

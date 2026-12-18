@@ -21,12 +21,12 @@ pub const KEY_NAME: &str = "history";
 pub const KEY_LEN: usize = 32;
 pub type Key = [u8; KEY_LEN];
 
-const HEADER_TAG: &str = "senti-ime-history";
+const HEADER_TAG: &str = "chengyi-ime-history";
 const FORMAT_VERSION: &str = "v1";
-const KDF_INFO: &[u8] = b"senti-ime/history/v1/key";
-const AAD_HEADER: &[u8] = b"senti-ime/history/v1/header";
-const AAD_RECORD: &[u8] = b"senti-ime/history/v1/record";
-const KEY_CHECK: &[u8] = b"senti-ime";
+const KDF_INFO: &[u8] = b"chengyi-ime/history/v1/key";
+const AAD_HEADER: &[u8] = b"chengyi-ime/history/v1/header";
+const AAD_RECORD: &[u8] = b"chengyi-ime/history/v1/record";
+const KEY_CHECK: &[u8] = b"chengyi-ime";
 const FILE_ID_LEN: usize = 16;
 const NONCE_LEN: usize = 24;
 const PAD_BLOCK: usize = 64;

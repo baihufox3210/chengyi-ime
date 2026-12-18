@@ -6,10 +6,6 @@ post_install() {
 ==> 可在應用程式選單搜尋「澄意注音」開啟個人詞庫管理視窗
 ==> 符號／表情選擇器的格狀介面預設啟用（已內含修改過的 Classic UI）。
     環境設定在 /usr/lib/environment.d，需「登出再登入」圖形工作階段後才會生效。
-==> 從 senti-ime 升級時，先搬移個人資料再啟用 daemon：
-      systemctl --user disable --now senti-ime-daemon
-      mv ~/.local/share/senti-ime ~/.local/share/chengyi-ime
-      mv ~/.config/senti-ime ~/.config/chengyi-ime
 EOF
 }
 
