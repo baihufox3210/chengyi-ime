@@ -3,14 +3,10 @@ use std::io::{self, Read, Write};
 
 pub type CtxId = u64;
 
-/// 單一 frame payload 的上限（不含 4 位元組長度前綴）。
-pub const MAX_FRAME_LEN: usize = 1 << 20; // 1 MiB
-/// 單一字串的上限（位元組）。
-pub const MAX_STR_LEN: usize = 256 << 10; // 256 KiB
-/// 單一陣列（動作列表、預編輯片段、候選清單）的元素數上限。
+pub const MAX_FRAME_LEN: usize = 1 << 20;
+pub const MAX_STR_LEN: usize = 256 << 10;
 pub const MAX_ITEMS: usize = 1024;
 pub const MAX_WORDS: usize = 8192;
-/// FrameBuf 最多暫存的位元組數，防止對端只送資料、不讓 pop 消化。
 pub const MAX_BUFFERED: usize = 4 * (MAX_FRAME_LEN + 4);
 
 pub mod caps {
@@ -57,7 +53,6 @@ pub enum NamedKey {
 impl TryFrom<u32> for NamedKey {
     type Error = ProtoError;
 
-    /// 未知代碼回傳錯誤，不再靜默當成 `NamedKey::None`。
     fn try_from(v: u32) -> Result<Self, ProtoError> {
         Ok(match v {
             0 => NamedKey::None,
@@ -274,43 +269,34 @@ pub enum Frame {
     AdminReply { id: u32, reply: AdminReply },
 }
 
-/// 編碼、解碼與串流處理共用的錯誤型別。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ProtoError {
-    /// 欄位讀完前資料就結束了。
     Truncated {
         need: usize,
         have: usize,
     },
-    /// payload 解析完後還有多餘位元組。
     TrailingBytes(usize),
-    /// 無法辨識的類型標籤。
     UnknownTag {
         field: &'static str,
         tag: u8,
     },
     UnknownNamedKey(u32),
     BadUtf8,
-    /// 非法的字元碼點（包含 `\0`，因為它與「無字元」的編碼衝突）。
     BadChar(u32),
-    /// 位元組長度超過上限。
     TooLarge {
         field: &'static str,
         size: usize,
         max: usize,
     },
-    /// 陣列元素數超過上限。
     TooManyItems {
         field: &'static str,
         count: usize,
         max: usize,
     },
-    /// FrameBuf 暫存超過上限。
     BufferOverflow {
         size: usize,
         max: usize,
     },
-    /// 長度前綴無效，無法再找到下一個 frame 的邊界。
     Poisoned,
 }
 
@@ -408,7 +394,6 @@ impl<'a> R<'a> {
     }
 
     fn take(&mut self, n: usize) -> Result<&'a [u8], ProtoError> {
-        // 不用 `self.p + n`，避免 n 極大時溢位。
         let have = self.b.len() - self.p;
         if n > have {
             return Err(ProtoError::Truncated { need: n, have });
@@ -448,8 +433,6 @@ impl<'a> R<'a> {
         check_size("字串", n, MAX_STR_LEN)?;
         String::from_utf8(self.take(n)?.to_vec()).map_err(|_| ProtoError::BadUtf8)
     }
-    /// 讀取元素數。每個元素至少佔 1 位元組，所以數量不可能超過剩餘長度；
-    /// 這讓後續 `Vec::with_capacity` 的配置量受到 payload 大小約束。
     fn count(&mut self, field: &'static str) -> Result<usize, ProtoError> {
         let n = self.u32()? as usize;
         check_count(field, n)?;
@@ -547,10 +530,9 @@ fn dec_actions(r: &mut R) -> Result<Vec<Action>, ProtoError> {
 }
 
 impl Frame {
-    /// 編碼為含長度前綴的完整 frame。超過限制或含有 `\0` 字元時回傳錯誤。
     pub fn encode(&self) -> Result<Vec<u8>, ProtoError> {
         let mut w = W(Vec::with_capacity(64));
-        w.u32(0); // 長度前綴，最後回填
+        w.u32(0);
 
         match self {
             Frame::Request { id, msg } => {
@@ -571,7 +553,6 @@ impl Frame {
                     ShellMsg::Key { ctx, key } => {
                         w.u8(3);
                         w.u64(*ctx);
-                        // 0 代表「無字元」，所以 '\0' 無法表示，直接拒絕。
                         let ch = match key.ch {
                             None => 0,
                             Some('\0') => return Err(ProtoError::BadChar(0)),
@@ -682,7 +663,6 @@ impl Frame {
         Ok(w.0)
     }
 
-    /// 解碼不含長度前綴的 payload。整個 payload 必須恰好被消耗。
     pub fn decode(payload: &[u8]) -> Result<Frame, ProtoError> {
         check_size("frame", payload.len(), MAX_FRAME_LEN)?;
         let mut r = R::new(payload);
@@ -842,7 +822,6 @@ pub fn write_frame<Wr: Write>(w: &mut Wr, f: &Frame) -> io::Result<()> {
     w.flush()
 }
 
-/// 從串流讀一個 frame。長度前綴超過上限時，在配置記憶體之前就拒絕。
 pub fn read_frame<Rd: Read>(r: &mut Rd) -> io::Result<Frame> {
     let mut len = [0u8; 4];
     r.read_exact(&mut len)?;
@@ -856,11 +835,9 @@ pub fn read_frame<Rd: Read>(r: &mut Rd) -> io::Result<Frame> {
     Frame::decode(&buf).map_err(to_io)
 }
 
-/// 非阻塞的位元組緩衝，用來把切碎的輸入重組成完整 frame。
 #[derive(Default)]
 pub struct FrameBuf {
     buf: Vec<u8>,
-    /// 長度前綴曾經無效，之後無法再對齊 frame 邊界。
     poisoned: bool,
 }
 
@@ -880,10 +857,6 @@ impl FrameBuf {
         Ok(())
     }
 
-    /// 取出下一個 frame。
-    /// - `None`：資料還不夠。
-    /// - `Some(Err(TooLarge))`：長度前綴無效，串流被標記為損毀，之後都回傳 `Poisoned`。
-    /// - `Some(Err(其他))`：該 frame 的內容有誤，但邊界正確，可以繼續 pop 下一個。
     pub fn pop(&mut self) -> Option<Result<Frame, ProtoError>> {
         if self.poisoned {
             return Some(Err(ProtoError::Poisoned));

@@ -92,8 +92,6 @@ def main():
         word, zhuyin, floor, alternatives, source = line.split("\t")
         print(f"# {word}：{source}")
         variants = alternatives.split()
-        # Keep corpus counts for variants, including in the plain Chewing lexicon.
-        # A verified headword should start at least as strong as its spelling variants.
         strongest_variant = max((frequencies[variant, zhuyin] for variant in variants), default=0)
         target = max(float(floor), strongest_variant)
         extra = target - frequencies[word, zhuyin]
