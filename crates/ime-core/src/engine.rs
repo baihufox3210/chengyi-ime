@@ -234,14 +234,14 @@ impl KeyPreview {
         if self.caps & caps::PASSWORD != 0 {
             return false;
         }
-        if !self.composing && self.ghost && matches!(key.named, NamedKey::Right | NamedKey::Tab) {
-            return true;
-        }
         if CtxState::ctrl_punct(self.caps, key).is_some() {
             return true;
         }
         if key.mods & (mods::CTRL | mods::ALT | mods::SUPER) != 0 {
             return false;
+        }
+        if !self.composing && self.ghost && matches!(key.named, NamedKey::Right | NamedKey::Tab) {
+            return true;
         }
         if self.candidates {
             return true;
@@ -497,7 +497,9 @@ impl Engine {
         let empty = s.raw.is_empty();
 
         if empty && s.ghost.is_some() {
-            if matches!(key.named, NamedKey::Right | NamedKey::Tab) {
+            if key.mods & (mods::CTRL | mods::ALT | mods::SUPER) == 0
+                && matches!(key.named, NamedKey::Right | NamedKey::Tab)
+            {
                 return eat(self.accept_ghost(ctx, key.mods & mods::SHIFT != 0));
             }
             s.ghost = None;

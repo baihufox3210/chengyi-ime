@@ -725,6 +725,24 @@ fn tab_accepts_the_whole_ghost() {
 }
 
 #[test]
+fn ctrl_arrow_and_tab_pass_through_when_only_a_ghost_remains() {
+    for key in [NamedKey::Right, NamedKey::Tab] {
+        let mut e = engine();
+        with_ghost(&mut e, "明天去", vec![2]);
+        assert_eq!(commits(&shift_right(&mut e)), ["你明天"]);
+        let shortcut = KeyEvent {
+            mods: mods::CTRL,
+            ..KeyEvent::named(key)
+        };
+        assert!(!e.would_handle_key(CTX, &shortcut));
+        let response = press(&mut e, shortcut);
+        assert!(!response.handled);
+        assert!(commits(&response).is_empty());
+        assert_eq!(e.ghost(CTX), None);
+    }
+}
+
+#[test]
 fn shift_tab_accepts_one_word_and_tab_takes_the_rest() {
     let mut e = engine();
     with_ghost(&mut e, "明天去吃飯", vec![2]);

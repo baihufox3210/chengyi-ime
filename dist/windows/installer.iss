@@ -52,7 +52,7 @@ Source: "{#RedistDir}\vc_redist.x86.exe"; Flags: dontcopy
 Type: files; Name: "{userstartup}\Chengyi IME.lnk"
 
 [Icons]
-Name: "{commonstartup}\Chengyi IME"; Filename: "{app}\chengyi-ime-daemon.exe"; WorkingDir: "{app}"; Flags: runminimized
+Name: "{commonstartup}\Chengyi IME"; Filename: "{app}\chengyi-ime-daemon.exe"; WorkingDir: "{app}"
 Name: "{autoprograms}\澄意注音設定"; Filename: "{app}\chengyi-ime-manager.exe"; WorkingDir: "{app}"; Flags: createonlyiffileexists
 
 [Code]

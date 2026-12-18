@@ -20,6 +20,8 @@ struct Key {
     uint32_t ch = 0;
     NamedKey named = NamedKey::None;
     uint32_t mods = 0;
+
+    bool hasInput() const { return ch || named != NamedKey::None; }
 };
 
 NamedKey mapNamedKey(WPARAM vk) {
@@ -41,6 +43,23 @@ NamedKey mapNamedKey(WPARAM vk) {
     }
 }
 
+wchar_t ctrlPunctuation(WPARAM vk, bool shift) {
+    switch (vk) {
+    case VK_OEM_COMMA: return shift ? L'<' : L',';
+    case VK_OEM_PERIOD: return shift ? L'>' : L'.';
+    case VK_OEM_1: return shift ? L':' : L';';
+    case VK_OEM_2: return shift ? L'?' : L'/';
+    case VK_OEM_3: return shift ? L'~' : 0;
+    case VK_OEM_4: return shift ? L'{' : L'[';
+    case VK_OEM_6: return shift ? L'}' : L']';
+    case VK_OEM_7: return shift ? 0 : L'\'';
+    case '1': return shift ? L'!' : 0;
+    case '9': return shift ? L'(' : 0;
+    case '0': return shift ? L')' : 0;
+    default: return 0;
+    }
+}
+
 Key translateKey(WPARAM vk, LPARAM data) {
     Key key;
     key.named = mapNamedKey(vk);
@@ -52,6 +71,11 @@ Key translateKey(WPARAM vk, LPARAM data) {
     if ((state[VK_LWIN] | state[VK_RWIN]) & 0x80) key.mods |= Super;
     if (key.named != NamedKey::None || key.mods & (Alt | Super) || vk == VK_PACKET || vk >= 256) return key;
 
+    if ((key.mods & Ctrl) && vk >= 'A' && vk <= 'Z') {
+        key.ch = static_cast<uint32_t>(vk);
+        return key;
+    }
+
     // Translate Ctrl punctuation as the printable key, preserving Ctrl in the event.
     state[VK_CONTROL] = state[VK_LCONTROL] = state[VK_RCONTROL] = 0;
     wchar_t text[8]{};
@@ -60,6 +84,9 @@ Key translateKey(WPARAM vk, LPARAM data) {
     if (ToUnicodeEx(static_cast<UINT>(vk), scan, state, text, 8, 4, GetKeyboardLayout(0)) == 1 &&
         text[0] >= L' ' && text[0] != 0x7f) {
         key.ch = text[0];
+    }
+    if ((key.mods & Ctrl) && (key.ch == 0 || key.ch > 0x7e)) {
+        key.ch = ctrlPunctuation(vk, (key.mods & Shift) != 0);
     }
     return key;
 }
@@ -196,7 +223,7 @@ std::wstring candidateRows(const std::vector<std::wstring> &items, const UpdateV
         rows += std::to_wstring(i - start + 1) + L". ";
         rows += items[i];
     }
-    return rows.empty() ? wide(update.ghost) : rows;
+    return rows;
 }
 
 bool caretRect(ITfContextView *view, TfEditCookie cookie, ITfRange *caret, HWND owner, RECT *rect) {
@@ -297,9 +324,130 @@ private:
     UINT dpi_ = 0;
 };
 
+class GhostText {
+public:
+    ~GhostText() { clear(); }
+
+    void clear() {
+        if (window_) DestroyWindow(window_);
+        window_ = nullptr;
+        owner_ = nullptr;
+        if (font_) DeleteObject(font_);
+        font_ = nullptr;
+        lineHeight_ = 0;
+        text_.clear();
+    }
+
+    void hide() {
+        if (window_) ShowWindow(window_, SW_HIDE);
+    }
+
+    void show(ITfContextView *view, TfEditCookie cookie, ITfRange *caret, const std::wstring &text) {
+        HWND owner = nullptr;
+        RECT anchor{};
+        RECT viewport{};
+        if (FAILED(view->GetWnd(&owner)) || !owner ||
+            GetAncestor(owner, GA_ROOT) != GetForegroundWindow() ||
+            !caretRect(view, cookie, caret, owner, &anchor) ||
+            FAILED(view->GetScreenExt(&viewport))) {
+            hide();
+            return;
+        }
+
+        const LONG height = anchor.bottom - anchor.top;
+        const LONG x = anchor.right;
+        if (height <= 0 || anchor.right - anchor.left > height || x < viewport.left || x >= viewport.right ||
+            anchor.top < viewport.top || anchor.bottom > viewport.bottom) {
+            hide();
+            return;
+        }
+
+        if (owner_ != owner) clear();
+        if (!window_) {
+            window_ = CreateWindowExW(WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW | WS_EX_TRANSPARENT | WS_EX_LAYERED,
+                                      L"STATIC", nullptr, WS_POPUP, 0, 0, 0, 0, owner, nullptr, module, nullptr);
+            if (!window_ || !SetWindowSubclass(window_, paint, 1, reinterpret_cast<DWORD_PTR>(this)) ||
+                !SetLayeredWindowAttributes(window_, transparent_, 0, LWA_COLORKEY)) {
+                clear();
+                return;
+            }
+            owner_ = owner;
+        }
+
+        if (lineHeight_ != height) {
+            LOGFONTW font{};
+            GetObjectW(GetStockObject(DEFAULT_GUI_FONT), sizeof(font), &font);
+            font.lfHeight = -std::max(1, MulDiv(height, 4, 5));
+            font.lfQuality = NONANTIALIASED_QUALITY;
+            if (font_) DeleteObject(font_);
+            font_ = CreateFontIndirectW(&font);
+            lineHeight_ = height;
+        }
+
+        HDC dc = GetDC(window_);
+        if (!dc) {
+            hide();
+            return;
+        }
+        const auto oldFont = font_ ? SelectObject(dc, font_) : nullptr;
+        SIZE size{};
+        GetTextExtentPoint32W(dc, text.data(), static_cast<int>(text.size()), &size);
+        if (oldFont) SelectObject(dc, oldFont);
+        ReleaseDC(window_, dc);
+
+        MONITORINFO monitor{};
+        monitor.cbSize = sizeof(monitor);
+        LONG right = viewport.right;
+        if (GetMonitorInfoW(MonitorFromRect(&anchor, MONITOR_DEFAULTTONEAREST), &monitor)) {
+            right = std::min(right, monitor.rcMonitor.right);
+        }
+        const LONG width = std::min(size.cx, right - x);
+        if (width <= 0) {
+            hide();
+            return;
+        }
+        text_ = text;
+        SetWindowPos(window_, HWND_TOP, x, anchor.top, width, height, SWP_NOACTIVATE | SWP_SHOWWINDOW);
+        InvalidateRect(window_, nullptr, FALSE);
+    }
+
+private:
+    static LRESULT CALLBACK paint(HWND window, UINT message, WPARAM wparam, LPARAM lparam,
+                                  UINT_PTR, DWORD_PTR data) {
+        auto &ghost = *reinterpret_cast<GhostText *>(data);
+        if (message == WM_NCDESTROY) {
+            ghost.window_ = nullptr;
+            ghost.owner_ = nullptr;
+        }
+        if (message == WM_ERASEBKGND) return 1;
+        if (message != WM_PAINT) return DefSubclassProc(window, message, wparam, lparam);
+        PAINTSTRUCT paint{};
+        HDC dc = BeginPaint(window, &paint);
+        RECT rect{};
+        GetClientRect(window, &rect);
+        SetDCBrushColor(dc, transparent_);
+        FillRect(dc, &rect, static_cast<HBRUSH>(GetStockObject(DC_BRUSH)));
+        const auto oldFont = ghost.font_ ? SelectObject(dc, ghost.font_) : nullptr;
+        SetBkMode(dc, TRANSPARENT);
+        SetTextColor(dc, GetSysColor(COLOR_GRAYTEXT));
+        DrawTextW(dc, ghost.text_.data(), static_cast<int>(ghost.text_.size()), &rect,
+                  DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX);
+        if (oldFont) SelectObject(dc, oldFont);
+        EndPaint(window, &paint);
+        return 0;
+    }
+
+    static constexpr COLORREF transparent_ = RGB(255, 0, 255);
+    HWND window_ = nullptr;
+    HWND owner_ = nullptr;
+    HFONT font_ = nullptr;
+    LONG lineHeight_ = 0;
+    std::wstring text_;
+};
+
 class TextService final : public ITfTextInputProcessorEx, public ITfKeyEventSink,
                           public ITfThreadMgrEventSink, public ITfCompositionSink,
-                          public ITfTextEditSink, private ModuleObject {
+                          public ITfTextEditSink, public ITfTextLayoutSink, private ModuleObject {
 public:
     HRESULT STDMETHODCALLTYPE QueryInterface(REFIID iid, void **out) override {
         if (!out) return E_POINTER;
@@ -315,6 +463,8 @@ public:
             *out = static_cast<ITfCompositionSink *>(this);
         } else if (iid == IID_ITfTextEditSink) {
             *out = static_cast<ITfTextEditSink *>(this);
+        } else if (iid == kTextLayoutSink) {
+            *out = static_cast<ITfTextLayoutSink *>(this);
         } else {
             return E_NOINTERFACE;
         }
@@ -418,7 +568,7 @@ public:
         if (!canUse(context)) return S_OK;
         attachContext(context);
         const auto key = translateKey(vk, data);
-        *eaten = chengyi_tsf_test_key(frontend_.get(), key.ch, static_cast<uint32_t>(key.named), key.mods);
+        *eaten = wantsKey(key);
         return S_OK;
     }
 
@@ -429,7 +579,7 @@ public:
         if (!canUse(context)) return S_OK;
         attachContext(context);
         const auto key = translateKey(vk, data);
-        if (!chengyi_tsf_test_key(frontend_.get(), key.ch, static_cast<uint32_t>(key.named), key.mods)) return S_OK;
+        if (!wantsKey(key)) return S_OK;
 
         const auto hr = requestEdit(context, client_, TF_ES_SYNC | TF_ES_READWRITE,
                                     [this, context, key, eaten](TfEditCookie cookie) {
@@ -459,8 +609,11 @@ public:
     HRESULT STDMETHODCALLTYPE OnCompositionTerminated(TfEditCookie, ITfComposition *composition) override {
         if (composition == composition_.Get()) {
             composition_.Reset();
+            stopPolling();
+            backendFocused_ = false;
             candidates_.clear();
             candidateUi_.clear();
+            clearGhost();
             if (frontend_) chengyi_tsf_reset(frontend_.get());
         }
         return S_OK;
@@ -468,7 +621,7 @@ public:
 
     HRESULT STDMETHODCALLTYPE OnEndEdit(ITfContext *context, TfEditCookie cookie,
                                         ITfEditRecord *record) override {
-        if (editing_ || !composition_ || context != context_.Get()) return S_OK;
+        if (editing_ || (!composition_ && !ghostCaret_) || context != context_.Get()) return S_OK;
         BOOL changed = FALSE;
         if (FAILED(record->GetSelectionStatus(&changed)) || !changed) return S_OK;
 
@@ -480,10 +633,18 @@ public:
         }
         ComPtr<ITfRange> caret;
         caret.Attach(selection.range);
-        ComPtr<ITfRange> range;
         LONG first = 0;
         LONG last = 0;
-        if (SUCCEEDED(composition_->GetRange(range.GetAddressOf())) &&
+        if (ghostCaret_ && SUCCEEDED(caret->CompareStart(cookie, ghostCaret_.Get(), TF_ANCHOR_START, &first)) &&
+            SUCCEEDED(caret->CompareEnd(cookie, ghostCaret_.Get(), TF_ANCHOR_END, &last)) && (first || last)) {
+            if (!composition_) {
+                finishContext();
+                return S_OK;
+            }
+            ghost_.hide();
+        }
+        ComPtr<ITfRange> range;
+        if (composition_ && SUCCEEDED(composition_->GetRange(range.GetAddressOf())) &&
             SUCCEEDED(caret->CompareStart(cookie, range.Get(), TF_ANCHOR_START, &first)) &&
             SUCCEEDED(caret->CompareEnd(cookie, range.Get(), TF_ANCHOR_END, &last)) &&
             (first < 0 || last > 0)) {
@@ -492,7 +653,30 @@ public:
         return S_OK;
     }
 
+    HRESULT STDMETHODCALLTYPE OnLayoutChange(ITfContext *context, TfLayoutCode code, ITfContextView *) override {
+        if (!ghostCaret_ || context != context_.Get()) return S_OK;
+        if (code == TF_LC_DESTROY) {
+            ghost_.hide();
+            return S_OK;
+        }
+        ComPtr<ITfTextInputProcessorEx> keepAlive(this);
+        const auto current = context_;
+        requestEdit(context, client_, TF_ES_ASYNCDONTCARE | TF_ES_READ,
+                    [this, keepAlive, current](TfEditCookie cookie) {
+                        if (current.Get() == context_.Get()) positionGhost(current.Get(), cookie);
+                        return S_OK;
+                    });
+        return S_OK;
+    }
+
 private:
+    bool wantsKey(const Key &key) const {
+        if (chengyi_tsf_test_key(frontend_.get(), key.ch, static_cast<uint32_t>(key.named), key.mods)) return true;
+        // TSF calls OnKeyDown after a positive test. The engine may commit or dismiss a
+        // suggestion there and still let the original keystroke reach the application.
+        return key.hasInput() && (ghostCaret_ || (composition_ && (key.mods & (Ctrl | Alt | Super))));
+    }
+
     bool canUse(ITfContext *context) const {
         return frontend_ && context &&
                !compartmentOn(context, GUID_COMPARTMENT_KEYBOARD_DISABLED) &&
@@ -506,6 +690,9 @@ private:
         ComPtr<ITfSource> source;
         if (SUCCEEDED(context_.As(&source))) {
             source->AdviseSink(IID_ITfTextEditSink, static_cast<ITfTextEditSink *>(this), &editSink_);
+            if (!uiLess_) {
+                source->AdviseSink(kTextLayoutSink, static_cast<ITfTextLayoutSink *>(this), &layoutSink_);
+            }
         }
     }
 
@@ -514,6 +701,7 @@ private:
         backendFocused_ = false;
         candidates_.clear();
         candidateUi_.clear();
+        clearGhost();
         if (frontend_) chengyi_tsf_reset(frontend_.get());
         if (auto composition = std::move(composition_)) {
             requestEdit(context_.Get(), client_, TF_ES_ASYNC | TF_ES_READWRITE,
@@ -526,11 +714,61 @@ private:
     void detachContext() {
         finishContext();
         ComPtr<ITfSource> source;
-        if (context_ && editSink_ != TF_INVALID_COOKIE && SUCCEEDED(context_.As(&source))) {
-            source->UnadviseSink(editSink_);
+        if (context_ && SUCCEEDED(context_.As(&source))) {
+            if (editSink_ != TF_INVALID_COOKIE) source->UnadviseSink(editSink_);
+            if (layoutSink_ != TF_INVALID_COOKIE) source->UnadviseSink(layoutSink_);
         }
         editSink_ = TF_INVALID_COOKIE;
+        layoutSink_ = TF_INVALID_COOKIE;
         context_.Reset();
+    }
+
+    void clearGhost() {
+        ghostCaret_.Reset();
+        ghostText_.clear();
+        ghost_.clear();
+    }
+
+    void positionGhost(ITfContext *context, TfEditCookie cookie) {
+        if (!ghostCaret_) return;
+        TF_SELECTION selection{};
+        ULONG count = 0;
+        if (FAILED(context->GetSelection(cookie, TF_DEFAULT_SELECTION, 1, &selection, &count)) || !count) {
+            ghost_.hide();
+            return;
+        }
+        ComPtr<ITfRange> caret;
+        caret.Attach(selection.range);
+        LONG first = 0;
+        LONG last = 0;
+        ComPtr<ITfContextView> view;
+        if (FAILED(caret->CompareStart(cookie, ghostCaret_.Get(), TF_ANCHOR_START, &first)) || first ||
+            FAILED(caret->CompareEnd(cookie, ghostCaret_.Get(), TF_ANCHOR_END, &last)) || last ||
+            FAILED(context->GetActiveView(view.GetAddressOf()))) {
+            ghost_.hide();
+            return;
+        }
+        ghost_.show(view.Get(), cookie, caret.Get(), ghostText_);
+    }
+
+    void setGhost(ITfContext *context, TfEditCookie cookie, std::wstring text) {
+        if (text.empty() || uiLess_) {
+            clearGhost();
+            return;
+        }
+        TF_SELECTION selection{};
+        ULONG count = 0;
+        if (FAILED(context->GetSelection(cookie, TF_DEFAULT_SELECTION, 1, &selection, &count)) || !count) {
+            clearGhost();
+            return;
+        }
+        ghostCaret_.Attach(selection.range);
+        if (FAILED(ghostCaret_->Collapse(cookie, TF_ANCHOR_END))) {
+            clearGhost();
+            return;
+        }
+        ghostText_ = std::move(text);
+        positionGhost(context, cookie);
     }
 
     void focusBackend() {
@@ -622,16 +860,18 @@ private:
     HRESULT applyUpdate(ITfContext *context, TfEditCookie cookie, const UpdateView &update, BOOL *changed) {
         if (!update.preedit.data && !update.commit.len) return S_OK;
         if (update.disconnected && !update.commit.len) {
-            // Keep the text the application already displays. Ghost text is only in the popup.
+            // Preserve the application's composition if the daemon goes away.
             stopPolling();
             candidates_.clear();
             candidateUi_.clear();
+            clearGhost();
             auto composition = std::move(composition_);
             return composition ? composition->EndComposition(cookie) : S_OK;
         }
         // Copy the engine views before calling TSF, whose callbacks can reset the engine.
         const auto committed = wide(update.commit);
         const auto preedit = wide(update.preedit);
+        auto ghost = wide(update.ghost);
         std::vector<std::wstring> items;
         items.reserve(update.candidateCount);
         for (size_t i = 0; i < update.candidateCount; ++i) {
@@ -678,13 +918,16 @@ private:
                     candidates_.show(context, cookie, caret.Get(), rows);
                 }
             }
+            setGhost(context, cookie, std::move(ghost));
             return S_OK;
         }
         if (!composition_) {
             const auto hr = beginComposition(context, cookie, preedit);
             if (FAILED(hr)) return hr;
         }
-        return replaceComposition(context, cookie, preedit, update.cursor, changed, &rows);
+        const auto hr = replaceComposition(context, cookie, preedit, update.cursor, changed, &rows);
+        if (SUCCEEDED(hr)) setGhost(context, cookie, std::move(ghost));
+        return hr;
     }
 
     HRESULT beginComposition(ITfContext *context, TfEditCookie cookie, const std::wstring &preedit) {
@@ -733,12 +976,16 @@ private:
     ComPtr<ITfThreadMgr> manager_;
     ComPtr<ITfContext> context_;
     ComPtr<ITfComposition> composition_;
+    ComPtr<ITfRange> ghostCaret_;
     std::unique_ptr<Frontend, decltype(&chengyi_tsf_free)> frontend_{nullptr, chengyi_tsf_free};
     CandidateWindow candidates_;
     CandidateUi candidateUi_;
+    GhostText ghost_;
+    std::wstring ghostText_;
     TfClientId client_ = 0;
     DWORD threadSink_ = TF_INVALID_COOKIE;
     DWORD editSink_ = TF_INVALID_COOKIE;
+    DWORD layoutSink_ = TF_INVALID_COOKIE;
     bool keySink_ = false;
     bool editing_ = false;
     bool backendFocused_ = false;

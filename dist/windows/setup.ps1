@@ -22,7 +22,6 @@ if ($Action -eq 'EnableStartup') {
     $link = $shell.CreateShortcut($startupLink)
     $link.TargetPath = $daemon
     $link.WorkingDirectory = $InstallDir
-    $link.WindowStyle = 7
     $link.Save()
     Start-Process -FilePath $daemon -WorkingDirectory $InstallDir -WindowStyle Hidden
     return

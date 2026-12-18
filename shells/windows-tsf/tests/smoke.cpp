@@ -73,10 +73,10 @@ bool testFrontend(bool connectDaemon) {
     }
 
     UpdateView update{};
-    const auto send = [&](uint32_t ch, NamedKey named = NamedKey::None) {
+    const auto send = [&](uint32_t ch, NamedKey named = NamedKey::None, uint32_t mods = 0) {
         const auto key = static_cast<uint32_t>(named);
-        return chengyi_tsf_test_key(frontend.get(), ch, key, 0) &&
-               chengyi_tsf_key(frontend.get(), ch, key, 0, &update);
+        return chengyi_tsf_test_key(frontend.get(), ch, key, mods) &&
+               chengyi_tsf_key(frontend.get(), ch, key, mods, &update);
     };
     for (const char ch : std::string_view("su3cl3")) {
         if (!check(send(ch), "consume a Zhuyin key")) return false;
@@ -94,8 +94,21 @@ bool testFrontend(bool connectDaemon) {
     }
     if (!check(send(0, NamedKey::Enter), "commit with Enter")) return false;
     const auto committed = textView(update.commit);
-    return check(committed.starts_with(u"你好") && committed.ends_with(u"OK"), "commit mixed text") &&
-           check(update.preedit.data && !update.preedit.len, "return an explicit preedit clear");
+    if (!check(committed.starts_with(u"你好") && committed.ends_with(u"OK"), "commit mixed text") ||
+        !check(update.preedit.data && !update.preedit.len, "return an explicit preedit clear")) return false;
+
+    constexpr auto regular = static_cast<uint32_t>(NamedKey::None);
+    if (!check(send('.', NamedKey::None, Ctrl) && textView(update.commit) == u"。",
+               "Ctrl+period commits a fullwidth period") ||
+        !check(send('s') && send('u') && send('3'), "compose before typing punctuation") ||
+        !check(send(',', NamedKey::None, Ctrl) && textView(update.preedit) == u"你，",
+               "Ctrl+comma adds fullwidth punctuation to the composition") ||
+        !check(!chengyi_tsf_test_key(frontend.get(), 'A', regular, Ctrl), "Ctrl+A belongs to the application")) {
+        return false;
+    }
+    return check(!chengyi_tsf_key(frontend.get(), 'A', regular, Ctrl, &update) &&
+                 textView(update.commit) == u"你，" && update.preedit.data && !update.preedit.len,
+                 "Ctrl+A ends the composition and passes through");
 }
 
 } // namespace
