@@ -809,6 +809,37 @@ fn a_phrase_the_user_types_often_is_shown_without_asking_the_model() {
 }
 
 #[test]
+fn one_plugin_phrase_can_be_accepted_with_the_model_disabled() {
+    let mut e = engine();
+    e.set_llm(false);
+    e.set_plugin_phrases(PhraseBook::new(&["你好嗎"]));
+    type_str(&mut e, "su3cl3");
+    assert_eq!(e.ghost(CTX).as_deref(), Some("嗎"));
+    assert!(e.take_effects().is_empty());
+    assert_eq!(commits(&named(&mut e, NamedKey::Tab)), ["你好嗎"]);
+}
+
+#[test]
+fn a_model_correction_updates_the_plugin_phrase() {
+    let mut e = engine_with(LEX_SPLIT, EngineConfig::default());
+    e.set_plugin_phrases(PhraseBook::new(&["你好世界", "妳好朋友"]));
+    type_str(&mut e, "su3cl3");
+    assert_eq!(e.ghost(CTX).as_deref(), Some("世界"));
+    let job = last_job(&mut e);
+    assert!(!job.want_prediction);
+    let best = job.candidates.iter().position(|c| c == "妳好").unwrap();
+    assert!(
+        e.apply_llm(LlmResult {
+            best: Some(best),
+            ..LlmResult::empty(&job)
+        })
+        .is_some()
+    );
+    assert_eq!(e.ghost(CTX).as_deref(), Some("朋友"));
+    assert_eq!(commits(&named(&mut e, NamedKey::Tab)), ["妳好朋友"]);
+}
+
+#[test]
 fn ghost_not_requested_after_latin_text() {
     let mut e = engine();
     type_str(&mut e, "su3");
@@ -2201,4 +2232,37 @@ fn the_open_candidate_list_stays_stable_and_escape_resumes_correction() {
     named(&mut e, NamedKey::Escape);
     assert!(e.apply_llm(res).is_none());
     pick_auto(&mut e, "你郝");
+}
+
+#[test]
+fn a_typed_abbrev_trigger_tops_the_candidate_list_and_commits_its_expansion() {
+    let mut e = engine();
+    e.set_abbrevs(crate::abbrev::AbbrevTable::new([(
+        "omw".to_string(),
+        "on my way".to_string(),
+    )]));
+    type_str(&mut e, "omw");
+    let items = candidate_items(&named(&mut e, NamedKey::Down));
+    assert_eq!(items.first().map(String::as_str), Some("on my way"));
+
+    named(&mut e, NamedKey::Enter);
+    assert_eq!(e.composition(CTX), "on my way");
+    let r = named(&mut e, NamedKey::Enter);
+    assert!(r.actions.contains(&Action::Commit("on my way".into())));
+}
+
+#[test]
+fn a_partial_or_unknown_trigger_adds_no_abbrev_candidate() {
+    let mut e = engine();
+    e.set_abbrevs(crate::abbrev::AbbrevTable::new([(
+        "omw".to_string(),
+        "on my way".to_string(),
+    )]));
+    type_str(&mut e, "om");
+    assert!(
+        !candidate_items(&named(&mut e, NamedKey::Down))
+            .iter()
+            .any(|c| c == "on my way"),
+        "只在整串完全相符時才出現"
+    );
 }

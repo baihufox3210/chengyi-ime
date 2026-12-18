@@ -412,6 +412,29 @@ fn learned_words_come_first_for_their_reading() {
 }
 
 #[test]
+fn refreshing_personal_words_keeps_plugin_words_and_completions() {
+    let base = MemLexicon::from_tsv("王\tㄨㄤˊ\t500\n")
+        .unwrap()
+        .with_plugin_words(&[("ㄨㄤˊ ㄒㄧㄠˇ ㄇㄧㄥˊ".into(), "王小明".into(), 5)]);
+    let learned = base.with_user_words(&[
+        ("ㄨㄤˊ ㄒㄧㄠˇ ㄇㄧㄥˊ".into(), "王曉明".into(), 1),
+        ("ㄨㄤˊ ㄒㄧㄠˇ ㄇㄧㄥˊ".into(), "王小明".into(), 1),
+    ]);
+    assert_eq!(
+        texts(&learned.lookup(&syls("ㄨㄤˊ ㄒㄧㄠˇ ㄇㄧㄥˊ"))),
+        ["王小明", "王曉明"]
+    );
+
+    let cleared = learned.with_user_words(&[]);
+    assert_eq!(
+        texts(&cleared.lookup(&syls("ㄨㄤˊ ㄒㄧㄠˇ ㄇㄧㄥˊ"))),
+        ["王小明"]
+    );
+    assert_eq!(cleared.completions(&syls("ㄨㄤˊ"), "", 1)[0].text, "王小明");
+    assert!(Arc::ptr_eq(&base.plugins, &cleared.plugins));
+}
+
+#[test]
 fn word_readings_keep_the_reading_of_each_word() {
     let lex = MemLexicon::from_tsv(
         "行\tㄒㄧㄥˊ\t90\n行\tㄏㄤˊ\t10\n銀行\tㄧㄣˊ ㄏㄤˊ\t50\n銀\tㄧㄣˊ\t5\n",

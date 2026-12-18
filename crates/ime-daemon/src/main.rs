@@ -1,5 +1,6 @@
 mod config;
 
+use ime_core::abbrev::AbbrevTable;
 use ime_core::lexicon::PairTable;
 use ime_core::llm::LlmResult;
 use ime_core::phrases::PhraseBook;
@@ -371,14 +372,15 @@ impl ConfigWatch {
         (watch, settings, problems)
     }
 
-    fn tuned(&self, base: &MemLexicon) -> MemLexicon {
+    fn tuned(&self) -> MemLexicon {
         let state = lock(&self.state);
-        self.tune(base, state.0)
+        self.tune(state.0)
     }
 
-    fn tune(&self, base: &MemLexicon, settings: config::Settings) -> MemLexicon {
+    fn tune(&self, settings: config::Settings) -> MemLexicon {
         let weights = lock(&self.weights).0.clone();
-        base.with_exact_tones(!settings.wrong_tones)
+        self.base
+            .with_exact_tones(!settings.wrong_tones)
             .with_weights((*weights).clone())
     }
 }
@@ -435,7 +437,7 @@ fn reload_settings(shared: &Shared) {
             .as_ref()
             .is_some_and(|tx| tx.send(HistoryMsg::Refresh).is_ok())
     {
-        Some(Arc::new(watch.tune(&watch.base, new)))
+        Some(Arc::new(watch.tune(new)))
     } else {
         None
     };
@@ -748,20 +750,18 @@ fn apply_result(shared: &Arc<Shared>, res: LlmResult) {
 
 fn refresh(shared: &Shared, base: &MemLexicon, rec: &mut Recorder) {
     let lex = match &shared.config {
-        Some(watch) => boosted(&watch.tuned(base), rec),
+        Some(watch) => boosted(&watch.tuned(), rec),
         None => boosted(base, rec),
     };
     let reverted = rec.reverted_corrections().unwrap_or_else(|e| {
         log!("讀取被退回的自動更正失敗，暫不套用：{e}");
         HashMap::new()
     });
-    let phrases = rec.sentences().map_or_else(
-        |e| {
-            log!("讀取常用片語失敗，暫不套用：{e}");
-            PhraseBook::default()
-        },
-        |s| PhraseBook::new(&s),
-    );
+    let sentences = rec.sentences().unwrap_or_else(|e| {
+        log!("讀取常用片語失敗，暫不套用：{e}");
+        Vec::new()
+    });
+    let phrases = PhraseBook::new(&sentences);
     let mut engine = lock(&shared.engine);
     engine.set_lexicon(Arc::new(lex));
     engine.set_reverted_corrections(reverted);
@@ -861,12 +861,28 @@ fn run(args: Args) -> io::Result<()> {
     let lexicon = MemLexicon::from_tsv(&lexicon_src).map_err(|e| invalid("中文詞庫", e))?;
     let lexicon = with_corpus_bigrams(lexicon, args.bigram.as_deref())?;
     let lexicon = with_corpus_unigrams(lexicon, args.unigram.as_deref())?;
+    let plugins = ime_plugin::Plugins::load(&paths::system_data_dirs());
+    for p in &plugins.problems {
+        log!("外掛：{p}");
+    }
+    if !plugins.loaded.is_empty() {
+        let names: Vec<&str> = plugins.loaded.iter().map(|p| p.name.as_str()).collect();
+        log!(
+            "載入 {} 個外掛：{}（詞 {}、片語 {}、縮寫 {}）",
+            plugins.loaded.len(),
+            names.join("、"),
+            plugins.words.len(),
+            plugins.sentences.len(),
+            plugins.abbrevs.len()
+        );
+    }
+    let lexicon = lexicon.with_plugin_words(&plugins.words);
     let (watch, settings, problems) =
-        ConfigWatch::new(paths::config_dir().join(CONFIG_FILE), lexicon.clone());
+        ConfigWatch::new(paths::config_dir().join(CONFIG_FILE), lexicon);
     for p in &problems {
         log!("設定檔：{p}");
     }
-    let base = watch.tuned(&lexicon);
+    let base = watch.tuned();
 
     let mut notices = Vec::new();
     if sample_lexicon || sample_english {
@@ -897,7 +913,9 @@ fn run(args: Args) -> io::Result<()> {
     };
     log!("詞庫 {} 筆，語言模型：{}", base.len(), model.name());
 
-    let engine = Engine::new(Box::new(Dachen), Arc::new(base.clone()), english, cfg);
+    let mut engine = Engine::new(Box::new(Dachen), Arc::new(base.clone()), english, cfg);
+    engine.set_plugin_phrases(PhraseBook::new(&plugins.sentences));
+    engine.set_abbrevs(AbbrevTable::new(plugins.abbrevs));
     let idle = Duration::from_secs(args.llm_idle.unwrap_or(LLM_IDLE_SECS));
     let predictor = Predictor::new(model, PredictorConfig::default());
     let worker = match &ctl {

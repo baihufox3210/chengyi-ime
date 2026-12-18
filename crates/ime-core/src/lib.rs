@@ -1,3 +1,4 @@
+pub mod abbrev;
 pub mod context;
 pub mod decoder;
 pub mod engine;

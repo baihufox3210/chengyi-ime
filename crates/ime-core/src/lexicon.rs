@@ -282,6 +282,7 @@ pub struct MemLexicon {
     corpus_bigrams: Arc<PairTable>,
     total: f64,
     user: Arc<Index>,
+    plugins: Arc<Index>,
     exact_tones: bool,
 }
 
@@ -335,6 +336,7 @@ impl MemLexicon {
             corpus_bigrams: Arc::default(),
             total,
             user: Arc::default(),
+            plugins: Arc::default(),
             exact_tones: false,
         }
     }
@@ -486,6 +488,20 @@ impl MemLexicon {
     }
 
     pub fn with_user_words(&self, words: &[(String, String, u32)]) -> Self {
+        MemLexicon {
+            user: Arc::new(self.index_custom_words(words)),
+            ..self.clone()
+        }
+    }
+
+    pub fn with_plugin_words(&self, words: &[(String, String, u32)]) -> Self {
+        MemLexicon {
+            plugins: Arc::new(self.index_custom_words(words)),
+            ..self.clone()
+        }
+    }
+
+    fn index_custom_words(&self, words: &[(String, String, u32)]) -> Index {
         let mut rows = Rows::default();
         for (zhuyin, text, n) in words {
             let Some(key) = zhuyin
@@ -508,10 +524,7 @@ impl MemLexicon {
             rows.push(&key, text, cost);
         }
         rows.merge(f64::min);
-        MemLexicon {
-            user: Arc::new(rows.into_index(|cost| cost as f32, |_, _| {})),
-            ..self.clone()
-        }
+        rows.into_index(|cost| cost as f32, |_, _| {})
     }
 
     fn accumulate<'a>(
@@ -536,8 +549,13 @@ impl MemLexicon {
         }
     }
 
-    fn candidate_indexes(&self) -> [&Index; 3] {
-        [&self.index, &self.user, &self.complements]
+    fn word_indexes(&self) -> [&Index; 3] {
+        [&self.index, &self.user, &self.plugins]
+    }
+
+    fn candidate_indexes(&self) -> [&Index; 4] {
+        let [base, user, plugins] = self.word_indexes();
+        [base, user, plugins, &self.complements]
     }
 }
 
@@ -584,7 +602,7 @@ impl Lexicon for MemLexicon {
                 ..*typed
             }];
             let key = index::pack(&neutral);
-            for index in [&*self.index, &*self.user] {
+            for index in self.word_indexes() {
                 if let Some(g) = index.get(&key) {
                     let particles = index
                         .entries(g)
@@ -631,7 +649,7 @@ impl Lexicon for MemLexicon {
         }
         let base = index::pack(typed);
         let mut best: HashMap<&str, (f32, usize)> = HashMap::new();
-        for index in [&*self.index, &*self.user] {
+        for index in self.word_indexes() {
             for g in index.longer(&base) {
                 let key = index.key(g);
                 let Some(penalty) = self.tone_penalty(typed, key) else {

@@ -21,6 +21,10 @@ pub trait Keymap: Send + Sync {
     }
 }
 
+pub fn can_start_preedit(keymap: &dyn Keymap, ch: char) -> bool {
+    ch.is_ascii_alphanumeric() || (ch.is_ascii_graphic() && keymap.map(ch).is_some())
+}
+
 const QWERTY: [&str; 4] = ["1234567890-", "qwertyuiop", "asdfghjkl;", "zxcvbnm,./"];
 
 fn qwerty_neighbours(ch: char) -> Vec<char> {

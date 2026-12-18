@@ -736,14 +736,16 @@ fn settings_are_reapplied_when_the_config_file_changes() {
     let dir = TempDir::new();
     std::fs::create_dir_all(&dir.0).unwrap();
     let path = dir.0.join("config");
-    let lexicon = MemLexicon::from_tsv(SAMPLE_LEX).unwrap();
-    let (watch, settings, _) = ConfigWatch::new(path.clone(), lexicon.clone());
+    let lexicon = MemLexicon::from_tsv(SAMPLE_LEX)
+        .unwrap()
+        .with_plugin_words(&[("ㄍㄢˇ".into(), "敢".into(), 900)]);
+    let (watch, settings, _) = ConfigWatch::new(path.clone(), lexicon);
     assert!(!settings.typo_fixing);
     let (worker_shared, _worker) = shared();
     let shared = Shared {
         engine: Mutex::new(Engine::new(
             Box::new(Dachen),
-            Arc::new(watch.tuned(&lexicon)),
+            Arc::new(watch.tuned()),
             english(),
             EngineConfig::default(),
         )),
@@ -761,6 +763,7 @@ fn settings_are_reapplied_when_the_config_file_changes() {
         caps: 0,
     });
     assert_eq!(type_and_clear(&shared, 1, "s3"), "s3");
+    assert_eq!(type_and_clear(&shared, 1, "e03"), "敢");
 
     let write = |text: &str, secs: u64| {
         std::fs::write(&path, text).unwrap();
@@ -779,6 +782,7 @@ fn settings_are_reapplied_when_the_config_file_changes() {
     reload_settings(&shared);
     assert_eq!(type_and_clear(&shared, 1, "s3"), "s3");
     assert!(!lock(&shared.config.as_ref().unwrap().state).0.wrong_tones);
+    assert_eq!(type_and_clear(&shared, 1, "e03"), "敢");
 
     // 預選字數不必重啟就生效：改成 1 字後，打第二個字時第一個字就送出。
     write(

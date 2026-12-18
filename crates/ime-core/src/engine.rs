@@ -1,9 +1,10 @@
+use crate::abbrev::AbbrevTable;
 use crate::context::ContextBuffer;
 use crate::decoder::{
     Before, Candidate, Constraints, DecodeConfig, Decoder, Lock, SegKind, Segment,
 };
 use crate::english;
-use crate::keymap::Keymap;
+use crate::keymap::{Keymap, can_start_preedit};
 use crate::lexicon::{EnglishLexicon, Lexicon, bigram_after, bigram_before, context_tail};
 use crate::llm::{CompletionHint, LlmJob, LlmResult};
 use crate::phrases::PhraseBook;
@@ -186,6 +187,8 @@ pub struct Engine {
     tick: u64,
     reverted: HashMap<(String, String), u32>,
     phrases: Arc<PhraseBook>,
+    plugin_phrases: PhraseBook,
+    abbrevs: AbbrevTable,
 }
 
 fn is_zhuyin_text(text: &str) -> bool {
@@ -251,11 +254,21 @@ impl Engine {
             tick: 0,
             reverted: HashMap::new(),
             phrases: Arc::default(),
+            plugin_phrases: PhraseBook::default(),
+            abbrevs: AbbrevTable::default(),
         }
     }
 
     pub fn set_phrases(&mut self, phrases: PhraseBook) {
         self.phrases = Arc::new(phrases);
+    }
+
+    pub fn set_plugin_phrases(&mut self, phrases: PhraseBook) {
+        self.plugin_phrases = phrases;
+    }
+
+    pub fn set_abbrevs(&mut self, abbrevs: AbbrevTable) {
+        self.abbrevs = abbrevs;
     }
 
     pub fn set_reverted_corrections(&mut self, reverted: HashMap<(String, String), u32>) {
@@ -562,7 +575,7 @@ impl Engine {
                 pass_with(self.commit(ctx, None))
             };
         }
-        if empty && (c == ' ' || (self.keymap.map(c).is_none() && !c.is_ascii_alphanumeric())) {
+        if empty && !can_start_preedit(&*self.keymap, c) {
             return pass();
         }
 
@@ -733,12 +746,30 @@ impl Engine {
 
     fn open_cands(&mut self, ctx: CtxId) -> Vec<Action> {
         let s = self.ctxs.get_mut(&ctx).unwrap();
-        let items = Self::cands_at_cursor(s, &*self.lex, &self.en);
+        let mut items = Self::cands_at_cursor(s, &*self.lex, &self.en);
+        if let Some(c) = Self::abbrev_cand(s, &self.abbrevs) {
+            items.retain(|x| x.text != c.text || x.raw != c.raw);
+            items.insert(0, c);
+        }
         if !items.is_empty() {
             s.cand = Some(CandMode { items, selected: 0 });
             s.ghost = None;
         }
         self.render(ctx)
+    }
+
+    fn abbrev_cand(s: &CtxState, abbrevs: &AbbrevTable) -> Option<Candidate> {
+        if abbrevs.is_empty() || s.raw.is_empty() || !s.at_end() {
+            return None;
+        }
+        let typed: String = s.raw.iter().map(|k| k.ch).collect();
+        let expansion = abbrevs.get(&typed)?;
+        Some(Candidate {
+            text: expansion.to_string(),
+            raw: 0..s.raw.len(),
+            syllables: 0,
+            cost: 0.0,
+        })
     }
 
     fn cand_key(&mut self, ctx: CtxId, key: KeyEvent) -> Response {
@@ -910,26 +941,38 @@ impl Engine {
         if recompute {
             Self::recompute(s, &*self.keymap, &*self.lex, &self.en, &self.cfg.costs);
         }
-        if self.cfg.enable_llm && s.record() && !s.raw.is_empty() {
-            let mut prediction = Self::wants_prediction(s);
-            if prediction
-                && !self.phrases.is_empty()
-                && let Some(ghost) =
-                    self.phrases
-                        .predict(&format!("{}{}", s.context.text(), s.text()))
-            {
-                s.ghost = Some(ghost);
+        if s.record() && !s.raw.is_empty() {
+            let wants_prediction = Self::wants_prediction(s);
+            if wants_prediction {
+                let history = self.cfg.enable_llm.then_some(&*self.phrases);
+                s.ghost = Self::phrase_prediction(s, &self.plugin_phrases, history);
                 s.ghost_breaks.clear();
-                prediction = false;
             }
-            self.effects.push(Effect::PrepareLlm(LlmRequest {
-                ctx,
-                generation: s.generation,
-                prediction,
-                completion: true,
-            }));
+            if self.cfg.enable_llm {
+                self.effects.push(Effect::PrepareLlm(LlmRequest {
+                    ctx,
+                    generation: s.generation,
+                    prediction: wants_prediction && s.ghost.is_none(),
+                    completion: true,
+                }));
+            }
         }
         self.render(ctx)
+    }
+
+    fn phrase_prediction(
+        s: &CtxState,
+        plugins: &PhraseBook,
+        history: Option<&PhraseBook>,
+    ) -> Option<String> {
+        let history = history.filter(|book| !book.is_empty());
+        if plugins.is_empty() && history.is_none() {
+            return None;
+        }
+        let typed = format!("{}{}", s.context.text(), s.text());
+        plugins
+            .predict_authored(&typed)
+            .or_else(|| history?.predict(&typed))
     }
 
     /// A language-model edit made while a word was still being typed must not pin it: once the user
@@ -1392,7 +1435,19 @@ impl Engine {
                 edited = true;
             }
         }
-        if s.at_end()
+        let mut local_prediction = false;
+        if edited {
+            Self::recompute(s, &*self.keymap, &*self.lex, &self.en, &self.cfg.costs);
+            s.ghost = if Self::wants_prediction(s) {
+                Self::phrase_prediction(s, &self.plugin_phrases, Some(&self.phrases))
+            } else {
+                None
+            };
+            s.ghost_breaks.clear();
+            local_prediction = s.ghost.is_some();
+        }
+        if !local_prediction
+            && s.at_end()
             && let Some(raw) = res.ghost
             && let ghost = raw.chars().filter(|c| !c.is_control()).collect::<String>()
             && !ghost.is_empty()
@@ -1408,18 +1463,15 @@ impl Engine {
         if !changed {
             return None;
         }
-        if edited {
-            Self::recompute(s, &*self.keymap, &*self.lex, &self.en, &self.cfg.costs);
-            if s.refined < REFINE_ROUNDS {
-                s.job_alts.clear();
-                s.refined += 1;
-                self.effects.push(Effect::PrepareLlm(LlmRequest {
-                    ctx: res.ctx,
-                    generation: s.generation,
-                    prediction: true,
-                    completion: false,
-                }));
-            }
+        if edited && s.refined < REFINE_ROUNDS {
+            s.job_alts.clear();
+            s.refined += 1;
+            self.effects.push(Effect::PrepareLlm(LlmRequest {
+                ctx: res.ctx,
+                generation: s.generation,
+                prediction: !local_prediction,
+                completion: false,
+            }));
         }
         Some(self.render(res.ctx))
     }

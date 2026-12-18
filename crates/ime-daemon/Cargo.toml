@@ -14,6 +14,7 @@ ime-core.workspace = true
 ime-predictor.workspace = true
 ime-history.workspace = true
 ime-platform.workspace = true
+ime-plugin.workspace = true
 
 [target.'cfg(all(target_os = "linux", target_env = "gnu"))'.dependencies]
 libc.workspace = true

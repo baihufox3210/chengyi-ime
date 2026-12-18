@@ -160,6 +160,10 @@ To move a word up or down without touching the lexicon, give it a multiplier in 
 亨    0.2
 ```
 
+### Plugins
+
+Drop a folder under `~/.local/share/chengyi-ime/plugins/` to add your own words, phrases, symbols and text macros (type a trigger such as `omw`, press <kbd>↓</kbd>, get its expansion). Plugins are pure data — nothing runs as code. See [docs/plugins.md](docs/plugins.md).
+
 <details>
 <summary><b>Daemon options</b></summary>
 
