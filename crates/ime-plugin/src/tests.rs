@@ -269,3 +269,38 @@ fn a_symlink_must_resolve_inside_the_plugin() {
     assert_eq!(plugins.problems.len(), 1);
     assert!(plugins.problems[0].contains("outside.tsv"));
 }
+
+#[test]
+fn stamp_changes_when_a_plugin_is_added_or_edited() {
+    let tmp = TempDir::new();
+    let roots = std::slice::from_ref(&tmp.0);
+    let empty = Plugins::stamp(roots);
+
+    tmp.plugin(
+        "cat",
+        &[
+            ("plugin.conf", "dictionary = w.tsv\n"),
+            ("w.tsv", "喵\tㄇㄠ\n"),
+        ],
+    );
+    let after_add = Plugins::stamp(roots);
+    assert!(after_add.is_some());
+    assert_ne!(empty, after_add, "新增外掛後指紋應改變");
+
+    std::thread::sleep(std::time::Duration::from_millis(10));
+    std::fs::write(
+        tmp.0.join(PLUGINS_DIR).join("cat").join("w.tsv"),
+        "喵\tㄇㄠ\t5\n",
+    )
+    .unwrap();
+    let after_edit = Plugins::stamp(roots);
+    assert!(after_edit >= after_add, "編輯檔案後指紋不應變舊");
+}
+
+#[test]
+fn stamp_is_none_without_any_plugins_dir() {
+    let tmp = TempDir::new();
+    std::fs::remove_dir_all(&tmp.0).unwrap();
+    assert_eq!(Plugins::stamp(std::slice::from_ref(&tmp.0)), None);
+    std::fs::create_dir_all(&tmp.0).unwrap();
+}

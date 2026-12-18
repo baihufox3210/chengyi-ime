@@ -17,7 +17,9 @@ scans `chengyi-ime/plugins/` under each entry of `XDG_DATA_DIRS`. The defaults
 are `/usr/local/share` and `/usr/share`. When folder names match, the first
 folder takes precedence.
 
-Restart the daemon after adding or editing a plugin. On a systemd setup, run
+Adding or editing a plugin takes effect the next time a text field gets focus —
+the daemon notices the change on disk and reloads, no restart needed. If it does
+not seem to pick up, restarting the daemon always reloads:
 
 ```sh
 systemctl --user restart chengyi-ime-daemon
@@ -124,5 +126,5 @@ macros     = macros.tsv
 omw	on my way
 ```
 
-Restart the daemon and the words, and the `;ymd` / `omw` macros, are available
+Focus any text field and the words, and the `;ymd` / `omw` macros, are available
 everywhere.

@@ -6,6 +6,7 @@ use std::collections::HashSet;
 use std::fs;
 use std::io;
 use std::path::{Component, Path, PathBuf};
+use std::time::SystemTime;
 
 const PLUGINS_DIR: &str = "plugins";
 const MANIFEST: &str = "plugin.conf";
@@ -208,6 +209,14 @@ impl Plugins {
         plugins
     }
 
+    pub fn stamp(roots: &[PathBuf]) -> Option<SystemTime> {
+        let mut latest = None;
+        for root in roots {
+            collect_mtime(&root.join(PLUGINS_DIR), &mut latest, 0);
+        }
+        latest
+    }
+
     fn note(&mut self, dir: &Path, file: &str, problems: Vec<String>) {
         if !problems.is_empty() {
             let path = dir.join(file);
@@ -277,6 +286,25 @@ impl Plugins {
             sentences: self.sentences.len() - before.1,
             abbrevs: self.abbrevs.len() - before.2,
         });
+    }
+}
+
+fn collect_mtime(path: &Path, latest: &mut Option<SystemTime>, depth: usize) {
+    let Ok(meta) = fs::symlink_metadata(path) else {
+        return;
+    };
+    if let Ok(m) = meta.modified() {
+        *latest = Some(latest.map_or(m, |l: SystemTime| l.max(m)));
+    }
+    if meta.is_dir()
+        && depth < 8
+        && let Ok(entries) = fs::read_dir(path)
+    {
+        let mut paths: Vec<PathBuf> = entries.flatten().map(|e| e.path()).collect();
+        paths.sort();
+        for p in paths {
+            collect_mtime(&p, latest, depth + 1);
+        }
     }
 }
 

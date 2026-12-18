@@ -361,19 +361,28 @@ struct Shared {
     notices: Mutex<Vec<String>>,
     config: Option<ConfigWatch>,
     model: Option<Arc<model::ModelCtl>>,
-    plugin_catalog: AdminReply,
+    plugin_catalog: Mutex<AdminReply>,
 }
 
 struct ConfigWatch {
     path: PathBuf,
     weights_path: PathBuf,
-    base: MemLexicon,
+    pristine: MemLexicon,
+    base: Mutex<MemLexicon>,
+    plugin_roots: Vec<PathBuf>,
+    plugins_stamp: Mutex<Option<SystemTime>>,
     state: Mutex<(config::Settings, Option<SystemTime>)>,
     weights: Mutex<(Arc<config::Weights>, Option<SystemTime>)>,
 }
 
 impl ConfigWatch {
-    fn new(path: PathBuf, base: MemLexicon) -> (Self, config::Settings, Vec<String>) {
+    fn new(
+        path: PathBuf,
+        pristine: MemLexicon,
+        base: MemLexicon,
+        plugin_roots: Vec<PathBuf>,
+        plugins_stamp: Option<SystemTime>,
+    ) -> (Self, config::Settings, Vec<String>) {
         let weights_path = path.with_file_name(WEIGHTS_FILE);
         let stamp = modified(&path);
         let (settings, mut problems) = config::load(&path);
@@ -387,7 +396,10 @@ impl ConfigWatch {
             weights: Mutex::new((Arc::new(weights), modified(&weights_path))),
             weights_path,
             path,
-            base,
+            pristine,
+            base: Mutex::new(base),
+            plugin_roots,
+            plugins_stamp: Mutex::new(plugins_stamp),
             state: Mutex::new((settings, stamp)),
         };
         (watch, settings, problems)
@@ -400,9 +412,22 @@ impl ConfigWatch {
 
     fn tune(&self, settings: config::Settings) -> MemLexicon {
         let weights = lock(&self.weights).0.clone();
-        self.base
+        lock(&self.base)
             .with_exact_tones(!settings.wrong_tones)
             .with_weights((*weights).clone())
+    }
+
+    fn reload_plugins(&self) -> Option<ime_plugin::Plugins> {
+        let stamp = ime_plugin::Plugins::stamp(&self.plugin_roots);
+        let mut cur = lock(&self.plugins_stamp);
+        if *cur == stamp {
+            return None;
+        }
+        *cur = stamp;
+        drop(cur);
+        let plugins = ime_plugin::Plugins::load(&self.plugin_roots);
+        *lock(&self.base) = self.pristine.with_plugin_words(&plugins.words);
+        Some(plugins)
     }
 }
 
@@ -473,6 +498,40 @@ fn reload_settings(shared: &Shared) {
 
 fn on_off(on: bool) -> &'static str {
     if on { "開" } else { "關" }
+}
+
+fn reload_plugins(shared: &Shared) {
+    let Some(watch) = &shared.config else {
+        return;
+    };
+    let Some(plugins) = watch.reload_plugins() else {
+        return;
+    };
+    for p in &plugins.problems {
+        log!("外掛：{p}");
+    }
+    log!(
+        "外掛有變動，已重新載入 {} 個（詞 {}、片語 {}、縮寫 {}）",
+        plugins.loaded.len(),
+        plugins.words.len(),
+        plugins.sentences.len(),
+        plugins.abbrevs.len()
+    );
+    {
+        let mut engine = lock(&shared.engine);
+        engine.set_plugin_phrases(PhraseBook::new(&plugins.sentences));
+        engine.set_abbrevs(AbbrevTable::new(plugins.abbrevs));
+    }
+    *lock(&shared.plugin_catalog) = plugin_catalog(plugins.loaded);
+    if !shared
+        .history
+        .as_ref()
+        .is_some_and(|tx| tx.send(HistoryMsg::Refresh).is_ok())
+    {
+        let settings = lock(&watch.state).0;
+        let lex = Arc::new(watch.tune(settings));
+        lock(&shared.engine).set_lexicon(lex);
+    }
 }
 
 enum HistoryMsg {
@@ -668,7 +727,7 @@ fn serve(shared: &Arc<Shared>, stream: transport::Stream) -> io::Result<()> {
                         AdminReq::ModelStatus | AdminReq::SetModel { .. } => {
                             model_admin(shared, req)
                         }
-                        AdminReq::ListPlugins => shared.plugin_catalog.clone(),
+                        AdminReq::ListPlugins => lock(&shared.plugin_catalog).clone(),
                         req => ask_history(shared, req),
                     };
                     write_frame(&mut *lock(&writer), &Frame::AdminReply { id, reply })?;
@@ -683,6 +742,7 @@ fn serve(shared: &Arc<Shared>, stream: transport::Stream) -> io::Result<()> {
             *msg.ctx_mut() = ctx;
             if matches!(msg, ShellMsg::FocusIn { .. }) {
                 reload_settings(shared);
+                reload_plugins(shared);
                 sync_llm(shared);
             }
             let mut out = lock(&writer);
@@ -877,7 +937,9 @@ fn run(args: Args) -> io::Result<()> {
     let (lexicon, sample_lexicon) = load_lexicon(args.lexicon.as_deref())?;
     let lexicon = with_corpus_bigrams(lexicon, args.bigram.as_deref())?;
     let lexicon = with_corpus_unigrams(lexicon, args.unigram.as_deref())?;
-    let plugins = ime_plugin::Plugins::load(&paths::system_data_dirs());
+    let plugin_roots = paths::system_data_dirs();
+    let plugins_stamp = ime_plugin::Plugins::stamp(&plugin_roots);
+    let plugins = ime_plugin::Plugins::load(&plugin_roots);
     for p in &plugins.problems {
         log!("外掛：{p}");
     }
@@ -892,9 +954,14 @@ fn run(args: Args) -> io::Result<()> {
             plugins.abbrevs.len()
         );
     }
-    let lexicon = lexicon.with_plugin_words(&plugins.words);
-    let (watch, settings, problems) =
-        ConfigWatch::new(paths::config_dir().join(CONFIG_FILE), lexicon);
+    let base_lexicon = lexicon.with_plugin_words(&plugins.words);
+    let (watch, settings, problems) = ConfigWatch::new(
+        paths::config_dir().join(CONFIG_FILE),
+        lexicon,
+        base_lexicon,
+        plugin_roots,
+        plugins_stamp,
+    );
     for p in &problems {
         log!("設定檔：{p}");
     }
@@ -932,7 +999,7 @@ fn run(args: Args) -> io::Result<()> {
     let mut engine = Engine::new(Box::new(Dachen), Arc::new(base.clone()), english, cfg);
     engine.set_plugin_phrases(PhraseBook::new(&plugins.sentences));
     engine.set_abbrevs(AbbrevTable::new(plugins.abbrevs));
-    let plugin_catalog = plugin_catalog(plugins.loaded);
+    let plugin_catalog = Mutex::new(plugin_catalog(plugins.loaded));
     let idle = Duration::from_secs(args.llm_idle.unwrap_or(LLM_IDLE_SECS));
     let predictor = Predictor::new(model, PredictorConfig::default());
     let worker = match &ctl {

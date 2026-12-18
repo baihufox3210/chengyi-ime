@@ -117,7 +117,7 @@ fn shared() -> (Arc<Shared>, PredictorWorker) {
         notices: Mutex::new(Vec::new()),
         config: None,
         model: None,
-        plugin_catalog: AdminReply::Plugins(vec![]),
+        plugin_catalog: Mutex::new(AdminReply::Plugins(vec![])),
     });
     (shared, worker)
 }
@@ -733,15 +733,14 @@ fn admin_requests_fail_cleanly_without_history() {
 
 #[test]
 fn plugin_catalog_is_available_without_input_history() {
-    let (mut shared, _worker) = shared();
-    Arc::get_mut(&mut shared).unwrap().plugin_catalog =
-        plugin_catalog(vec![ime_plugin::LoadedPlugin {
-            name: "常用符號".into(),
-            description: Some("輸入測試用".into()),
-            words: 1,
-            sentences: 2,
-            abbrevs: 3,
-        }]);
+    let (shared, _worker) = shared();
+    *lock(&shared.plugin_catalog) = plugin_catalog(vec![ime_plugin::LoadedPlugin {
+        name: "常用符號".into(),
+        description: Some("輸入測試用".into()),
+        words: 1,
+        sentences: 2,
+        abbrevs: 3,
+    }]);
     let (mut client, handle) = spawn_client(&shared);
     write_frame(
         &mut client,
@@ -776,7 +775,8 @@ fn settings_are_reapplied_when_the_config_file_changes() {
     let lexicon = MemLexicon::from_tsv(SAMPLE_LEX)
         .unwrap()
         .with_plugin_words(&[("ㄍㄢˇ".into(), "敢".into(), 900)]);
-    let (watch, settings, _) = ConfigWatch::new(path.clone(), lexicon);
+    let (watch, settings, _) =
+        ConfigWatch::new(path.clone(), lexicon.clone(), lexicon, Vec::new(), None);
     assert!(!settings.typo_fixing);
     let (worker_shared, _worker) = shared();
     let shared = Shared {
@@ -793,7 +793,7 @@ fn settings_are_reapplied_when_the_config_file_changes() {
         notices: Mutex::new(Vec::new()),
         config: Some(watch),
         model: None,
-        plugin_catalog: AdminReply::Plugins(vec![]),
+        plugin_catalog: Mutex::new(AdminReply::Plugins(vec![])),
     };
     lock(&shared.engine).handle(ShellMsg::FocusIn {
         ctx: 1,
@@ -894,7 +894,7 @@ fn admin_requests_reach_the_worker_over_a_connection() {
         notices: Mutex::new(Vec::new()),
         config: None,
         model: None,
-        plugin_catalog: AdminReply::Plugins(vec![]),
+        plugin_catalog: Mutex::new(AdminReply::Plugins(vec![])),
     });
     let (mut client, handle) = spawn_client(&shared);
     write_frame(
@@ -936,4 +936,58 @@ fn connection_guard_releases_its_slot() {
     let n = Arc::new(AtomicUsize::new(1));
     drop(ConnGuard(Arc::clone(&n)));
     assert_eq!(n.load(Ordering::SeqCst), 0);
+}
+
+#[test]
+fn plugin_words_reload_when_a_plugin_is_added_on_disk() {
+    let dir = TempDir::new();
+    std::fs::create_dir_all(&dir.0).unwrap();
+    let roots = vec![dir.0.clone()];
+    let pristine = MemLexicon::from_tsv(SAMPLE_LEX).unwrap();
+    let stamp = ime_plugin::Plugins::stamp(&roots);
+    let loaded = ime_plugin::Plugins::load(&roots);
+    let base = pristine.with_plugin_words(&loaded.words);
+    let (watch, _settings, _) =
+        ConfigWatch::new(dir.0.join("config"), pristine, base, roots, stamp);
+    let (worker_shared, _worker) = shared();
+    let shared = Shared {
+        engine: Mutex::new(Engine::new(
+            Box::new(Dachen),
+            Arc::new(watch.tuned()),
+            english(),
+            EngineConfig::default(),
+        )),
+        routes: Mutex::new(HashMap::new()),
+        next_ctx: AtomicU64::new(1),
+        predictor: worker_shared.predictor.clone(),
+        history: None,
+        notices: Mutex::new(Vec::new()),
+        config: Some(watch),
+        model: None,
+        plugin_catalog: Mutex::new(AdminReply::Plugins(vec![])),
+    };
+    lock(&shared.engine).handle(ShellMsg::FocusIn {
+        ctx: 1,
+        program: "kate".into(),
+        caps: 0,
+    });
+    assert_ne!(type_and_clear(&shared, 1, "e03"), "敢");
+
+    let pdir = dir.0.join("plugins").join("gan");
+    std::fs::create_dir_all(&pdir).unwrap();
+    std::fs::write(pdir.join("plugin.conf"), "name = 甘\ndictionary = w.tsv\n").unwrap();
+    std::fs::write(pdir.join("w.tsv"), "敢\tㄍㄢˇ\t900\n").unwrap();
+
+    reload_plugins(&shared);
+    assert_eq!(type_and_clear(&shared, 1, "e03"), "敢");
+    assert_eq!(
+        *lock(&shared.plugin_catalog),
+        plugin_catalog(vec![ime_plugin::LoadedPlugin {
+            name: "甘".into(),
+            description: None,
+            words: 1,
+            sentences: 0,
+            abbrevs: 0,
+        }])
+    );
 }
