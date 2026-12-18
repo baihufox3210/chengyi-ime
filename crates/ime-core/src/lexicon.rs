@@ -6,6 +6,7 @@ use std::sync::Arc;
 
 pub use pairs::PairTable;
 
+mod complements;
 mod index;
 mod pairs;
 
@@ -271,6 +272,7 @@ pub fn bigram_before(lex: &dyn Lexicon, prev: &str, after: &str) -> f32 {
 #[derive(Debug, Default, Clone)]
 pub struct MemLexicon {
     index: Arc<Index>,
+    complements: Arc<Index>,
     common: Arc<HashSet<Syllable>>,
     boost: HashMap<String, f32>,
     weights: Arc<HashMap<String, f32>>,
@@ -301,6 +303,8 @@ impl MemLexicon {
     fn build(mut rows: Rows, penalty: f64) -> Self {
         rows.merge(|a, b| a + b);
         let total: f64 = rows.total() * penalty.exp();
+        let complements =
+            complements::expand(&rows).into_index(|freq| (total / freq).ln() as f32, |_, _| {});
         let participation = char_participation(&rows);
         let mut common = HashSet::new();
         for (syls, text, freq) in rows.iter() {
@@ -321,6 +325,7 @@ impl MemLexicon {
         );
         MemLexicon {
             index: Arc::new(index),
+            complements: Arc::new(complements),
             common: Arc::new(common),
             boost: HashMap::new(),
             weights: Arc::default(),
@@ -530,6 +535,10 @@ impl MemLexicon {
                 .or_insert(cost);
         }
     }
+
+    fn candidate_indexes(&self) -> [&Index; 3] {
+        [&self.index, &self.user, &self.complements]
+    }
 }
 
 impl Lexicon for MemLexicon {
@@ -547,7 +556,7 @@ impl Lexicon for MemLexicon {
     fn reads_as_typed(&self, text: &str, typed: &[Syllable]) -> bool {
         let key = index::pack(typed);
         typed.iter().any(Syllable::is_pending)
-            || [&*self.index, &*self.user].iter().any(|index| {
+            || self.candidate_indexes().into_iter().any(|index| {
                 index
                     .get(&key)
                     .is_some_and(|g| index.entries(g).any(|(t, _)| t == text))
@@ -557,7 +566,7 @@ impl Lexicon for MemLexicon {
     fn lookup(&self, syls: &[Syllable]) -> Vec<Entry> {
         let typed = index::pack(syls);
         let mut best: HashMap<&str, f32> = HashMap::new();
-        for index in [&*self.index, &*self.user] {
+        for index in self.candidate_indexes() {
             for g in index.sounding(&typed) {
                 let Some(penalty) = self.tone_penalty(syls, index.key(g)) else {
                     continue;
@@ -597,12 +606,19 @@ impl Lexicon for MemLexicon {
     }
 
     fn max_word_len(&self) -> usize {
-        self.index.max_len().max(self.user.max_len()).max(1)
+        self.candidate_indexes()
+            .map(Index::max_len)
+            .into_iter()
+            .fold(1, usize::max)
     }
 
     fn has_prefix(&self, syls: &[Syllable]) -> bool {
         let base = index::pack(syls);
-        syls.is_empty() || self.index.has_prefix(&base) || self.user.has_prefix(&base)
+        syls.is_empty()
+            || self
+                .candidate_indexes()
+                .into_iter()
+                .any(|index| index.has_prefix(&base))
     }
 
     fn is_common_syllable(&self, syl: &Syllable) -> bool {
