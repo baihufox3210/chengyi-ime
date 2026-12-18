@@ -445,7 +445,9 @@ impl Engine {
         let empty = s.raw.is_empty();
 
         if empty && s.ghost.is_some() {
-            if matches!(key.named, NamedKey::Right | NamedKey::Tab) {
+            if key.mods & (mods::CTRL | mods::ALT | mods::SUPER) == 0
+                && matches!(key.named, NamedKey::Right | NamedKey::Tab)
+            {
                 return eat(self.accept_ghost(ctx, key.mods & mods::SHIFT != 0));
             }
             s.ghost = None;
