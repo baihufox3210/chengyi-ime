@@ -125,13 +125,19 @@ impl Rows {
     }
 
     pub(super) fn iter(&self) -> impl Iterator<Item = (Vec<Syllable>, &str, f64)> {
-        self.rows.iter().map(|r| {
+        self.packed_entries().map(|(text, key, value)| {
             (
-                self.key(r).iter().map(|&c| Syllable::unpack(c)).collect(),
-                self.text_of(r),
-                r.value,
+                key.iter().copied().map(Syllable::unpack).collect(),
+                text,
+                value,
             )
         })
+    }
+
+    pub(super) fn packed_entries(&self) -> impl Iterator<Item = (&str, &[u32], f64)> {
+        self.rows
+            .iter()
+            .map(|r| (self.text_of(r), self.key(r), r.value))
     }
 
     pub(super) fn into_index(

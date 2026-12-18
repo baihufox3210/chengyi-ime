@@ -31,6 +31,40 @@ fn texts(v: &[Entry]) -> Vec<&str> {
 }
 
 #[test]
+fn complements_use_the_base_word_reading_and_keep_explicit_frequency() {
+    let lex =
+        MemLexicon::from_tsv("借書\tㄐㄧㄝˋ ㄕㄨ\t80\n借不到書\tㄐㄧㄝˋ ㄅㄨˋ ㄉㄠˋ ㄕㄨ\t5\n")
+            .unwrap()
+            .with_exact_tones(true);
+    let citation = syls("ㄐㄧㄝˋ ㄅㄨˋ ㄉㄠˋ ㄕㄨ");
+    let spoken = syls("ㄐㄧㄝˋ ㄅㄨˊ ㄉㄠˋ ㄕㄨ");
+    let positive = syls("ㄐㄧㄝˋ ㄉㄜ˙ ㄉㄠˋ ㄕㄨ");
+    let base = lex.lookup(&syls("ㄐㄧㄝˋ ㄕㄨ"));
+    let negative = lex.lookup(&citation);
+    assert_eq!(texts(&negative), ["借不到書"]);
+    assert!((negative[0].cost - base[0].cost - (80.0_f32 / 5.0).ln()).abs() < 1e-4);
+    assert_eq!(texts(&lex.lookup(&spoken)), ["借不到書"]);
+    assert_eq!(texts(&lex.lookup(&positive)), ["借得到書"]);
+    assert!(lex.has_prefix(&spoken[..3]));
+    assert!(lex.reads_as_typed("借不到書", &spoken));
+    assert!(lex.completions(&spoken[..3], "", 5).is_empty());
+}
+
+#[test]
+fn complements_require_compatible_readings_for_both_parts() {
+    let lex = MemLexicon::from_tsv(
+        "寫\tㄒㄧㄝˇ\t40\n寫\tㄒㄧㄝˋ\t2\n作業\tㄗㄨㄛˋ ㄧㄝˋ\t20\n嚇\tㄒㄧㄚˋ\t10\n嚇\tㄏㄜˋ\t10\n我\tㄨㄛˇ\t30\n電池\tㄉㄧㄢˋ ㄔˊ\t1\n",
+    )
+    .unwrap();
+    assert_eq!(
+        texts(&lex.lookup(&syls("ㄒㄧㄝˇ ㄅㄨˋ ㄨㄢˊ ㄗㄨㄛˋ ㄧㄝˋ"))),
+        ["寫不完作業"]
+    );
+    assert!(lex.lookup(&syls("ㄒㄧㄚˋ ㄅㄨˋ ㄌㄧㄠˇ ㄨㄛˇ")).is_empty());
+    assert!(lex.lookup(&syls("ㄉㄧㄢˋ ㄅㄨˋ ㄌㄧㄠˇ ㄔˊ")).is_empty());
+}
+
+#[test]
 fn completions_extend_the_typed_syllables_and_report_their_share() {
     let lex = MemLexicon::from_tsv(
         "謝\tㄒㄧㄝˋ\t100\n謝謝\tㄒㄧㄝˋ ㄒㄧㄝˋ\t300\n謝意\tㄒㄧㄝˋ ㄧˋ\t100\n謝謝你\tㄒㄧㄝˋ ㄒㄧㄝˋ ㄋㄧˇ\t0.001\n",
