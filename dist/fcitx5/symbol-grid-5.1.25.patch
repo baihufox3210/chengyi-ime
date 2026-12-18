@@ -1,8 +1,37 @@
 diff --git a/src/ui/classic/inputwindow.cpp b/src/ui/classic/inputwindow.cpp
-index 9d5e3d7..782e528 100644
+index 9d5e3d7..48bddad 100644
 --- a/src/ui/classic/inputwindow.cpp
 +++ b/src/ui/classic/inputwindow.cpp
-@@ -345,6 +345,11 @@ void InputWindow::setTextToLayout(
+@@ -136,6 +136,28 @@ void MultilineLayout::render(cairo_t *cr, int x, int y, bool highlight) {
+     }
+ }
+
++void MultilineLayout::renderCentered(cairo_t *cr, double centerX, double centerY,
++                                     bool highlight) {
++    if (lines_.size() != 1) {
++        return;
++    }
++    auto *layout = lines_.front().get();
++    pango_layout_set_attributes(
++        layout, highlight ? highlightAttrLists_.front().get() : attrLists_.front().get());
++    PangoRectangle ink;
++    pango_layout_get_extents(layout, &ink, nullptr);
++    if (ink.width == 0 || ink.height == 0) {
++        return;
++    }
++    const double x = centerX - (ink.x + ink.width * 0.5) / PANGO_SCALE;
++    const double y = centerY - (ink.y + ink.height * 0.5) / PANGO_SCALE;
++    cairo_save(cr);
++    cairo_move_to(cr, x, y);
++    prepareLayout(cr, layout);
++    pango_cairo_show_layout(cr, layout);
++    cairo_restore(cr);
++}
++
+ InputWindow::InputWindow(ClassicUI *parent) : parent_(parent) {
+     fontMap_.reset(pango_cairo_font_map_new());
+     // Although documentation says it is 96 by default, try not rely on this
+@@ -345,6 +367,13 @@ void InputWindow::setTextToLayout(
      pango_attr_list_unref(newAttrList);
  }
 
@@ -10,11 +39,13 @@ index 9d5e3d7..782e528 100644
 +static constexpr int symbolColumns = 6;
 +static constexpr int symbolPanelWidth = 576;
 +static constexpr int symbolMinimumColumnWidth = 56;
++static constexpr int symbolSearchTopPadding = 8;
++static constexpr int symbolSearchBottomPadding = 20;
 +
  std::pair<int, int> InputWindow::update(InputContext *inputContext) {
      hoverIndex_ = -1;
      menuCandidateIndex_ = -1;
-@@ -465,6 +470,9 @@ std::pair<int, int> InputWindow::update(InputContext *inputContext) {
+@@ -465,6 +494,9 @@ std::pair<int, int> InputWindow::update(InputContext *inputContext) {
      visible_ = nCandidates_ ||
                 pango_layout_get_character_count(upperLayout_.get()) ||
                 pango_layout_get_character_count(lowerLayout_.get());
@@ -24,7 +55,7 @@ index 9d5e3d7..782e528 100644
      int width = 0;
      int height = 0;
      if (visible_) {
-@@ -494,6 +502,7 @@ std::pair<unsigned int, unsigned int> InputWindow::sizeHint() {
+@@ -494,6 +526,7 @@ std::pair<unsigned int, unsigned int> InputWindow::sizeHint() {
          candidateLayouts_[i].label.contextChanged();
          candidateLayouts_[i].text.contextChanged();
          candidateLayouts_[i].comment.contextChanged();
@@ -32,7 +63,7 @@ index 9d5e3d7..782e528 100644
          if (originalSize > 0) {
              // For candidate, we use a smaller font size.
              pango_font_description_set_size(fontDesc, labelSize);
-@@ -507,6 +516,53 @@ std::pair<unsigned int, unsigned int> InputWindow::sizeHint() {
+@@ -507,6 +540,53 @@ std::pair<unsigned int, unsigned int> InputWindow::sizeHint() {
              candidateLayouts_[i].comment.setFontDescription(nullptr);
          }
      }
@@ -86,12 +117,12 @@ index 9d5e3d7..782e528 100644
      pango_font_description_free(fontDesc);
 
      // Update yoga layout to calculate dimensions
-@@ -571,6 +627,17 @@ void InputWindow::paint(cairo_t *cr, double width, double height) {
+@@ -571,6 +651,17 @@ void InputWindow::paint(cairo_t *cr, double width, double height) {
          float lowerTop = absolute<YGNodeLayoutGetTop>(auxDownTextNode_);
 
          renderLayout(cr, lowerLayout_.get(), lowerLeft, lowerTop);
 +        if (layoutHint_ == symbolGrid && nCandidates_ > 0) {
-+            const float dividerY = lowerTop + YGNodeLayoutGetHeight(auxDownTextNode_.get()) + 6;
++            const float dividerY = lowerTop + YGNodeLayoutGetHeight(auxDownTextNode_.get()) + symbolSearchBottomPadding / 2;
 +            cairo_save(cr);
 +            cairo_push_group(cr);
 +            cairoSetSourceColor(cr, theme.inputPanelText());
@@ -104,7 +135,7 @@ index 9d5e3d7..782e528 100644
      }
 
      candidateRegions_.clear();
-@@ -605,7 +672,8 @@ void InputWindow::paint(cairo_t *cr, double width, double height) {
+@@ -605,7 +696,8 @@ void InputWindow::paint(cairo_t *cr, double width, double height) {
          bool vertical = parent_->config().verticalCandidateList.value();
          if (layoutHint_ == CandidateLayoutHint::Vertical) {
              vertical = true;
@@ -114,7 +145,69 @@ index 9d5e3d7..782e528 100644
              vertical = false;
          }
 
-@@ -778,7 +846,7 @@ void InputWindow::click(int x, int y) {
+@@ -615,34 +707,29 @@ void InputWindow::paint(cairo_t *cr, double width, double height) {
+                              *textMargin.marginRight - *textMargin.marginLeft;
+         }
+
++        const auto tileLeft = candidateLeft - *highlightMargin.marginLeft;
++        const auto tileTop = candidateTop - *highlightMargin.marginTop;
++        const auto tileWidth = highlightWidth + *highlightMargin.marginLeft +
++                               *highlightMargin.marginRight;
++        const auto tileHeight = candidateHeight + *highlightMargin.marginTop +
++                                *highlightMargin.marginBottom;
++
+         const int highlightIndex = highlight();
+         bool highlight = false;
+         if (highlightIndex >= 0 && i == static_cast<size_t>(highlightIndex)) {
+             cairo_save(cr);
+-            theme.paint(cr, *theme.inputPanel->highlight,
+-                        candidateLeft - *highlightMargin.marginLeft,
+-                        candidateTop - *highlightMargin.marginTop,
+-                        highlightWidth + *highlightMargin.marginLeft +
+-                            *highlightMargin.marginRight,
+-                        candidateHeight + *highlightMargin.marginTop +
+-                            *highlightMargin.marginBottom,
+-                        /*alpha=*/1.0);
++            theme.paint(cr, *theme.inputPanel->highlight, tileLeft, tileTop,
++                        tileWidth, tileHeight, /*alpha=*/1.0);
+             cairo_restore(cr);
+             highlight = true;
+         }
+
+         Rect candidateRegion;
+         candidateRegion
+-            .setPosition(candidateLeft - *highlightMargin.marginLeft +
+-                             *clickMargin.marginLeft,
+-                         candidateTop - *highlightMargin.marginTop +
+-                             *clickMargin.marginTop)
+-            .setSize(highlightWidth + *highlightMargin.marginLeft +
+-                         *highlightMargin.marginRight -
+-                         *clickMargin.marginLeft - *clickMargin.marginRight,
+-                     candidateHeight + *highlightMargin.marginTop +
+-                         *highlightMargin.marginBottom -
+-                         *clickMargin.marginTop - *clickMargin.marginBottom);
++            .setPosition(tileLeft + *clickMargin.marginLeft,
++                         tileTop + *clickMargin.marginTop)
++            .setSize(tileWidth - *clickMargin.marginLeft - *clickMargin.marginRight,
++                     tileHeight - *clickMargin.marginTop - *clickMargin.marginBottom);
+         candidateRegions_.push_back(candidateRegion);
+
+         if (candidateLayouts_[i].label.characterCount()) {
+@@ -650,7 +737,12 @@ void InputWindow::paint(cairo_t *cr, double width, double height) {
+                                               highlight);
+         }
+         if (candidateLayouts_[i].text.characterCount()) {
+-            candidateLayouts_[i].text.render(cr, textLeft, textTop, highlight);
++            if (layoutHint_ == symbolGrid) {
++                candidateLayouts_[i].text.renderCentered(
++                    cr, tileLeft + tileWidth * 0.5, tileTop + tileHeight * 0.5, highlight);
++            } else {
++                candidateLayouts_[i].text.render(cr, textLeft, textTop, highlight);
++            }
+         }
+         if (candidateLayouts_[i].comment.characterCount()) {
+             candidateLayouts_[i].comment.render(cr, commentLeft, commentTop,
+@@ -778,7 +870,7 @@ void InputWindow::click(int x, int y) {
  }
 
  void InputWindow::wheel(bool up) {
@@ -123,19 +216,19 @@ index 9d5e3d7..782e528 100644
          return;
      }
      auto *inputContext = inputContext_.get();
-@@ -943,9 +1011,9 @@ void InputWindow::updateYogaLayout() {
+@@ -943,9 +1035,9 @@ void InputWindow::updateYogaLayout() {
          YGNodeStyleSetPadding(auxDownNode_.get(), YGEdgeRight,
                                *textMargin.marginRight);
          YGNodeStyleSetPadding(auxDownNode_.get(), YGEdgeTop,
 -                              *textMargin.marginTop);
-+                              layoutHint_ == symbolGrid ? 0 : *textMargin.marginTop);
++                              layoutHint_ == symbolGrid ? symbolSearchTopPadding : *textMargin.marginTop);
          YGNodeStyleSetPadding(auxDownNode_.get(), YGEdgeBottom,
 -                              *textMargin.marginBottom);
-+                              layoutHint_ == symbolGrid ? 14 : *textMargin.marginBottom);
++                              layoutHint_ == symbolGrid ? symbolSearchBottomPadding : *textMargin.marginBottom);
 
          int w;
          int h;
-@@ -960,13 +1028,17 @@ void InputWindow::updateYogaLayout() {
+@@ -960,13 +1052,17 @@ void InputWindow::updateYogaLayout() {
          bool vertical = parent_->config().verticalCandidateList.value();
          if (layoutHint_ == CandidateLayoutHint::Vertical) {
              vertical = true;
@@ -156,7 +249,7 @@ index 9d5e3d7..782e528 100644
          YGNodeStyleSetFlexDirection(candidatesNode_.get(),
                                      vertical ? YGFlexDirectionColumn
                                               : YGFlexDirectionRow);
-@@ -997,8 +1069,8 @@ void InputWindow::updateYogaLayout() {
+@@ -997,8 +1093,8 @@ void InputWindow::updateYogaLayout() {
              if (candidateLayouts_[i].text.characterCount()) {
                  candidateW = candidateLayouts_[i].text.width();
              }
@@ -167,7 +260,7 @@ index 9d5e3d7..782e528 100644
              if (candidateLayouts_[i].comment.characterCount()) {
                  commentW = candidateLayouts_[i].comment.width();
              }
-@@ -1027,6 +1099,14 @@ void InputWindow::updateYogaLayout() {
+@@ -1027,6 +1123,14 @@ void InputWindow::updateYogaLayout() {
              YGNodeStyleSetMargin(candidate.inner.get(), YGEdgeBottom,
                                   *textMargin.marginBottom);
 
@@ -183,7 +276,7 @@ index 9d5e3d7..782e528 100644
              YGNodeInsertChild(candidate.self.get(), candidate.inner.get(), 0);
              YGNodeInsertChild(candidate.inner.get(), candidate.label.get(), 0);
 diff --git a/src/ui/classic/inputwindow.h b/src/ui/classic/inputwindow.h
-index 0310eb8..6aef1d6 100644
+index 0310eb8..6a5808d 100644
 --- a/src/ui/classic/inputwindow.h
 +++ b/src/ui/classic/inputwindow.h
 @@ -54,6 +54,28 @@ public:
@@ -215,7 +308,15 @@ index 0310eb8..6aef1d6 100644
      int fontHeight() const {
          if (lines_.empty()) {
              return 0;
-@@ -147,6 +169,7 @@ protected:
+@@ -89,6 +111,7 @@ public:
+
+     int size() const { return lines_.size(); }
+     void render(cairo_t *cr, int x, int y, bool highlight);
++    void renderCentered(cairo_t *cr, double centerX, double centerY, bool highlight);
+
+     std::vector<GObjectUniquePtr<PangoLayout>> lines_;
+     std::vector<PangoAttrListUniquePtr> attrLists_;
+@@ -147,6 +170,7 @@ protected:
          MultilineLayout comment;
      };
      std::vector<CandidateLayout> candidateLayouts_;
