@@ -53,6 +53,8 @@ Then add **澄意注音** in `fcitx5-configtool`. To upgrade, repeat the downloa
 
 The package includes a patched Classic UI so the [symbol-picker grid](docs/plugins.md) is on by default — no extra setup. It installs as a private fcitx5 addon (it does not touch the stock `fcitx5` package) and is enabled through `/usr/lib/environment.d/50-chengyi-ime.conf`, so **log out and back in** once for the grid to appear. It links only against fcitx5's stable public libraries, like the input method addon itself, so it keeps working across fcitx5 5.x updates.
 
+It also ships two candidate-panel themes, `chengyi-light` and `chengyi-dark`, which the patched Classic UI uses by default and switches between with the system light/dark scheme. A `Theme=` already set in `~/.config/fcitx5/conf/classicui.conf` still takes precedence.
+
 Or build the package yourself:
 
 ```sh

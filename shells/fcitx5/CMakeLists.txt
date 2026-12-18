@@ -42,3 +42,4 @@ install(FILES conf/chengyi-ime-addon.conf RENAME chengyi-ime.conf
 install(FILES conf/chengyi-ime.conf
         DESTINATION "${CMAKE_INSTALL_DATADIR}/fcitx5/inputmethod")
 install(DIRECTORY icons/hicolor DESTINATION "${CMAKE_INSTALL_DATADIR}/icons")
+install(DIRECTORY themes/ DESTINATION "${CMAKE_INSTALL_DATADIR}/fcitx5/themes")
