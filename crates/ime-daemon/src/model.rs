@@ -256,7 +256,6 @@ impl ModelSource for Reloader {
 
     fn unloaded(&mut self) {
         #[cfg(all(target_os = "linux", target_env = "gnu"))]
-        // SAFETY: malloc_trim 只把 glibc 空閒的 heap 還給系統，不影響仍在使用的記憶體。
         unsafe {
             libc::malloc_trim(0);
         }

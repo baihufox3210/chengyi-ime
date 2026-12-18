@@ -162,8 +162,6 @@ impl Ime {
     }
 }
 
-/// Text the engine committed in these actions; with the preedit sliding along, a long sentence is
-/// partly committed before its last key, so the result is that text followed by the composition.
 fn committed(actions: &[Action]) -> String {
     actions
         .iter()
@@ -486,8 +484,6 @@ fn json_str(s: &str) -> String {
     o
 }
 
-/// stdin: keys<TAB>context ; stdout: one JSON per line with the LLM job candidates and costs
-/// (candidates[0] is the engine default). Used to build chengyi-ime v3 training/eval data.
 fn jobs(ime: &Ime) -> CliResult<ExitCode> {
     let mut typist = Typist::without_model(ime, true);
     let mut out = BufWriter::new(io::stdout().lock());
@@ -518,8 +514,6 @@ fn jobs(ime: &Ime) -> CliResult<ExitCode> {
     Ok(ExitCode::SUCCESS)
 }
 
-/// stdin: keys<TAB>context. Types key by key; after every key the pending LLM job (if any) is run
-/// with the model and applied, as the daemon does. Prints the composition after each key.
 #[cfg(feature = "llama")]
 fn type_sim(ime: &Ime) -> CliResult<ExitCode> {
     let mut typist = Typist::new(ime, true)?;

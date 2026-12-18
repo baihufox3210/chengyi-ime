@@ -1905,7 +1905,6 @@ fn llm_candidates_leave_out_the_syllable_being_typed() {
     );
 }
 
-/// Types `keys` one at a time, returning everything committed along the way.
 fn type_collect(e: &mut Engine, keys: &str) -> Vec<String> {
     let mut out = Vec::new();
     for c in keys.chars() {
@@ -1922,7 +1921,6 @@ fn preedit_slides_by_whole_leading_words_once_it_passes_the_limit() {
     let sent = type_collect(&mut e, "su3cl3su3cl3su3cl3su3cl3");
     assert!(sent.is_empty());
     assert_eq!(e.composition(CTX), "你好你好你好你好");
-    // The first key of the ninth character pushes the preedit past eight: the first word goes.
     let r = press(&mut e, KeyEvent::char('s'));
     assert_eq!(commits(&r), ["你好"]);
     assert_eq!(e.composition(CTX), "你好你好你好s");

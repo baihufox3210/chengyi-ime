@@ -338,7 +338,6 @@ pub fn segment(
     segment_with_pins(raw, km, zh, en, costs, std::iter::empty())
 }
 
-/// Keep the raw span of each manual pick intact while parsing the surrounding keys.
 pub(crate) fn segment_with_pins<'a>(
     raw: &[RawKey],
     km: &dyn Keymap,
@@ -448,9 +447,6 @@ pub(crate) fn segment_with_pins<'a>(
             } else {
                 0.0
             };
-            // A digit run that stops in the middle of a syllable (the next key is a digit,
-            // medial, rime or tone) would otherwise dodge `zhuyin_number`, so 大戰帶
-            // (284504294) came out as a number followed by zhuyin.
             let cut = if all_digit
                 && raw.get(j + 1).is_some_and(|nx| {
                     nx.hint != LangHint::En

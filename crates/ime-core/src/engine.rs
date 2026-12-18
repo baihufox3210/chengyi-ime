@@ -29,13 +29,7 @@ use window::*;
 
 #[derive(Debug, Clone)]
 pub struct EngineConfig {
-    /// Hard cap on the keys kept in the preedit (raised to five per `preedit_chars` character);
-    /// past it leading words are committed even when the cursor is not at the end.
     pub max_raw_keys: usize,
-    /// How many characters the preedit holds while typing at its end. Once a key makes it longer,
-    /// the fewest whole leading words that bring it back within the limit are committed, so the
-    /// preedit slides along instead of being cut off. ASCII counts as half a character; 0 turns
-    /// sliding off.
     pub preedit_chars: usize,
     pub context_chars: usize,
     pub costs: Costs,
@@ -157,8 +151,6 @@ const LEARN_MAX_CHARS: usize = 6;
 const EN_LLM_VARIANTS: usize = 6;
 const REFINE_ROUNDS: u8 = 3;
 const LLM_TOKEN_BUDGET: usize = 50;
-/// How much costlier keeping an absorbed model edit may be than the free reading before it is
-/// dropped, and how many decoder paths are searched for a reading that keeps it.
 const ABSORB_MARGIN: f32 = 4.0;
 const ABSORB_NBEST: usize = 16;
 const EN_VARIANTS_PER_WORD: usize = 3;
@@ -168,7 +160,6 @@ const WORD_KEYS_PER_SYLLABLE: f32 = 3.0;
 const WORD_ATTENTION: f32 = 0.5;
 const WORD_TAIL_SEGMENTS: usize = 3;
 const PREEDIT_CHARS: usize = 20;
-/// Keys kept per character of `preedit_chars` before the key cap applies.
 const KEYS_PER_PREEDIT_CHAR: usize = 5;
 
 fn rejected(reverted: &HashMap<(String, String), u32>, original: &str, corrected: &str) -> bool {
@@ -286,8 +277,6 @@ impl Engine {
         self.cfg.costs.typo_fix = on;
     }
 
-    /// Changes the preedit length limit; it applies from the next key, without touching what is
-    /// already composing.
     pub fn set_preedit_chars(&mut self, n: usize) {
         self.cfg.preedit_chars = n;
     }
@@ -313,7 +302,6 @@ impl Engine {
             .collect()
     }
 
-    /// Drains effects without generating model candidates on the calling thread.
     pub fn take_deferred_effects(&mut self) -> Vec<Effect> {
         std::mem::take(&mut self.effects)
     }
@@ -590,8 +578,6 @@ impl Engine {
         eat(self.typed(ctx))
     }
 
-    /// After a key is inserted: slide the preedit when it has grown past `preedit_chars` (cursor
-    /// at the end) or past `max_raw_keys` (anywhere), committing whole leading words.
     fn typed(&mut self, ctx: CtxId) -> Vec<Action> {
         let max_chars = self.cfg.preedit_chars;
         let max_keys = self.cfg.max_raw_keys.max(max_chars * KEYS_PER_PREEDIT_CHAR);
@@ -723,8 +709,6 @@ impl Engine {
             .into_iter()
             .partition(|c| c.syllables == 1);
         let mut chars = chars.into_iter();
-        // Keep the two most likely characters on their usual keys, then interleave
-        // both groups so that common words and characters are easy to reach.
         let mut items: Vec<_> = chars.by_ref().take(2).collect();
         for word in words {
             items.push(word);
@@ -975,15 +959,6 @@ impl Engine {
             .or_else(|| history?.predict(&typed))
     }
 
-    /// A language-model edit made while a word was still being typed must not pin it: once the user
-    /// types more and the decoder (keeping the other edits, without this one) reads the range as part
-    /// of a longer word, the edit is re-decided. The cheapest reading that keeps the edited characters
-    /// (possibly inside a longer word) wins if it costs at most `ABSORB_MARGIN` more than the free
-    /// reading; the edit then moves onto that longer word (加 → 加劇 rather than 加具 or 家具).
-    /// Otherwise the edit is dropped: after ㄔㄨㄥˊ the model may turn 蟲 into 從, and when ㄒㄧㄣ
-    /// follows, keeping 從 would force the much costlier 從新 over 重新. Edits the user made (locked)
-    /// are always kept, and the other edits stay so that a joint edit (上千｜名 → 上｜簽名) is not
-    /// undone piece by piece.
     fn drop_absorbed_auto(s: &mut CtxState, spans: &[Span], lex: &dyn Lexicon, picks: &[Lock]) {
         let mut autos: Vec<_> = s
             .overrides
@@ -995,9 +970,6 @@ impl Engine {
         if autos.is_empty() {
             return;
         }
-        // The decoder keeps the n-best lattice between these queries and across keystrokes and
-        // rebuilds it only from the first syllable or lock that changed; going right to left keeps
-        // that suffix short.
         autos.sort_unstable_by(|(_, a), (_, b)| b.cmp(a));
         let syllables = |from: usize, to: usize| {
             spans
@@ -1033,7 +1005,6 @@ impl Engine {
                 continue;
             };
             let absorbed = free.iter().any(|g| {
-                // Wait while the absorbing word is still being typed (pending syllable).
                 !g.pending
                     && g.raw.start <= b
                     && e <= g.raw.end
@@ -1042,7 +1013,6 @@ impl Engine {
             if !absorbed {
                 continue;
             }
-            // Cheapest path whose word covering [b, e) shows the edited characters there.
             let keep = nbest.iter().find_map(|(cost, sent)| {
                 let g = sent.iter().find(|g| g.raw.start <= b && e <= g.raw.end)?;
                 let skip = syllables(g.raw.start, b);
@@ -1076,7 +1046,6 @@ impl Engine {
                 .map(|(_, raw, text)| (raw, text));
             moves.push((order, (b, e), target));
         }
-        // Moves can overlap, so apply them in the original override iteration order.
         moves.sort_unstable_by_key(|&(order, _, _)| order);
         for (_, key, target) in moves {
             s.overrides.remove(&key);
@@ -1169,8 +1138,6 @@ impl Engine {
         }
     }
 
-    // A ghost is a Chinese continuation; after a stray Latin letter the model only
-    // completes the letter, so it is not requested.
     fn is_han(c: char) -> bool {
         matches!(c, '\u{3400}'..='\u{9fff}' | '\u{f900}'..='\u{faff}')
     }
@@ -1398,7 +1365,6 @@ impl Engine {
             let before: String = original.iter().map(|(_, t)| t.as_str()).collect();
             let after: String = diffs.iter().map(|(_, t)| t.as_str()).collect();
             if rejected(&self.reverted, &before, &after) {
-                // The worker may still deliver a continuation of the rejected text.
                 s.generation += 1;
                 s.job_alts.clear();
                 return None;
@@ -1595,8 +1561,6 @@ impl Engine {
         actions
     }
 
-    /// Commits the first `n` segments (whole words, as last decoded) and keeps the rest composing,
-    /// with the committed text appended to the context so the decoder and the model read on.
     fn commit_leading(&mut self, ctx: CtxId, n: usize) -> Vec<Action> {
         let s = self.ctxs.get_mut(&ctx).unwrap();
         let n = n.min(s.segments.len());

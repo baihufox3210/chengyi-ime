@@ -165,7 +165,6 @@ fn a_model_result_cannot_reopen_preedit_after_reset() {
         .results()
         .recv_timeout(Duration::from_secs(2))
         .unwrap();
-    // An unusually slow test host may let an earlier key pass the debounce.
     while let Ok(next) = worker.results().recv_timeout(Duration::from_millis(100)) {
         result = next;
     }
@@ -823,7 +822,6 @@ fn settings_are_reapplied_when_the_config_file_changes() {
     assert!(!lock(&shared.config.as_ref().unwrap().state).0.wrong_tones);
     assert_eq!(type_and_clear(&shared, 1, "e03"), "敢");
 
-    // 預選字數不必重啟就生效：改成 1 字後，打第二個字時第一個字就送出。
     write(
         "typo_fixing = off\nwrong_tones = off\npreedit_chars = 1\n",
         4,

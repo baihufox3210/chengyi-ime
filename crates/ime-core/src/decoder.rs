@@ -49,8 +49,6 @@ pub struct Lock {
     pub text: String,
 }
 
-/// Word locks preserve segmentation. Character picks constrain the text at one
-/// syllable and can be included in any matching dictionary word.
 #[derive(Clone, Copy)]
 pub(crate) struct Constraints<'a> {
     pub(crate) locks: &'a [Lock],
@@ -266,10 +264,6 @@ impl Decoder {
         )
     }
 
-    /// [`Decoder::nbest_scored`] for repeated queries whose spans or locks change only a little:
-    /// each run's lattice is kept and rebuilt only from the first syllable where the syllables or
-    /// the run's locks differ from the previous query's, so queries with different locks and
-    /// queries on later keystrokes share the work. The result equals `nbest_scored`'s.
     pub(crate) fn nbest_scored_cached(
         &mut self,
         spans: &[Span],
@@ -488,12 +482,10 @@ struct Node {
     count: usize,
     back: usize,
     cap: Option<f32>,
-    /// Back-off cost every following word pays (see [`Lexicon::backoff`]).
     out: f32,
 }
 
 impl Node {
-    /// Best cost so far plus the back-off cost of leaving this node.
     fn exit(&self) -> f32 {
         self.best + self.out
     }
@@ -539,7 +531,6 @@ struct Lattice {
 }
 
 impl Lattice {
-    /// The nodes ending at or before syllable `p`, which a lattice extended from `p` builds on.
     fn prefix(&self, p: usize) -> Lattice {
         Lattice {
             nodes: self.nodes[..=p].to_vec(),
@@ -565,7 +556,6 @@ impl Lattice {
         }
     }
 
-    /// Bonus minus back-off cost for the word after the last node (subtracted from its cost).
     fn tail(&self, lex: &dyn Lexicon, n: usize, node: &Node, next: Option<&str>) -> f32 {
         match next {
             Some(w) if n > 0 && node.cap.is_some() => lex.bigram(self.text(n, node), w) - node.out,
@@ -982,10 +972,6 @@ fn run_items(run: &[Span]) -> Vec<(Syllable, usize, usize)> {
         .collect()
 }
 
-/// A syllable still being typed must not form a word with the finished syllables before it.
-/// Otherwise words that merely start with the right sounds take over the finished text while the
-/// user types: after 並 the half-typed ㄏ matches 病號, so 並 flickers to 病 (and 試試 + ㄐㄧ to
-/// 是世紀). The finished text stays as decoded until the syllable is complete.
 fn joins_pending(syls: &[Syllable], from: usize, end: usize) -> bool {
     end - from > 1 && syls[end - 1].is_pending()
 }
@@ -1011,9 +997,6 @@ fn map_locks(items: &[(Syllable, usize, usize)], constraints: Constraints<'_>) -
         .iter()
         .filter_map(|l| map(l, false))
         .filter(|l| {
-            // Segmentation around a pick can change as the surrounding keys
-            // are parsed again. Only reuse a word lock if its text still
-            // agrees with the pick at the resulting syllable position.
             picks
                 .iter()
                 .filter(|p| l.start <= p.start && p.start < l.end)
@@ -1035,7 +1018,6 @@ fn map_locks(items: &[(Syllable, usize, usize)], constraints: Constraints<'_>) -
         }
     }
     for pick in picks {
-        // A compatible word lock already enforces the pick.
         if !kept
             .iter()
             .any(|l| l.start <= pick.start && pick.start < l.end)
@@ -1083,12 +1065,9 @@ impl<T> Ord for Ranked<T> {
 
 const NBEST_POP_FACTOR: usize = 64;
 
-/// Lattices that [`Decoder::nbest_scored_cached`] keeps between queries.
 #[derive(Debug, Default)]
 struct NbestCache {
     lead: String,
-    /// For each Chinese run, one lattice per lock set recently queried (the queries for different
-    /// edits each keep theirs, so each is extended keystroke by keystroke), least recent first.
     runs: Vec<Vec<NbestRun>>,
 }
 
@@ -1102,8 +1081,6 @@ struct NbestRun {
     lattice: Lattice,
 }
 
-/// First syllable at which two runs' locks differ, or `None` if they are the same. Both lists are
-/// sorted by start and do not overlap, so everything before the first mismatch is shared.
 fn first_lock_diff(a: &[RunLock], b: &[RunLock], n: usize) -> Option<usize> {
     let i = a.iter().zip(b).take_while(|(x, y)| x == y).count();
     match (a.get(i), b.get(i)) {
@@ -1131,10 +1108,6 @@ fn run_nbest(
         lattice.extend(&syls, &run_locks, 0, lex, cfg, before);
         return lattice.kbest(&items, &syls, lex, before, next, k);
     };
-    // Nodes ending at or before syllable p depend only on the first p syllables and on the locks
-    // starting before p, so a kept lattice is valid up to the first syllable or lock that differs
-    // and only the rest is rebuilt. Prefer a lattice with the same locks; failing that, start a new
-    // one from the longest valid prefix among the kept ones.
     let max_len = lex.max_word_len();
     let n = syls.len();
     let mut best: Option<(usize, bool, usize)> = None;

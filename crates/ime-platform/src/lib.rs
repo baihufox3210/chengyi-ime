@@ -17,7 +17,6 @@ pub mod paths {
         env_dir("HOME").unwrap_or_else(|| PathBuf::from("."))
     }
 
-    /// 使用者資料（輸入紀錄、個人詞庫）。
     pub fn data_dir() -> PathBuf {
         #[cfg(target_os = "linux")]
         return env_dir("XDG_DATA_HOME")
@@ -40,7 +39,6 @@ pub mod paths {
         data_dir()
     }
 
-    /// 系統安裝的詞庫、模型（唯讀）。
     pub fn system_data_dirs() -> Vec<PathBuf> {
         let mut v = vec![data_dir()];
         #[cfg(target_os = "linux")]
@@ -56,7 +54,6 @@ pub mod paths {
         v
     }
 
-    /// 找第一個存在的資料檔。
     pub fn find_data(name: &str) -> Option<PathBuf> {
         system_data_dirs()
             .into_iter()
@@ -71,7 +68,6 @@ pub mod paths {
             .find(|p| p.exists())
     }
 
-    /// daemon 監聽的位址。
     pub fn ipc_endpoint() -> String {
         #[cfg(unix)]
         {

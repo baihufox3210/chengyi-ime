@@ -1,6 +1,5 @@
 use rustc_hash::FxHashMap;
 
-// 預留空間給同一次回應的預編輯、其他候選及後續輸入。
 pub const MAX_ABBREV_OUTPUT_BYTES: usize = ime_protocol::MAX_STR_LEN / 4;
 
 #[derive(Debug, Default)]
@@ -9,7 +8,6 @@ pub struct AbbrevTable {
 }
 
 impl AbbrevTable {
-    /// 由 `(觸發字, 輸出)` 建表；觸發字重複時，先出現者勝。
     pub fn new(pairs: impl IntoIterator<Item = (String, String)>) -> Self {
         let mut map = FxHashMap::default();
         for (trigger, output) in pairs {

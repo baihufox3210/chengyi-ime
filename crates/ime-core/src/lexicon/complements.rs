@@ -92,7 +92,6 @@ fn strongest<'a>(entries: &[Reading<'a>], require_dominant: bool) -> Option<Read
     let &(key, frequency) = entries.iter().max_by(|(a_key, a_freq), (b_key, b_freq)| {
         a_freq.total_cmp(b_freq).then_with(|| b_key.cmp(a_key))
     })?;
-    // Without a reading for the whole phrase, avoid guessing a polyphonic component.
     if require_dominant
         && entries
             .iter()

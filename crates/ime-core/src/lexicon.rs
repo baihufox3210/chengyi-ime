@@ -18,10 +18,6 @@ const PENDING_PENALTY: f32 = 0.3;
 const FUZZY_TONE_PENALTY: f32 = 8.0;
 const LONE_TONE_PENALTY: f32 = 14.0;
 const NEUTRAL_TONE_PENALTY: f32 = 2.0;
-/// Sentence-final particles are written with the neutral tone (嗎 ㄇㄚ˙), but people often type
-/// them with the tone of the full syllable (ㄇㄚˇ) or without one (ㄇㄚ). A lone syllable may reach
-/// a particle's neutral-tone reading for this much instead of `LONE_TONE_PENALTY`; the particle
-/// then only wins where the corpus pairs it with the end of a sentence, so 馬上 or 那匹馬 keep 馬.
 const PARTICLE_TONE_PENALTY: f32 = 4.0;
 const PARTICLES: &[&str] = &[
     "嗎", "呢", "吧", "啊", "啦", "呀", "喔", "哦", "嘛", "囉", "耶", "欸", "唷", "咧", "唄",
@@ -111,9 +107,6 @@ fn data_lines(src: &str) -> impl Iterator<Item = (usize, &str)> {
         })
 }
 
-/// 詞庫開頭的 `#! word-penalty <ln>`：每個詞的成本都加上這個值（等於把總頻率乘上 e^值）。
-/// 內插式 bigram 的資料（P = μ·P(詞|前詞) + (1−μ)·P(詞)）需要每個詞多付 ln(1/(1−μ))，
-/// 舊版讀到這行只會當成註解略過。
 fn lexicon_directives(src: &str) -> Result<(f64, PreferredSpellings), LexiconError> {
     let mut penalty = 0.0;
     let mut preferred = PreferredSpellings::default();
@@ -206,8 +199,6 @@ pub trait Lexicon: Send + Sync {
         Some(f32::INFINITY)
     }
 
-    /// Back-off cost of an interpolated bigram model: `-ln` of the probability mass `prev` leaves
-    /// to the lower-order distribution, paid by every word that follows `prev`.
     fn backoff(&self, _prev: &str) -> f32 {
         0.0
     }
@@ -450,9 +441,6 @@ impl MemLexicon {
         }
     }
 
-    /// Corpus word-pair bonuses (`前詞<TAB>後詞<TAB>加分`, natural-log units, `#` comments).
-    /// They are kept apart from the user's own pairs (`with_bigrams`), which are refreshed while
-    /// typing, and the two are added when looked up.
     pub fn with_corpus_unigrams_tsv(&self, text: &str) -> Result<Self, String> {
         let mut table: FxHashMap<Box<str>, f32> = FxHashMap::default();
         for (i, line) in text.lines().enumerate() {

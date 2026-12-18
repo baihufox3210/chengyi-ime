@@ -130,8 +130,6 @@ pub(super) fn window_edits(s: &CtxState, lex: &dyn Lexicon, parts: &[String]) ->
                 {
                     continue;
                 }
-                // Keep explicit tones when the decoder already found a faithful reading.
-                // A composition that already used tone tolerance can still be recovered.
                 let retoned = path.iter().any(|g| {
                     (g.syllables.len() == 1 || displayed_faithful)
                         && !segs[i..=j]

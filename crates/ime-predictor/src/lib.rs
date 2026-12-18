@@ -90,13 +90,9 @@ impl LanguageModel for NullModel {
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct PredictorConfig {
-    /// Nats the model must favour a candidate by when the job carries no decoder costs.
     pub switch_margin: f32,
-    /// Nats a candidate other than the decoder's first must make up before it can win.
     pub switch_bias: f32,
-    /// Nats the model must favour each word of a multi-word change by, with the others applied.
     pub word_margin: f32,
-    /// Weight of the decoder cost (nats) against the model's log-probability.
     pub cost_weight: f32,
     pub ghost_max_chars: usize,
     pub ghost_min_prob: f32,
@@ -238,9 +234,6 @@ impl Predictor {
             })
     }
 
-    /// Log-linear fusion: a candidate's score is its model log-probability minus its decoder
-    /// cost relative to the first candidate (scaled by `cost_weight`) and the switch bias.
-    /// The first candidate's score is its plain log-probability.
     fn fused(&self, job: &LlmJob, scores: &[f32], i: usize) -> f32 {
         if i == 0 {
             return scores[0];

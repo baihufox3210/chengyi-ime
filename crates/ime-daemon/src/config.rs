@@ -8,7 +8,6 @@ pub struct Settings {
     pub preedit_chars: usize,
 }
 
-/// Most characters the preedit holds before its first word is committed; 0 never commits early.
 pub const PREEDIT_CHARS_DEFAULT: usize = 20;
 pub const PREEDIT_CHARS_MAX: usize = 50;
 

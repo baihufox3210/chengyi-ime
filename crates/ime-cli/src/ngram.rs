@@ -215,9 +215,6 @@ pub fn estimate(vocab: &Vocab, c: &Counts) -> Model {
     }
 }
 
-/// 原始次數，給 scripts/build_stats.py 和其他來源混合：
-/// unigram-counts.tsv 是「詞<TAB>次數」（含 BOUNDARY，即段落數），bigram-counts.tsv 是「前詞<TAB>後詞<TAB>次數」，
-/// 只留次數不少於 min_count 的詞對；BOUNDARY 代表句首／句尾。
 pub fn write_counts(
     vocab: &Vocab,
     c: &Counts,

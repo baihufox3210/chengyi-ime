@@ -122,7 +122,6 @@ impl ImeClient {
         if self.stream.take().is_none() {
             return;
         }
-        // Keep acknowledged commits, then clear UI owned by the closed session.
         self.queue.retain(|(_, action)| {
             !matches!(action, Action::Preedit { .. } | Action::Candidates { .. })
         });

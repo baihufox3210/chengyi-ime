@@ -217,7 +217,6 @@ impl CtxState {
                 e.checked_add_signed(delta).unwrap(),
             )
         };
-        // Picks move with their keys and are released when an edit touches those keys.
         self.picks.retain_mut(|pick| {
             if pick.span.end <= lo {
                 true
@@ -399,7 +398,6 @@ impl CtxState {
                 if candidate.text.chars().count() != spans.len() {
                     return false;
                 }
-                // Confirm the whole word while keeping each syllable editable on its own.
                 spans
                     .iter()
                     .cloned()

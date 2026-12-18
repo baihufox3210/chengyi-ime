@@ -74,8 +74,6 @@ fn log_prob_with(logits: &[f32], lse: f32, token: LlamaToken) -> Option<f32> {
     lp.is_finite().then_some(lp)
 }
 
-/// log P(next token is any of `set`): used for the last token of a candidate, so a character that
-/// usually merges with what follows (並 → 並不、並且) is not penalised for being typed on its own.
 fn log_prob_set(logits: &[f32], lse: f32, set: &[LlamaToken]) -> Option<f32> {
     if let [token] = set {
         return log_prob_with(logits, lse, *token);
@@ -120,7 +118,6 @@ impl TokenPieces {
         index
     }
 
-    /// Match complete UTF-8 prefixes. Keep token ID order for the probability sum.
     fn matching(&self, token: LlamaToken) -> Arc<[LlamaToken]> {
         let piece = usize::try_from(token.0)
             .ok()
@@ -220,8 +217,6 @@ impl LlamaModel {
             .with_n_threads(threads)
             .with_n_threads_batch(threads);
         let ctx = model.new_context(backend, ctx_params)?;
-        // SAFETY: `ctx` 借用 `*model`；Box 的內容不會移動，`Drop` 先釋放 ctx 再釋放 model，
-        // 而且 model 之後不會再被取得可變參考。
         let ctx: LlamaContext<'static> = unsafe { std::mem::transmute(ctx) };
 
         Ok(LlamaModel {
@@ -507,9 +502,6 @@ impl LanguageModel for LlamaModel {
         if stop() {
             return None;
         }
-        // Left edge: tokenize context + candidate together and score from the first token that
-        // differs from the context's own tokenization ("，並且" is one token, so "，" then "並" is
-        // never seen in training). The shared part stays in the main sequence.
         let prefix = self.prefix_tokens(context)?;
         if candidates.iter().all(String::is_empty) {
             self.sync_main(&prefix)?;
@@ -525,7 +517,6 @@ impl LanguageModel for LlamaModel {
                 text.truncate(context.len());
                 text.push_str(c);
                 let mut joint = self.prefix_tokens(&text)?;
-                // prefix_tokens adds BOS by hand when the context alone tokenizes to nothing
                 if prefix.first() != joint.first() && prefix.len() == 1 {
                     joint.insert(0, prefix[0]);
                 }
@@ -548,7 +539,6 @@ impl LanguageModel for LlamaModel {
         for tail in &mut tails {
             tail.drain(..keep);
         }
-        // Right edge: the last token counts every token that starts with its text.
         let sets: Vec<Arc<[LlamaToken]>> = tails
             .iter()
             .map(|t| t.last().map(|&l| self.last_set(l)).unwrap_or_default())
@@ -567,7 +557,6 @@ impl LanguageModel for LlamaModel {
 
         let mut pending: Vec<usize> = (0..tails.len()).filter(|&i| tails[i].len() > 1).collect();
         if !self.on_gpu && pending.len() > MAX_BRANCHES {
-            // Neighbouring token paths share more decoded tokens within each batch.
             let path = |i: usize| tails[i][..tails[i].len() - 1].iter().map(|t| t.0);
             pending.sort_unstable_by(|&a, &b| path(a).cmp(path(b)).then(a.cmp(&b)));
         }
@@ -651,8 +640,6 @@ impl LanguageModel for LlamaModel {
     }
 
     fn wake_up(&mut self) {
-        // GPU warm-up populates kernel caches. On CPU, use the first real job
-        // to initialize the vocabulary and context instead of running a demo.
         if self.on_gpu {
             self.warm_up();
         }
@@ -768,7 +755,6 @@ impl LanguageModel for LlamaModel {
 
 impl Drop for LlamaModel {
     fn drop(&mut self) {
-        // SAFETY: ctx 借用 model，必須先釋放；兩者都只在這裡釋放一次。
         unsafe {
             ManuallyDrop::drop(&mut self.ctx);
             ManuallyDrop::drop(&mut self.model);

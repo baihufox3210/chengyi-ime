@@ -159,9 +159,6 @@ fn load_text(explicit: Option<&Path>, name: &str, fallback: &str) -> io::Result<
         .map_err(|e| io::Error::new(e.kind(), format!("讀取 {} 失敗：{e}", path.display())))
 }
 
-/// Corpus word-pair bonuses are optional: without `bigram.bin` or `bigram.tsv` the decoder uses
-/// only the user's own pairs. A file that is present but malformed is an error, like a malformed
-/// lexicon. The binary form stays memory-mapped, so only the pages that lookups touch are resident.
 fn with_corpus_bigrams(lex: MemLexicon, explicit: Option<&Path>) -> io::Result<MemLexicon> {
     let Some(path) = explicit
         .map(Path::to_path_buf)
@@ -394,7 +391,6 @@ fn reload_settings(shared: &Shared) {
     let Some(watch) = &shared.config else {
         return;
     };
-    // Serialize reloads, including their publication to the engine.
     let mut state = lock(&watch.state);
     let old = state.0;
     let mut lex_changed = false;
@@ -666,8 +662,6 @@ fn serve(shared: &Arc<Shared>, stream: transport::Stream) -> io::Result<()> {
                 reload_settings(shared);
                 sync_llm(shared);
             }
-            // The per-connection writer orders engine mutations and their frames together.
-            // Keep the engine available while this connection writes to its socket.
             let mut out = lock(&writer);
             match msg {
                 ShellMsg::Destroy { .. } => {

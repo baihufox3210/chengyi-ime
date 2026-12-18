@@ -1,5 +1,3 @@
-//! 從 `plugins/<名稱>/plugin.conf` 載入詞庫、片語、符號與巨集。
-
 use ime_core::Dachen;
 use ime_core::abbrev::MAX_ABBREV_OUTPUT_BYTES;
 use ime_core::keymap::can_start_preedit;
@@ -14,7 +12,6 @@ const MANIFEST: &str = "plugin.conf";
 
 const DEFAULT_FREQ: u32 = 1;
 
-/// 一個外掛說明檔的內容（尚未讀取所指向的資料檔）。
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Manifest {
     pub name: Option<String>,
@@ -37,10 +34,8 @@ pub struct LoadedPlugin {
 
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Plugins {
-    /// `(注音, 詞, 頻率)`。
     pub words: Vec<(String, String, u32)>,
     pub sentences: Vec<String>,
-    /// `(觸發字, 輸出)` 的縮寫表（symbols 與 macros 合併）。
     pub abbrevs: Vec<(String, String)>,
     pub loaded: Vec<LoadedPlugin>,
     pub problems: Vec<String>,
@@ -54,7 +49,6 @@ fn parse_bool(v: &str) -> Option<bool> {
     }
 }
 
-/// 解析說明檔內容。回傳解析後的 manifest 與逐行的問題（問題不影響其餘欄位）。
 pub fn parse_manifest(src: &str) -> (Manifest, Vec<String>) {
     let mut m = Manifest {
         enabled: true,
@@ -100,7 +94,6 @@ fn data_lines(src: &str) -> impl Iterator<Item = (usize, &str)> {
     })
 }
 
-/// 解析 `詞<TAB>注音<TAB>頻率`。頻率可省略，預設為 1。
 pub fn parse_dictionary(src: &str) -> (Vec<(String, String, u32)>, Vec<String>) {
     let mut out = Vec::new();
     let mut problems = Vec::new();
@@ -142,12 +135,10 @@ pub fn parse_dictionary(src: &str) -> (Vec<(String, String, u32)>, Vec<String>) 
     (out, problems)
 }
 
-/// 解析片語檔：一行一句，略過空行與 `#` 註解。
 pub fn parse_phrases(src: &str) -> Vec<String> {
     data_lines(src).map(|(_, l)| l.trim().to_string()).collect()
 }
 
-/// 解析標準大千鍵盤的 `觸發字<TAB>輸出`。
 pub fn parse_abbrevs(src: &str) -> (Vec<(String, String)>, Vec<String>) {
     let mut out = Vec::new();
     let mut problems = Vec::new();
@@ -184,8 +175,6 @@ pub fn parse_abbrevs(src: &str) -> (Vec<(String, String)>, Vec<String>) {
 }
 
 impl Plugins {
-    /// 從多個根目錄載入外掛。每個根目錄下找 `plugins/<名稱>/plugin.conf`。
-    /// 同名外掛以先出現的根目錄為準（通常使用者目錄排在系統目錄前面）。
     pub fn load(roots: &[PathBuf]) -> Plugins {
         let mut plugins = Plugins::default();
         let mut seen = HashSet::new();

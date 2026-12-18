@@ -57,7 +57,6 @@ fn stats_avx2(xs: &[f32]) -> (f32, f32) {
 pub fn max_and_log_sum_exp(xs: &[f32]) -> (f32, f32) {
     #[cfg(target_arch = "x86_64")]
     if std::arch::is_x86_feature_detected!("avx2") && std::arch::is_x86_feature_detected!("fma") {
-        // SAFETY: 已在執行期確認 CPU 支援 AVX2 與 FMA。
         return unsafe { stats_avx2(xs) };
     }
     stats(xs)
