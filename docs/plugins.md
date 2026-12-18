@@ -7,6 +7,9 @@ keeps its process hardening and the "nothing leaves your computer" guarantee.
 
 ## Where plugins live
 
+Open **Plugins** in the Chengyi manager to see the plugins loaded by the daemon
+and open your plugin directory.
+
 On Linux, put each plugin in its own folder under
 `$XDG_DATA_HOME/chengyi-ime/plugins/` (default `~/.local/share/chengyi-ime/plugins/`).
 The folder contains its `plugin.conf` manifest and data files. The daemon then

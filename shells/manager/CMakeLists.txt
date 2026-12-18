@@ -60,6 +60,7 @@ qt_add_qml_module(chengyi-ime-manager
     qml/ConfirmDialog.qml
     qml/WordsPage.qml
     qml/ModelsPage.qml
+    qml/PluginsPage.qml
     qml/TestPage.qml)
 
 target_link_libraries(chengyi-ime-manager PRIVATE

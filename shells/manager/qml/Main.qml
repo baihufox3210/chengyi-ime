@@ -10,6 +10,7 @@ ApplicationWindow {
 
     required property Backend backend
     required property Models models
+    property bool openPlugins: false
 
     width: 900
     height: 720
@@ -24,7 +25,7 @@ ApplicationWindow {
     onThemeModeChanged: backend.applyColorScheme(themeMode)
     Component.onCompleted: {
         backend.applyColorScheme(themeMode)
-        pages.currentIndex = launch.opened ? 0 : 2
+        pages.currentIndex = openPlugins ? 3 : (launch.opened ? 0 : 2)
         launch.opened = true
         Qt.callLater(pages.activate)
     }
@@ -32,9 +33,10 @@ ApplicationWindow {
     readonly property var sections: [
         { title: "個人詞彙", icon: "words" },
         { title: "語言模型", icon: "model" },
-        { title: "輸入測試", icon: "keyboard" }
+        { title: "輸入測試", icon: "keyboard" },
+        { title: "外掛", icon: "plugins" }
     ]
-    readonly property bool online: backend.connected || models.connected
+    readonly property bool online: backend.connected || models.connected || backend.pluginsAvailable
 
     Settings {
         id: launch
@@ -211,6 +213,7 @@ ApplicationWindow {
             onFailure: message => window.toast(message, true)
         }
         TestPage {}
+        PluginsPage { backend: window.backend }
     }
 
     Elevated {

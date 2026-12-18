@@ -190,6 +190,7 @@ pub enum AdminReq {
     ClearHistory,
     ModelStatus,
     SetModel { path: String },
+    ListPlugins,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -247,11 +248,21 @@ pub struct ModelInfo {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PluginInfo {
+    pub name: String,
+    pub description: String,
+    pub words: u32,
+    pub phrases: u32,
+    pub abbrevs: u32,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum AdminReply {
     Words { total: u32, words: Vec<WordInfo> },
     Done,
     Error(String),
     Model(ModelInfo),
+    Plugins(Vec<PluginInfo>),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -618,6 +629,7 @@ impl Frame {
                         w.u8(7);
                         w.str(path)?;
                     }
+                    AdminReq::ListPlugins => w.u8(8),
                 }
             }
             Frame::AdminReply { id, reply } => {
@@ -648,6 +660,17 @@ impl Frame {
                         w.str(&m.device)?;
                         w.str(&m.error)?;
                         w.bool(m.locked);
+                    }
+                    AdminReply::Plugins(plugins) => {
+                        w.u8(5);
+                        w.count("外掛清單", plugins.len())?;
+                        for plugin in plugins {
+                            w.str(&plugin.name)?;
+                            w.str(&plugin.description)?;
+                            w.u32(plugin.words);
+                            w.u32(plugin.phrases);
+                            w.u32(plugin.abbrevs);
+                        }
                     }
                 }
             }
@@ -732,6 +755,7 @@ impl Frame {
                     5 => AdminReq::ClearHistory,
                     6 => AdminReq::ModelStatus,
                     7 => AdminReq::SetModel { path: r.str()? },
+                    8 => AdminReq::ListPlugins,
                     t => {
                         return Err(ProtoError::UnknownTag {
                             field: "管理指令",
@@ -772,6 +796,20 @@ impl Frame {
                         error: r.str()?,
                         locked: r.bool()?,
                     }),
+                    5 => {
+                        let n = r.count("外掛清單")?;
+                        let mut plugins = Vec::with_capacity(n);
+                        for _ in 0..n {
+                            plugins.push(PluginInfo {
+                                name: r.str()?,
+                                description: r.str()?,
+                                words: r.u32()?,
+                                phrases: r.u32()?,
+                                abbrevs: r.u32()?,
+                            });
+                        }
+                        AdminReply::Plugins(plugins)
+                    }
                     t => {
                         return Err(ProtoError::UnknownTag {
                             field: "管理回應",

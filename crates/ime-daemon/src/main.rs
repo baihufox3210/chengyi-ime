@@ -15,8 +15,8 @@ use ime_predictor::{
     LanguageModel, NullModel, Predictor, PredictorConfig, PredictorHandle, PredictorWorker,
 };
 use ime_protocol::{
-    Action, AdminReply, AdminReq, CtxId, Frame, MAX_WORDS, ShellMsg, WordInfo, caps, read_frame,
-    write_frame,
+    Action, AdminReply, AdminReq, CtxId, Frame, MAX_WORDS, PluginInfo, ShellMsg, WordInfo, caps,
+    read_frame, write_frame,
 };
 use std::collections::HashMap;
 use std::io::{self, BufReader};
@@ -341,6 +341,7 @@ struct Shared {
     notices: Mutex<Vec<String>>,
     config: Option<ConfigWatch>,
     model: Option<Arc<model::ModelCtl>>,
+    plugin_catalog: AdminReply,
 }
 
 struct ConfigWatch {
@@ -528,10 +529,9 @@ fn admin(base: &MemLexicon, rec: &mut Recorder, req: AdminReq) -> (AdminReply, b
         },
         AdminReq::ForgetLearned => done(rec.forget_learned()),
         AdminReq::ClearHistory => done(rec.wipe()),
-        AdminReq::ModelStatus | AdminReq::SetModel { .. } => (
-            AdminReply::Error("輸入紀錄不處理模型指令".to_string()),
-            false,
-        ),
+        AdminReq::ModelStatus | AdminReq::SetModel { .. } | AdminReq::ListPlugins => {
+            (AdminReply::Error("輸入紀錄不處理此指令".to_string()), false)
+        }
     }
 }
 
@@ -649,6 +649,7 @@ fn serve(shared: &Arc<Shared>, stream: transport::Stream) -> io::Result<()> {
                         AdminReq::ModelStatus | AdminReq::SetModel { .. } => {
                             model_admin(shared, req)
                         }
+                        AdminReq::ListPlugins => shared.plugin_catalog.clone(),
                         req => ask_history(shared, req),
                     };
                     write_frame(&mut *lock(&writer), &Frame::AdminReply { id, reply })?;
@@ -916,6 +917,7 @@ fn run(args: Args) -> io::Result<()> {
     let mut engine = Engine::new(Box::new(Dachen), Arc::new(base.clone()), english, cfg);
     engine.set_plugin_phrases(PhraseBook::new(&plugins.sentences));
     engine.set_abbrevs(AbbrevTable::new(plugins.abbrevs));
+    let plugin_catalog = plugin_catalog(plugins.loaded);
     let idle = Duration::from_secs(args.llm_idle.unwrap_or(LLM_IDLE_SECS));
     let predictor = Predictor::new(model, PredictorConfig::default());
     let worker = match &ctl {
@@ -942,6 +944,7 @@ fn run(args: Args) -> io::Result<()> {
         notices: Mutex::new(notices),
         config: Some(watch),
         model: ctl,
+        plugin_catalog,
     });
 
     {
@@ -991,6 +994,29 @@ fn run(args: Args) -> io::Result<()> {
         }
     }
     Ok(())
+}
+
+fn plugin_catalog(loaded: Vec<ime_plugin::LoadedPlugin>) -> AdminReply {
+    let reply = AdminReply::Plugins(
+        loaded
+            .into_iter()
+            .map(|plugin| PluginInfo {
+                name: plugin.name,
+                description: plugin.description.unwrap_or_default(),
+                words: plugin.words as u32,
+                phrases: plugin.sentences as u32,
+                abbrevs: plugin.abbrevs as u32,
+            })
+            .collect(),
+    );
+    let frame = Frame::AdminReply {
+        id: 0,
+        reply: reply.clone(),
+    };
+    if frame.encode().is_err() {
+        return AdminReply::Error("外掛清單超過傳輸上限".into());
+    }
+    reply
 }
 
 fn main() -> ExitCode {

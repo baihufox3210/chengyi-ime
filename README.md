@@ -140,6 +140,7 @@ The mapping is in `data/zh/punctuation.txt`. With an empty composition, punctuat
 - **Personal words.** Forget a word (every trace, at once), add one with its Zhuyin (left empty, the commonest reading is filled in), or clear learned words or all history. Words you add stay until you remove them.
 - **Language model.** Switch between the `.gguf` files in `~/.local/share/chengyi-ime/models/` and `/usr/share/chengyi-ime/models/` without a restart, or download the official chengyi-lan builds (pinned and checked). `--model` and `IME_LLAMA_MODEL` override the choice.
 - **Input test.** A plain text field for trying the input method. Tick "Don't record while testing" to keep it out of history and away from the model.
+- **Plugins.** See the plugins loaded by the daemon and open your plugin folder.
 
 ## Configuration
 

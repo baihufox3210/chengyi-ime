@@ -172,6 +172,10 @@ fn admin_frames_roundtrip() {
                 path: "/tmp/模型.gguf".into(),
             },
         },
+        Frame::Admin {
+            id: 8,
+            req: AdminReq::ListPlugins,
+        },
         Frame::AdminReply {
             id: 1,
             reply: AdminReply::Words {
@@ -201,6 +205,16 @@ fn admin_frames_roundtrip() {
                 error: "檔案損壞".into(),
                 locked: true,
             }),
+        },
+        Frame::AdminReply {
+            id: 8,
+            reply: AdminReply::Plugins(vec![PluginInfo {
+                name: "常用符號".into(),
+                description: "符號與片語".into(),
+                words: 1,
+                phrases: 2,
+                abbrevs: 3,
+            }]),
         },
     ];
     for f in frames {

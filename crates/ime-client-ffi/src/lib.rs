@@ -40,6 +40,15 @@ pub struct ImeAction {
 
 pub type ImeActionFn = extern "C" fn(user: *mut c_void, action: *const ImeAction);
 
+pub type ImePluginFn = extern "C" fn(
+    user: *mut c_void,
+    name: *const c_char,
+    description: *const c_char,
+    words: u32,
+    phrases: u32,
+    abbrevs: u32,
+);
+
 pub type ImeWordFn = extern "C" fn(
     user: *mut c_void,
     zhuyin: *const c_char,
@@ -533,6 +542,41 @@ pub unsafe extern "C" fn ime_admin_list(
                     let z = CString::new(zhuyin.replace('\0', "")).unwrap_or_default();
                     let t = CString::new(text.replace('\0', "")).unwrap_or_default();
                     f(user, z.as_ptr(), t.as_ptr(), count, c_int::from(manual));
+                }
+                return 1;
+            }
+            Ok(AdminReply::Error(msg)) | Err(msg) => msg,
+            Ok(_) => UNEXPECTED_REPLY.to_string(),
+        };
+        c.last_error = CString::new(msg.replace('\0', "")).unwrap_or_default();
+        0
+    })
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn ime_admin_list_plugins(
+    c: *mut ImeClient,
+    f: ImePluginFn,
+    user: *mut c_void,
+) -> c_int {
+    guard(0, || {
+        let Some(c) = (unsafe { client(c) }) else {
+            return 0;
+        };
+        let msg = match c.admin(AdminReq::ListPlugins) {
+            Ok(AdminReply::Plugins(plugins)) => {
+                for plugin in plugins {
+                    let name = CString::new(plugin.name.replace('\0', "")).unwrap_or_default();
+                    let description =
+                        CString::new(plugin.description.replace('\0', "")).unwrap_or_default();
+                    f(
+                        user,
+                        name.as_ptr(),
+                        description.as_ptr(),
+                        plugin.words,
+                        plugin.phrases,
+                        plugin.abbrevs,
+                    );
                 }
                 return 1;
             }

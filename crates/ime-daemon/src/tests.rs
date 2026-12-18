@@ -117,6 +117,7 @@ fn shared() -> (Arc<Shared>, PredictorWorker) {
         notices: Mutex::new(Vec::new()),
         config: None,
         model: None,
+        plugin_catalog: AdminReply::Plugins(vec![]),
     });
     (shared, worker)
 }
@@ -732,6 +733,43 @@ fn admin_requests_fail_cleanly_without_history() {
 }
 
 #[test]
+fn plugin_catalog_is_available_without_input_history() {
+    let (mut shared, _worker) = shared();
+    Arc::get_mut(&mut shared).unwrap().plugin_catalog =
+        plugin_catalog(vec![ime_plugin::LoadedPlugin {
+            name: "常用符號".into(),
+            description: Some("輸入測試用".into()),
+            words: 1,
+            sentences: 2,
+            abbrevs: 3,
+        }]);
+    let (mut client, handle) = spawn_client(&shared);
+    write_frame(
+        &mut client,
+        &Frame::Admin {
+            id: 1,
+            req: AdminReq::ListPlugins,
+        },
+    )
+    .unwrap();
+    assert_eq!(
+        read_frame(&mut client).unwrap(),
+        Frame::AdminReply {
+            id: 1,
+            reply: AdminReply::Plugins(vec![PluginInfo {
+                name: "常用符號".into(),
+                description: "輸入測試用".into(),
+                words: 1,
+                phrases: 2,
+                abbrevs: 3,
+            }]),
+        }
+    );
+    drop(client);
+    handle.join().unwrap().unwrap_err();
+}
+
+#[test]
 fn settings_are_reapplied_when_the_config_file_changes() {
     let dir = TempDir::new();
     std::fs::create_dir_all(&dir.0).unwrap();
@@ -756,6 +794,7 @@ fn settings_are_reapplied_when_the_config_file_changes() {
         notices: Mutex::new(Vec::new()),
         config: Some(watch),
         model: None,
+        plugin_catalog: AdminReply::Plugins(vec![]),
     };
     lock(&shared.engine).handle(ShellMsg::FocusIn {
         ctx: 1,
@@ -857,6 +896,7 @@ fn admin_requests_reach_the_worker_over_a_connection() {
         notices: Mutex::new(Vec::new()),
         config: None,
         model: None,
+        plugin_catalog: AdminReply::Plugins(vec![]),
     });
     let (mut client, handle) = spawn_client(&shared);
     write_frame(

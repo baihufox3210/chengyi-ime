@@ -25,6 +25,7 @@ int main(int argc, char *argv[]) {
     engine.setInitialProperties({
         {QStringLiteral("backend"), QVariant::fromValue(&backend)},
         {QStringLiteral("models"), QVariant::fromValue(&models)},
+        {QStringLiteral("openPlugins"), app.arguments().contains(QStringLiteral("--plugins"))},
     });
     QObject::connect(&engine, &QQmlApplicationEngine::objectCreationFailed, &app,
                      [] { QCoreApplication::exit(1); }, Qt::QueuedConnection);

@@ -69,6 +69,8 @@ typedef void (*ImeActionFn)(void *user, const ImeAction *action);
 
 typedef void (*ImeWordFn)(void *user, const char *zhuyin, const char *text, uint32_t count,
                           int manual);
+typedef void (*ImePluginFn)(void *user, const char *name, const char *description, uint32_t words,
+                            uint32_t phrases, uint32_t abbrevs);
 
 typedef void (*ImeModelFn)(void *user, const char *path, uint32_t state, const char *device,
                            const char *error, int locked);
@@ -89,6 +91,7 @@ int ime_surrounding(ImeClient *c, uint64_t ctx, const char *text, uint32_t curso
 int ime_key(ImeClient *c, uint64_t ctx, uint32_t unicode, uint32_t named, uint32_t mods);
 
 int ime_admin_list(ImeClient *c, ImeWordFn f, void *user, uint32_t *total);
+int ime_admin_list_plugins(ImeClient *c, ImePluginFn f, void *user);
 int ime_admin_add(ImeClient *c, const char *zhuyin, const char *text);
 int ime_admin_forget(ImeClient *c, const char *text);
 int ime_admin_forget_learned(ImeClient *c);

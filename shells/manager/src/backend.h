@@ -16,6 +16,9 @@ class Backend : public QObject {
     Q_PROPERTY(QVariantList words READ words NOTIFY wordsChanged)
     Q_PROPERTY(int total READ total NOTIFY wordsChanged)
     Q_PROPERTY(bool connected READ connected NOTIFY wordsChanged)
+    Q_PROPERTY(QVariantList plugins READ plugins NOTIFY pluginsChanged)
+    Q_PROPERTY(bool pluginsAvailable READ pluginsAvailable NOTIFY pluginsChanged)
+    Q_PROPERTY(QString pluginsError READ pluginsError NOTIFY pluginsChanged)
 
 public:
     explicit Backend(const char *endpoint = nullptr, QObject *parent = nullptr);
@@ -24,8 +27,13 @@ public:
     QVariantList words() const { return words_; }
     int total() const { return total_; }
     bool connected() const { return connected_; }
+    QVariantList plugins() const { return plugins_; }
+    bool pluginsAvailable() const { return pluginsAvailable_; }
+    QString pluginsError() const { return pluginsError_; }
 
     Q_INVOKABLE void refresh();
+    Q_INVOKABLE void refreshPlugins();
+    Q_INVOKABLE void openPluginFolder();
     Q_INVOKABLE void applyColorScheme(const QString &mode);
     Q_INVOKABLE bool addWord(const QString &zhuyin, const QString &text);
     Q_INVOKABLE bool forgetWord(const QString &text);
@@ -34,6 +42,7 @@ public:
 
 signals:
     void wordsChanged();
+    void pluginsChanged();
     void failed(const QString &message);
 
 private:
@@ -43,4 +52,7 @@ private:
     QVariantList words_;
     int total_ = 0;
     bool connected_ = false;
+    QVariantList plugins_;
+    bool pluginsAvailable_ = false;
+    QString pluginsError_;
 };

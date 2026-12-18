@@ -1,7 +1,11 @@
 #include "backend.h"
 
+#include <QDesktopServices>
+#include <QDir>
 #include <QGuiApplication>
+#include <QStandardPaths>
 #include <QStyleHints>
+#include <QUrl>
 #include <QVariantMap>
 
 namespace {
@@ -13,6 +17,18 @@ void collect(void *user, const char *zhuyin, const char *text, uint32_t count, i
         {"text", QString::fromUtf8(text)},
         {"count", static_cast<int>(count)},
         {"manual", manual != 0},
+    });
+}
+
+void collectPlugin(void *user, const char *name, const char *description, uint32_t words,
+                   uint32_t phrases, uint32_t abbrevs) {
+    auto *out = static_cast<QVariantList *>(user);
+    out->append(QVariantMap{
+        {"name", QString::fromUtf8(name)},
+        {"description", QString::fromUtf8(description)},
+        {"words", words},
+        {"phrases", phrases},
+        {"abbrevs", abbrevs},
     });
 }
 
@@ -41,6 +57,21 @@ void Backend::refresh() {
     total_ = ok ? static_cast<int>(total) : 0;
     emit wordsChanged();
     if (!ok) emit failed(QString::fromUtf8(ime_admin_error(client_)));
+}
+
+void Backend::refreshPlugins() {
+    plugins_.clear();
+    pluginsAvailable_ = ime_admin_list_plugins(client_, collectPlugin, &plugins_) != 0;
+    pluginsError_ = pluginsAvailable_ ? QString() : QString::fromUtf8(ime_admin_error(client_));
+    emit pluginsChanged();
+}
+
+void Backend::openPluginFolder() {
+    const QString data = QStandardPaths::writableLocation(QStandardPaths::GenericDataLocation);
+    const QString path = data + QStringLiteral("/chengyi-ime/plugins");
+    if (data.isEmpty() || !QDir().mkpath(path) || !QDesktopServices::openUrl(QUrl::fromLocalFile(path))) {
+        emit failed(QStringLiteral("無法開啟外掛資料夾"));
+    }
 }
 
 bool Backend::finish(int ok, bool reload) {
