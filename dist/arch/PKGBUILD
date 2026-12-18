@@ -84,9 +84,11 @@ check_data() (
   cargo build --release --locked -p ime-cli --features llama &&
     "$cli" eval eval/cases.tsv &&
     "$cli" eval eval/homophones.tsv &&
+    "$cli" eval eval/grammar-homophones.tsv &&
     "$cli" eval eval/moe.tsv &&
     "$cli" eval --llm eval/cases.tsv &&
     "$cli" eval --llm eval/homophones.tsv &&
+    "$cli" eval --llm eval/grammar-homophones.tsv &&
     "$cli" eval --llm eval/moe.tsv &&
     cargo test --release --locked -p ime-core --test lexicon_coverage -- --ignored &&
     cargo test --release --locked -p ime-predictor --features llama -- --ignored --test-threads=1
