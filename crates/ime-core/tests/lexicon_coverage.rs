@@ -8,7 +8,10 @@ use ime_core::syllable::Syllable;
 fn every_entry_is_a_candidate_for_its_reading() {
     let path = std::env::var("IME_LEXICON").expect("未設定 IME_LEXICON");
     let src = std::fs::read_to_string(path).unwrap();
-    let lex = MemLexicon::from_tsv(&src).unwrap();
+    let lex = match std::env::var_os("IME_LEXICON_BIN") {
+        Some(path) => MemLexicon::from_bytes(&std::fs::read(path).unwrap()).unwrap(),
+        None => MemLexicon::from_tsv(&src).unwrap(),
+    };
     let dec = Decoder::default();
     let mut missing = Vec::new();
     for line in src.lines().filter(|l| !l.starts_with('#')) {

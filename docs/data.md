@@ -4,7 +4,7 @@ The daemon reads these from `~/.local/share/chengyi-ime/`, then `/usr/share/chen
 
 | File | Format | If missing |
 |---|---|---|
-| `lexicon.tsv` | `word<TAB>zhuyin<TAB>frequency` | Built-in sample (a few dozen words) |
+| `lexicon.bin` or `lexicon.tsv` | `word<TAB>zhuyin<TAB>frequency`; `lexicon.bin` is preferred | Built-in sample (a few dozen words) |
 | `english.txt` | One word per line, optional `<TAB>frequency` | Built-in sample |
 | `bigram.bin` or `bigram.tsv` | Word pairs, see below. `bigram.bin` is preferred | Only your own word pairs are used |
 | `unigram.tsv` | `word<TAB>bonus` (older tables only) | Not used |
@@ -15,6 +15,7 @@ Examples: `data/zh/lexicon.sample.tsv`, `data/en/words.sample.txt`.
 - A lexicon may start with `#! word-penalty <ln>`, which adds that cost to every word. Older versions read the line as a comment.
 - `bigram.tsv` rows are `previous<TAB>next<TAB>bonus`, with `。` for the start or end of a sentence. A row with an empty next word, `previous<TAB><TAB>cost`, is the back-off cost for every word after `previous`.
 - `ime-cli compile-bigram bigram.tsv bigram.bin` writes a compact binary (5 bytes per pair, lossless up to 4 decimals) that the daemon memory-maps instead of parsing.
+- `ime-cli compile-lexicon lexicon.tsv lexicon.bin` writes the fully built lexicon (post-merge, with the character priors already computed) so the daemon loads it directly and skips parsing, sorting and prior computation at startup. Recompile whenever `lexicon.tsv` changes; the daemon prefers `lexicon.bin` when both are present.
 
 ## Ministry of Education word choices
 

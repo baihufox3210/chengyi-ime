@@ -9,8 +9,10 @@ pub use pairs::PairTable;
 mod complements;
 mod index;
 mod pairs;
+mod serial;
 
 use index::{Index, Rows};
+use serial::{Reader, Writer};
 
 pub const BOUNDARY: &str = "。";
 
@@ -31,6 +33,8 @@ const CHAR_PRIOR_CAP: f32 = 4.0;
 const CONTEXT_WORD_CHARS: usize = 4;
 const COMPLETION_CONTEXT_WEIGHT: f32 = 0.6;
 const FREQ_ERR: &str = "頻率必須是大於 0 的有限數字";
+const BIN_MAGIC: &[u8; 8] = b"CYLEXBIN";
+const BIN_VERSION: u32 = 1;
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct Entry {
@@ -290,6 +294,72 @@ impl MemLexicon {
         let mut lexicon = Self::build(rows, penalty);
         lexicon.preferred_spellings = Arc::new(preferred_spellings);
         Ok(lexicon)
+    }
+
+    pub fn to_bytes(&self) -> Vec<u8> {
+        let mut w = Writer::new();
+        w.raw(BIN_MAGIC);
+        w.u32(BIN_VERSION);
+        self.index.write(&mut w);
+        self.complements.write(&mut w);
+        let mut common: Vec<u32> = self.common.iter().map(Syllable::pack).collect();
+        common.sort_unstable();
+        w.slice_u32(&common);
+        let mut variants: Vec<(&str, &str)> = self
+            .preferred_spellings
+            .variants
+            .iter()
+            .map(|(k, v)| (&**k, &**v))
+            .collect();
+        variants.sort_unstable();
+        w.len(variants.len());
+        for (k, v) in variants {
+            w.string(k);
+            w.string(v);
+        }
+        w.f64(self.total);
+        w.into_bytes()
+    }
+
+    pub fn from_bytes(bytes: &[u8]) -> Result<Self, String> {
+        let mut r = Reader::new(bytes);
+        if r.take(BIN_MAGIC.len())? != BIN_MAGIC {
+            return Err("不是詞庫編譯檔".to_string());
+        }
+        let version = r.u32()?;
+        if version != BIN_VERSION {
+            return Err(format!(
+                "詞庫編譯檔版本是 {version}，但這個程式需要 {BIN_VERSION}，請重新編譯"
+            ));
+        }
+        let index = Index::read(&mut r)?;
+        let complements = Index::read(&mut r)?;
+        let common: HashSet<Syllable> = r.vec_u32()?.into_iter().map(Syllable::unpack).collect();
+        let variant_count = r.len(16)?;
+        let mut variants: FxHashMap<Box<str>, Box<str>> = FxHashMap::default();
+        for _ in 0..variant_count {
+            let k = r.string()?.into_boxed_str();
+            let v = r.string()?.into_boxed_str();
+            variants.insert(k, v);
+        }
+        let total = r.f64()?;
+        r.finish()?;
+        let standard = variants.values().cloned().collect();
+        Ok(MemLexicon {
+            index: Arc::new(index),
+            complements: Arc::new(complements),
+            common: Arc::new(common),
+            boost: HashMap::new(),
+            weights: Arc::default(),
+            corpus_unigrams: Arc::default(),
+            preferred_spellings: Arc::new(PreferredSpellings { variants, standard }),
+            bigrams: Arc::default(),
+            corpus_bigrams: Arc::default(),
+            total,
+            user: Arc::default(),
+            plugins: Arc::default(),
+            exact_tones: false,
+        })
     }
 
     fn build(mut rows: Rows, penalty: f64) -> Self {

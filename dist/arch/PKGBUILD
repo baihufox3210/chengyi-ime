@@ -72,10 +72,11 @@ prepare_data() {
   cat "$srcdir/lexicon-$_lexicon.tsv" data/zh/reading-adjust.tsv data/zh/supplement.tsv >"$srcdir/lexicon-base.tsv"
   python3 -I scripts/apply_moe.py "$srcdir/lexicon-base.tsv" "$srcdir/$_moe_name" \
     --version "$_moe" >"$srcdir/lexicon.tsv"
+  "${CARGO_TARGET_DIR:-target}/release/ime-cli" compile-lexicon "$srcdir/lexicon.tsv" "$srcdir/lexicon.bin"
 }
 
 check_data() (
-  export IME_LEXICON="$srcdir/lexicon.tsv"
+  export IME_LEXICON="$srcdir/lexicon.bin"
   export IME_ENGLISH="$srcdir/english.txt"
   export IME_BIGRAM="$srcdir/bigram.bin"
   export IME_UNIGRAM="$_root/data/zh/unigram.tsv"
@@ -90,7 +91,8 @@ check_data() (
     "$cli" eval --llm eval/homophones.tsv &&
     "$cli" eval --llm eval/grammar-homophones.tsv &&
     "$cli" eval --llm eval/moe.tsv &&
-    cargo test --release --locked -p ime-core --test lexicon_coverage -- --ignored &&
+    IME_LEXICON="$srcdir/lexicon.tsv" IME_LEXICON_BIN="$srcdir/lexicon.bin" \
+      cargo test --release --locked -p ime-core --test lexicon_coverage -- --ignored &&
     cargo test --release --locked -p ime-predictor --features llama -- --ignored --test-threads=1
 )
 
@@ -106,7 +108,7 @@ package() {
   DESTDIR="$pkgdir" cmake --install "$srcdir/build-manager"
   install -Dm644 dist/systemd/chengyi-ime-daemon.service \
     "$pkgdir/usr/lib/systemd/user/chengyi-ime-daemon.service"
-  install -Dm644 "$srcdir/lexicon.tsv" "$pkgdir/usr/share/chengyi-ime/lexicon.tsv"
+  install -Dm644 "$srcdir/lexicon.bin" "$pkgdir/usr/share/chengyi-ime/lexicon.bin"
   install -Dm644 "$srcdir/$_moe_name" "$pkgdir/usr/share/chengyi-ime/moe/$_moe_name"
   install -Dm644 "$srcdir/conciseddict_10312.pdf" "$pkgdir/usr/share/chengyi-ime/moe/conciseddict_10312.pdf"
   install -Dm644 "$srcdir/english.txt" "$pkgdir/usr/share/chengyi-ime/english.txt"

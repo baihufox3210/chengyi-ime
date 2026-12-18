@@ -1,3 +1,4 @@
+use super::serial::{Reader, Writer};
 use crate::syllable::Syllable;
 use std::cmp::Ordering;
 use std::ops::Range;
@@ -266,5 +267,57 @@ impl Index {
         self.groups
             .get(self.lower_bound(base))
             .is_some_and(|g| starts_with_toneless(self.group_key(g), base))
+    }
+
+    pub(super) fn write(&self, w: &mut Writer) {
+        w.slice_u32(&self.keys);
+        w.len(self.groups.len());
+        for g in &self.groups {
+            w.u32(g.key);
+            w.u8(g.len);
+            w.u32(g.slot);
+        }
+        w.len(self.slots.len());
+        for s in &self.slots {
+            w.u32(s.off);
+            w.u16(s.len);
+            w.f32(s.cost);
+        }
+        w.string(&self.text);
+        w.u64(self.max_len as u64);
+    }
+
+    pub(super) fn read(r: &mut Reader) -> Result<Index, String> {
+        let keys = r.vec_u32()?;
+        let group_count = r.len(9)?;
+        let groups = (0..group_count)
+            .map(|_| {
+                Ok(Group {
+                    key: r.u32()?,
+                    len: r.u8()?,
+                    slot: r.u32()?,
+                })
+            })
+            .collect::<Result<Vec<_>, String>>()?;
+        let slot_count = r.len(10)?;
+        let slots = (0..slot_count)
+            .map(|_| {
+                Ok(Slot {
+                    off: r.u32()?,
+                    len: r.u16()?,
+                    cost: r.f32()?,
+                })
+            })
+            .collect::<Result<Vec<_>, String>>()?;
+        let text = r.string()?;
+        let max_len =
+            usize::try_from(r.u64()?).map_err(|_| "詞庫編譯檔的長度欄過大".to_string())?;
+        Ok(Index {
+            keys,
+            groups,
+            slots,
+            text,
+            max_len,
+        })
     }
 }

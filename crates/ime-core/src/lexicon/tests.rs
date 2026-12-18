@@ -595,3 +595,38 @@ fn other_neutral_tone_words_keep_the_full_penalty() {
         de.cost
     );
 }
+
+#[test]
+fn compiled_lexicon_round_trips_byte_for_byte_and_behaves_the_same() {
+    let src = "你\tㄋㄧˇ\t10\n妳\tㄋㄧˇ\t5\n好\tㄏㄠˇ\t100\n你好\tㄋㄧˇ ㄏㄠˇ\t50\n\
+               台灣\tㄊㄞˊ ㄨㄢ\t10\n臺灣\tㄊㄞˊ ㄨㄢ\t2\n\
+               #! word-penalty 0.5\n#! prefer-spelling 台灣 臺灣\n";
+    let lex = MemLexicon::from_tsv(src).unwrap();
+    let bytes = lex.to_bytes();
+    let back = MemLexicon::from_bytes(&bytes).unwrap();
+
+    assert_eq!(bytes, back.to_bytes());
+
+    assert_eq!(lex.len(), back.len());
+    assert_eq!(lex.total, back.total);
+    assert_eq!(
+        texts(&lex.lookup(&syls("ㄋㄧˇ ㄏㄠˇ"))),
+        texts(&back.lookup(&syls("ㄋㄧˇ ㄏㄠˇ")))
+    );
+    assert_eq!(texts(&back.lookup(&syls("ㄋㄧˇ"))), ["你", "妳"]);
+    assert_eq!(back.preferred_spelling("台灣"), Some("臺灣"));
+    assert!(back.is_preferred_spelling("臺灣"));
+    assert_eq!(
+        back.is_common_syllable(&syl("ㄏㄠˇ")),
+        lex.is_common_syllable(&syl("ㄏㄠˇ"))
+    );
+}
+
+#[test]
+fn from_bytes_rejects_corrupt_input() {
+    assert!(MemLexicon::from_bytes(b"").is_err());
+    assert!(MemLexicon::from_bytes(b"not a lexicon bin file").is_err());
+    let mut good = MemLexicon::from_tsv("好\tㄏㄠˇ\t1\n").unwrap().to_bytes();
+    good.truncate(good.len() - 1);
+    assert!(MemLexicon::from_bytes(&good).is_err(), "截斷的檔案應被拒絕");
+}

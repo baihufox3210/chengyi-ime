@@ -65,6 +65,9 @@ const USAGE: &str = "\
   ime-cli compile-bigram <bigram.tsv> <bigram.bin>
                                  把 bigram 文字檔轉成 daemon 以記憶體映射讀取的二進位檔（無損；
                                  加分超過小數 4 位時拒絕轉換）
+  ime-cli compile-lexicon <lexicon.tsv> <lexicon.bin>
+                                 把中文詞庫預先編譯成 daemon 可快速載入的二進位檔，省去啟動時的
+                                 解析與排序；詞庫更新後需重新編譯
   ime-cli bench-lm (--corpus 檔案 | --history) [--limit N] [--out 檔案]
                                  語言模型基準：每字位元數（跨詞表可比）與同音詞判別力（需 llama 功能）；
                                  --corpus 一行一段文字；--history 用自己的輸入紀錄，只印統計
@@ -98,6 +101,22 @@ fn load(var: &str, fallback: &'static str) -> CliResult<Cow<'static, str>> {
         .map_err(|e| format!("讀取 {var}={} 失敗：{e}", path.display()).into())
 }
 
+fn load_lexicon() -> CliResult<MemLexicon> {
+    let Some(path) = std::env::var_os("IME_LEXICON") else {
+        return Ok(MemLexicon::from_tsv(SAMPLE_LEX).map_err(|e| format!("中文詞庫格式錯誤：{e}"))?);
+    };
+    let path = Path::new(&path);
+    if path.extension().is_some_and(|e| e == "bin") {
+        let bytes = std::fs::read(path)
+            .map_err(|e| format!("讀取 IME_LEXICON={} 失敗：{e}", path.display()))?;
+        Ok(MemLexicon::from_bytes(&bytes).map_err(|e| format!("中文詞庫編譯檔錯誤：{e}"))?)
+    } else {
+        let text = std::fs::read_to_string(path)
+            .map_err(|e| format!("讀取 IME_LEXICON={} 失敗：{e}", path.display()))?;
+        Ok(MemLexicon::from_tsv(&text).map_err(|e| format!("中文詞庫格式錯誤：{e}"))?)
+    }
+}
+
 struct Ime {
     lex: Arc<MemLexicon>,
     en: Arc<EnglishLexicon>,
@@ -106,8 +125,7 @@ struct Ime {
 
 impl Ime {
     fn load() -> CliResult<Self> {
-        let mut lex = MemLexicon::from_tsv(&load("IME_LEXICON", SAMPLE_LEX)?)
-            .map_err(|e| format!("中文詞庫格式錯誤：{e}"))?;
+        let mut lex = load_lexicon()?;
         if let Some(path) = std::env::var_os("IME_UNIGRAM") {
             let text = std::fs::read_to_string(&path)
                 .map_err(|e| format!("讀取 {} 失敗：{e}", path.to_string_lossy()))?;
@@ -779,6 +797,24 @@ fn compile_bigram(input: &Path, output: &Path) -> CliResult<ExitCode> {
     Ok(ExitCode::SUCCESS)
 }
 
+fn compile_lexicon(input: &Path, output: &Path) -> CliResult<ExitCode> {
+    let file =
+        MappedFile::open(input).map_err(|e| format!("讀取 {} 失敗：{e}", input.display()))?;
+    let text = std::str::from_utf8(file.as_ref())
+        .map_err(|_| format!("{} 不是 UTF-8 文字", input.display()))?;
+    let lexicon = MemLexicon::from_tsv(text).map_err(|e| e.to_string())?;
+    let bytes = lexicon.to_bytes();
+    MemLexicon::from_bytes(&bytes).map_err(|e| format!("自我驗證失敗：{e}"))?;
+    std::fs::write(output, &bytes).map_err(|e| format!("寫入 {} 失敗：{e}", output.display()))?;
+    println!(
+        "寫出 {}：{} 筆詞，{:.1} MB",
+        output.display(),
+        lexicon.len(),
+        bytes.len() as f64 / 1e6
+    );
+    Ok(ExitCode::SUCCESS)
+}
+
 fn run() -> CliResult<ExitCode> {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let Some((cmd, rest)) = args.split_first() else {
@@ -879,6 +915,10 @@ fn run() -> CliResult<ExitCode> {
         "compile-bigram" => match rest {
             [input, output] => compile_bigram(Path::new(input), Path::new(output)),
             _ => Err("用法：ime-cli compile-bigram <bigram.tsv> <bigram.bin>".into()),
+        },
+        "compile-lexicon" => match rest {
+            [input, output] => compile_lexicon(Path::new(input), Path::new(output)),
+            _ => Err("用法：ime-cli compile-lexicon <lexicon.tsv> <lexicon.bin>".into()),
         },
         "ngram" => {
             let known = [

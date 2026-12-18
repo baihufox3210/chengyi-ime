@@ -52,7 +52,8 @@ const WORD_MAX_CHARS: usize = 6;
 const USAGE: &str = "\
 用法：chengyi-ime-daemon [選項]
 
-  --lexicon FILE      中文詞庫（預設在資料目錄找 lexicon.tsv，找不到用內建範例）
+  --lexicon FILE      中文詞庫（.tsv 文字檔或 compile-lexicon 產生的 .bin；預設在資料目錄
+                      先找 lexicon.bin 再找 lexicon.tsv，找不到用內建範例）
   --bigram FILE       語料詞 bigram 加分（bigram.bin 或 bigram.tsv；預設在資料目錄先找
                       bigram.bin 再找 bigram.tsv，找不到就不用）
   --unigram FILE      語料詞頻修正（預設在資料目錄找 unigram.tsv，找不到就不用）
@@ -157,6 +158,28 @@ fn load_text(explicit: Option<&Path>, name: &str, fallback: &str) -> io::Result<
     std::fs::read_to_string(&path)
         .map(|text| (text, false))
         .map_err(|e| io::Error::new(e.kind(), format!("讀取 {} 失敗：{e}", path.display())))
+}
+
+fn load_lexicon(explicit: Option<&Path>) -> io::Result<(MemLexicon, bool)> {
+    let Some(path) = explicit
+        .map(Path::to_path_buf)
+        .or_else(|| paths::find_data_any(&["lexicon.bin", "lexicon.tsv"]))
+    else {
+        log!("找不到 lexicon.bin 或 lexicon.tsv，使用內建範例資料");
+        let lex = MemLexicon::from_tsv(SAMPLE_LEX).map_err(|e| invalid("中文詞庫", e))?;
+        return Ok((lex, true));
+    };
+    if path.extension().is_some_and(|e| e == "bin") {
+        let bytes = std::fs::read(&path)
+            .map_err(|e| io::Error::new(e.kind(), format!("讀取 {} 失敗：{e}", path.display())))?;
+        let lex = MemLexicon::from_bytes(&bytes).map_err(|e| invalid("中文詞庫編譯檔", e))?;
+        Ok((lex, false))
+    } else {
+        let text = std::fs::read_to_string(&path)
+            .map_err(|e| io::Error::new(e.kind(), format!("讀取 {} 失敗：{e}", path.display())))?;
+        let lex = MemLexicon::from_tsv(&text).map_err(|e| invalid("中文詞庫", e))?;
+        Ok((lex, false))
+    }
 }
 
 fn with_corpus_bigrams(lex: MemLexicon, explicit: Option<&Path>) -> io::Result<MemLexicon> {
@@ -851,9 +874,7 @@ fn run(args: Args) -> io::Result<()> {
         load_text(args.english.as_deref(), "english.txt", SAMPLE_EN)?;
     let english =
         Arc::new(EnglishLexicon::from_list(&english_src).map_err(|e| invalid("英文字表", e))?);
-    let (lexicon_src, sample_lexicon) =
-        load_text(args.lexicon.as_deref(), "lexicon.tsv", SAMPLE_LEX)?;
-    let lexicon = MemLexicon::from_tsv(&lexicon_src).map_err(|e| invalid("中文詞庫", e))?;
+    let (lexicon, sample_lexicon) = load_lexicon(args.lexicon.as_deref())?;
     let lexicon = with_corpus_bigrams(lexicon, args.bigram.as_deref())?;
     let lexicon = with_corpus_unigrams(lexicon, args.unigram.as_deref())?;
     let plugins = ime_plugin::Plugins::load(&paths::system_data_dirs());
