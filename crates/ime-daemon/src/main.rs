@@ -521,6 +521,7 @@ fn reload_plugins(shared: &Shared) {
         let mut engine = lock(&shared.engine);
         engine.set_plugin_phrases(PhraseBook::new(&plugins.sentences));
         engine.set_abbrevs(AbbrevTable::new(plugins.abbrevs));
+        engine.set_symbol_palettes(plugins.palettes);
     }
     *lock(&shared.plugin_catalog) = plugin_catalog(plugins.loaded);
     if !shared
@@ -999,6 +1000,7 @@ fn run(args: Args) -> io::Result<()> {
     let mut engine = Engine::new(Box::new(Dachen), Arc::new(base.clone()), english, cfg);
     engine.set_plugin_phrases(PhraseBook::new(&plugins.sentences));
     engine.set_abbrevs(AbbrevTable::new(plugins.abbrevs));
+    engine.set_symbol_palettes(plugins.palettes);
     let plugin_catalog = Mutex::new(plugin_catalog(plugins.loaded));
     let idle = Duration::from_secs(args.llm_idle.unwrap_or(LLM_IDLE_SECS));
     let predictor = Predictor::new(model, PredictorConfig::default());

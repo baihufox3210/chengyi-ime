@@ -104,6 +104,8 @@ Put a model at `~/.local/share/chengyi-ime/models/model.gguf`: `chengyi-di-Q4_K_
 | `Tab` or `→` at the end | Accept the gray hint (add `Shift` to take one word) |
 | `Tab` with no hint | Toggle the word before the cursor between Chinese and English |
 | `Ctrl` + punctuation | Full-width punctuation (`Ctrl` `Shift` for shifted symbols) |
+| `Ctrl` + `Alt` + `E` | Open the emoji picker |
+| `Ctrl` + `Alt` + `K` | Open the kaomoji picker |
 | `Enter` / `Esc` | Commit / clear |
 
 <details>

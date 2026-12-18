@@ -22,6 +22,7 @@ pub mod mods {
     pub const CTRL: u32 = 1 << 1;
     pub const ALT: u32 = 1 << 2;
     pub const SUPER: u32 = 1 << 3;
+    pub const SYMBOL_GRID: u32 = 1 << 4;
 }
 
 pub mod style {
@@ -29,6 +30,7 @@ pub mod style {
     pub const HIGHLIGHT: u32 = 1 << 1;
     pub const AUTO_CORRECTED: u32 = 1 << 2;
     pub const GHOST: u32 = 1 << 3;
+    pub const SYMBOL_PICKER: u32 = 1 << 4;
 }
 
 #[repr(u32)]

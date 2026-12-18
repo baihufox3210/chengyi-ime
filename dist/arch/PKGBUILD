@@ -117,6 +117,12 @@ package() {
   install -Dm644 "$srcdir/$_model-${_model_rev:0:7}.gguf" \
     "$pkgdir/usr/share/chengyi-ime/models/model.gguf"
   install -Dm644 LICENSE "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
+  install -Dm644 data/plugins/emoji/LICENSE-UNICODE.txt "$pkgdir/usr/share/licenses/$pkgname/LICENSE-UNICODE.txt"
+  for plugin in emoji kaomoji; do
+    for file in plugin.conf entries.tsv; do
+      install -Dm644 "data/plugins/$plugin/$file" "$pkgdir/usr/share/chengyi-ime/plugins/$plugin/$file"
+    done
+  done
   install -Dm644 THIRD_PARTY_LICENSES.md "$pkgdir/usr/share/licenses/$pkgname/THIRD_PARTY_LICENSES.md"
   ln -s "../../chengyi-ime/moe/conciseddict_10312.pdf" \
     "$pkgdir/usr/share/licenses/$pkgname/LicenseRef-CC-BY-ND-3.0-TW.pdf"

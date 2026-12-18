@@ -60,12 +60,14 @@ private:
     int watchedFd_ = -1;
     uint64_t nextId_ = 1;
     std::unique_ptr<fcitx::EventSourceIO> ioEvent_;
+    std::unique_ptr<fcitx::EventSource> pageEvent_;
     std::vector<std::unique_ptr<fcitx::HandlerTableEntry<fcitx::EventHandler>>> watchers_;
     std::map<fcitx::ICUUID, uint64_t> ids_;
     std::unordered_map<uint64_t, fcitx::ICUUID> uuids_;
 
     fcitx::Text preedit_;
     uint32_t preeditCursor_ = 0;
+    bool symbolPicker_ = false;
     std::vector<std::string> cands_;
     uint32_t candSel_ = 0;
 };

@@ -120,3 +120,11 @@ for k, v in c.most_common(): print(v, k)"
 | llama.cpp | Repository page via web search |
 | Rust crates | `cargo metadata` on `Cargo.lock` |
 | Qt 6, fcitx5 | Not checked at the source; taken from general knowledge |
+
+## Unicode Emoji data
+
+The emoji list in `data/plugins/emoji/entries.tsv` is derived from the fully qualified
+and component entries in the Unicode Emoji 18.0 test data.
+
+Copyright © 1991–2026 Unicode, Inc. Distributed under the Unicode License V3.
+See [LICENSE-UNICODE.txt](data/plugins/emoji/LICENSE-UNICODE.txt).

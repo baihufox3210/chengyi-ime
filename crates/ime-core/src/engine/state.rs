@@ -21,6 +21,7 @@ impl Pick {
 
 #[derive(Debug, Clone)]
 pub(super) struct CandMode {
+    pub(super) palette: Option<PaletteMode>,
     pub(super) items: Vec<Candidate>,
     pub(super) selected: usize,
 }
@@ -467,4 +468,12 @@ impl CtxState {
         };
         (done + partial).min(len)
     }
+}
+
+#[derive(Debug, Clone)]
+pub(super) struct PaletteMode {
+    pub shortcut: char,
+    pub query: String,
+    pub page_size: usize,
+    pub grid: bool,
 }

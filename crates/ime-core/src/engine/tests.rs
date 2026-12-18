@@ -1456,7 +1456,11 @@ fn left_and_right_switch_candidate_pages() {
             cost: 0.0,
         })
         .collect();
-    e.ctxs.get_mut(&CTX).unwrap().cand = Some(CandMode { items, selected: 4 });
+    e.ctxs.get_mut(&CTX).unwrap().cand = Some(CandMode {
+        palette: None,
+        items,
+        selected: 4,
+    });
     let r = named(&mut e, NamedKey::Right);
     assert_eq!(candidate_selected(&r), 9);
     let r = named(&mut e, NamedKey::Right);
@@ -2262,5 +2266,117 @@ fn a_partial_or_unknown_trigger_adds_no_abbrev_candidate() {
             .iter()
             .any(|c| c == "on my way"),
         "只在整串完全相符時才出現"
+    );
+}
+
+#[test]
+fn symbol_palettes_open_without_typing_and_commit_from_any_page() {
+    let mut e = engine();
+    let mut palettes = SymbolPalettes::default();
+    palettes.extend(
+        'e',
+        include_str!("../../../../data/plugins/emoji/entries.tsv")
+            .lines()
+            .map(|line| {
+                let (symbol, keywords) = line.split_once('\t').unwrap();
+                (symbol.into(), keywords.into())
+            }),
+    );
+    palettes.extend('k', [("(＾▽＾)".into(), "smile".into())]);
+    palettes.extend('x', [("★".into(), "star".into())]);
+    e.set_symbol_palettes(palettes);
+    for (key, expected) in [('e', "😀"), ('k', "(＾▽＾)"), ('x', "★")] {
+        let response = press(
+            &mut e,
+            KeyEvent {
+                mods: mods::CTRL | mods::ALT,
+                ..KeyEvent::char(key)
+            },
+        );
+        assert_eq!(
+            candidate_items(&response).first().map(String::as_str),
+            Some(expected)
+        );
+        assert_eq!(commits(&press(&mut e, KeyEvent::char('1'))), [expected]);
+    }
+    type_str(&mut e, "su3cl3");
+    press(
+        &mut e,
+        KeyEvent {
+            mods: mods::CTRL | mods::ALT,
+            ..KeyEvent::char('e')
+        },
+    );
+    named(&mut e, NamedKey::PageDown);
+    assert_eq!(commits(&named(&mut e, NamedKey::Enter)), ["你好👍"]);
+
+    press(
+        &mut e,
+        KeyEvent {
+            mods: mods::CTRL | mods::ALT,
+            ..KeyEvent::char('e')
+        },
+    );
+    let response = named(&mut e, NamedKey::End);
+    let last = include_str!("../../../../data/plugins/emoji/entries.tsv")
+        .lines()
+        .last()
+        .unwrap()
+        .split('\t')
+        .next()
+        .unwrap();
+    assert_eq!(candidate_items(&response).last().unwrap(), last);
+    assert!(
+        ime_protocol::Frame::Response {
+            id: 0,
+            resp: response,
+        }
+        .encode()
+        .is_ok()
+    );
+    assert_eq!(commits(&named(&mut e, NamedKey::Enter)), [last]);
+
+    press(
+        &mut e,
+        KeyEvent {
+            mods: mods::CTRL | mods::ALT,
+            ..KeyEvent::char('e')
+        },
+    );
+    type_str(&mut e, "astronaut");
+    assert!(commits(&named(&mut e, NamedKey::Enter))[0].contains('🚀'));
+
+    let opened = press(
+        &mut e,
+        KeyEvent {
+            mods: mods::CTRL | mods::ALT | mods::SYMBOL_GRID,
+            ..KeyEvent::char('e')
+        },
+    );
+    let first_page = candidate_items(&opened);
+    named(&mut e, NamedKey::Right);
+    let down = named(&mut e, NamedKey::Down);
+    assert!(
+        down.actions
+            .iter()
+            .any(|action| matches!(action, Action::Candidates { selected: 7, .. }))
+    );
+    let left = named(&mut e, NamedKey::Left);
+    assert!(
+        left.actions
+            .iter()
+            .any(|action| matches!(action, Action::Candidates { selected: 6, .. }))
+    );
+    let up = named(&mut e, NamedKey::Up);
+    assert!(
+        up.actions
+            .iter()
+            .any(|action| matches!(action, Action::Candidates { selected: 0, .. }))
+    );
+    let second_page_start = first_page[GRID_PAGE_SIZE].clone();
+    named(&mut e, NamedKey::PageDown);
+    assert_eq!(
+        commits(&press(&mut e, KeyEvent::char('\u{e000}'))),
+        [second_page_start]
     );
 }

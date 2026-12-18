@@ -15,6 +15,7 @@ const DEFAULT_FREQ: u32 = 1;
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Manifest {
+    pub palettes: Vec<(char, String)>,
     pub name: Option<String>,
     pub description: Option<String>,
     pub enabled: bool,
@@ -38,6 +39,7 @@ pub struct Plugins {
     pub words: Vec<(String, String, u32)>,
     pub sentences: Vec<String>,
     pub abbrevs: Vec<(String, String)>,
+    pub palettes: ime_core::palette::SymbolPalettes,
     pub loaded: Vec<LoadedPlugin>,
     pub problems: Vec<String>,
 }
@@ -82,6 +84,17 @@ pub fn parse_manifest(src: &str) -> (Manifest, Vec<String>) {
             "phrases" => m.phrases = Some(value.to_string()),
             "symbols" => m.symbols = Some(value.to_string()),
             "macros" => m.macros = Some(value.to_string()),
+            "emoji" => m.palettes.push(('e', value.to_owned())),
+            "kaomoji" => m.palettes.push(('k', value.to_owned())),
+            key if key.starts_with("palette.") => {
+                let mut shortcut = key["palette.".len()..].chars();
+                match (shortcut.next(), shortcut.next()) {
+                    (Some(ch), None) if ch.is_ascii_alphabetic() => {
+                        m.palettes.push((ch.to_ascii_lowercase(), value.to_owned()));
+                    }
+                    _ => problems.push(format!("第 {at} 行的面板快捷鍵必須是單一英文字母")),
+                }
+            }
             _ => problems.push(format!("第 {at} 行有不認得的設定：{key}")),
         }
     }
@@ -279,12 +292,30 @@ impl Plugins {
             }
         }
 
+        let mut palette_count = 0;
+        for (shortcut, file) in m.palettes {
+            if let Some(text) = self.read(&dir, &file) {
+                let entries: Vec<_> = data_lines(&text)
+                    .filter_map(|(_, line)| {
+                        let (symbol, keywords) = line.split_once('\t').unwrap_or((line, ""));
+                        let symbol = symbol.trim();
+                        (!symbol.is_empty()
+                            && symbol.len() <= 256
+                            && !symbol.chars().any(char::is_control))
+                        .then(|| (symbol.to_owned(), keywords.replace('\t', " ")))
+                    })
+                    .collect();
+                palette_count += entries.len();
+                self.palettes.extend(shortcut, entries);
+            }
+        }
+
         self.loaded.push(LoadedPlugin {
             name: m.name.unwrap_or_else(|| folder.to_string()),
             description: m.description,
             words: self.words.len() - before.0,
             sentences: self.sentences.len() - before.1,
-            abbrevs: self.abbrevs.len() - before.2,
+            abbrevs: self.abbrevs.len() - before.2 + palette_count,
         });
     }
 }

@@ -6,6 +6,7 @@ pub mod english;
 pub mod keymap;
 pub mod lexicon;
 pub mod llm;
+pub mod palette;
 pub mod phrases;
 pub mod privacy;
 pub mod punct;

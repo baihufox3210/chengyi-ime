@@ -1,5 +1,6 @@
 use super::*;
 use crate::lexicon::BOUNDARY;
+use std::collections::HashSet;
 
 const REPEAT_COST: f32 = 4.0;
 const WINDOW_SEGMENTS: usize = 3;

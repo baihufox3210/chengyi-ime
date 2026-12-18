@@ -7,6 +7,7 @@ use crate::english;
 use crate::keymap::{Keymap, can_start_preedit};
 use crate::lexicon::{EnglishLexicon, Lexicon, bigram_after, bigram_before, context_tail};
 use crate::llm::{CompletionHint, LlmJob, LlmResult};
+use crate::palette::{GRID_COLUMNS, GRID_PAGE_SIZE, SymbolPalettes};
 use crate::phrases::PhraseBook;
 use crate::privacy;
 use crate::punct;
@@ -15,7 +16,7 @@ use crate::{LangHint, RawKey};
 use ime_protocol::{
     Action, CtxId, KeyEvent, NamedKey, PreeditSeg, Response, ShellMsg, caps, mods, style,
 };
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::ops::Range;
 use std::sync::Arc;
 
@@ -180,6 +181,7 @@ pub struct Engine {
     phrases: Arc<PhraseBook>,
     plugin_phrases: PhraseBook,
     abbrevs: AbbrevTable,
+    palettes: SymbolPalettes,
 }
 
 fn is_zhuyin_text(text: &str) -> bool {
@@ -247,6 +249,7 @@ impl Engine {
             phrases: Arc::default(),
             plugin_phrases: PhraseBook::default(),
             abbrevs: AbbrevTable::default(),
+            palettes: Default::default(),
         }
     }
 
@@ -260,6 +263,10 @@ impl Engine {
 
     pub fn set_abbrevs(&mut self, abbrevs: AbbrevTable) {
         self.abbrevs = abbrevs;
+    }
+
+    pub fn set_symbol_palettes(&mut self, palettes: SymbolPalettes) {
+        self.palettes = palettes;
     }
 
     pub fn set_reverted_corrections(&mut self, reverted: HashMap<(String, String), u32>) {
@@ -443,6 +450,37 @@ impl Engine {
         if s.disabled() {
             return pass();
         }
+        let palette = if key.mods & !mods::SYMBOL_GRID == (mods::CTRL | mods::ALT)
+            && key.named == NamedKey::None
+        {
+            key.ch.map(|ch| ch.to_ascii_lowercase())
+        } else {
+            None
+        };
+        if let Some(shortcut) = palette
+            && self.palettes.contains(shortcut)
+        {
+            let s = self.ctxs.get_mut(&ctx).unwrap();
+            s.ghost = None;
+            let grid = key.mods & mods::SYMBOL_GRID != 0;
+            s.cand = Some(CandMode {
+                palette: Some(PaletteMode {
+                    shortcut,
+                    query: String::new(),
+                    page_size: if grid {
+                        GRID_PAGE_SIZE
+                    } else {
+                        self.cfg.page_size.max(1)
+                    },
+                    grid,
+                }),
+                items: vec![],
+                selected: 0,
+            });
+            self.filter_symbols(ctx);
+            return eat(self.render(ctx));
+        }
+        let s = self.ctxs.get_mut(&ctx).unwrap();
         let empty = s.raw.is_empty();
 
         if empty && s.ghost.is_some() {
@@ -736,7 +774,11 @@ impl Engine {
             items.insert(0, c);
         }
         if !items.is_empty() {
-            s.cand = Some(CandMode { items, selected: 0 });
+            s.cand = Some(CandMode {
+                palette: None,
+                items,
+                selected: 0,
+            });
             s.ghost = None;
         }
         self.render(ctx)
@@ -756,13 +798,61 @@ impl Engine {
         })
     }
 
+    fn filter_symbols(&mut self, ctx: CtxId) {
+        let s = self.ctxs.get_mut(&ctx).unwrap();
+        let mode = s.cand.as_mut().unwrap();
+        let palette = mode.palette.as_ref().unwrap();
+        let items = self.palettes.matches(palette.shortcut, &palette.query);
+        mode.items = Self::english_cands(s.raw.len()..s.raw.len(), items).collect();
+        mode.selected = 0;
+    }
+
     fn cand_key(&mut self, ctx: CtxId, key: KeyEvent) -> Response {
         let page = self.cfg.page_size.max(1);
         let s = self.ctxs.get_mut(&ctx).unwrap();
         let Some(cm) = s.cand.as_mut() else {
             return eat(vec![]);
         };
+        let page = cm
+            .palette
+            .as_ref()
+            .map_or(page, |palette| palette.page_size);
+        if let Some(PaletteMode { query, .. }) = &mut cm.palette {
+            if key.named == NamedKey::Backspace {
+                query.pop();
+                self.filter_symbols(ctx);
+                return eat(self.render(ctx));
+            }
+            if key.named == NamedKey::None
+                && let Some(ch) = key.ch.filter(|ch| {
+                    ch.is_ascii_alphabetic() || *ch == '-' || (*ch == ' ' && !query.is_empty())
+                })
+            {
+                if query.len() < 64 {
+                    query.push(ch.to_ascii_lowercase());
+                }
+                self.filter_symbols(ctx);
+                return eat(self.render(ctx));
+            }
+        }
         let last = cm.items.len().saturating_sub(1);
+
+        if cm.palette.as_ref().is_some_and(|palette| palette.grid) {
+            let column = cm.selected % GRID_COLUMNS;
+            let next = match key.named {
+                NamedKey::Down => Some(cm.selected + GRID_COLUMNS),
+                NamedKey::Up => Some(cm.selected.checked_sub(GRID_COLUMNS).unwrap_or(cm.selected)),
+                NamedKey::Left => Some(cm.selected - usize::from(column > 0)),
+                NamedKey::Right => Some(cm.selected + usize::from(column + 1 < GRID_COLUMNS)),
+                _ => None,
+            };
+            if let Some(next) = next {
+                if next < cm.items.len() {
+                    cm.selected = next;
+                }
+                return eat(self.render(ctx));
+            }
+        }
 
         let pick = match (key.named, key.ch) {
             (NamedKey::Escape, _) => {
@@ -775,6 +865,14 @@ impl Engine {
             }
             (NamedKey::Up, _) => {
                 cm.selected = cm.selected.saturating_sub(1);
+                return eat(self.render(ctx));
+            }
+            (NamedKey::Home, _) if cm.palette.is_some() => {
+                cm.selected = 0;
+                return eat(self.render(ctx));
+            }
+            (NamedKey::End, _) if cm.palette.is_some() => {
+                cm.selected = last;
                 return eat(self.render(ctx));
             }
             (NamedKey::PageDown, _) => {
@@ -799,6 +897,13 @@ impl Engine {
             (NamedKey::Enter, _) | (NamedKey::None, Some(' ')) => {
                 cm.items.get(cm.selected).cloned()
             }
+            (NamedKey::None, Some(c @ '\u{e000}'..='\u{e01f}')) if cm.palette.is_some() => {
+                let offset = c as usize - 0xe000;
+                cm.items
+                    .get(cm.selected / page * page + offset)
+                    .filter(|_| offset < page)
+                    .cloned()
+            }
             (NamedKey::None, Some(c @ '1'..='9')) => {
                 let base = cm.selected / page * page;
                 cm.items.get(base + (c as usize - '1' as usize)).cloned()
@@ -809,6 +914,9 @@ impl Engine {
         let Some(c) = pick else {
             return eat(vec![]);
         };
+        if cm.palette.is_some() {
+            return eat(self.commit(ctx, Some(c.text)));
+        }
         if !s.pick(&c) {
             return eat(vec![]);
         }
@@ -1126,7 +1234,7 @@ impl Engine {
         s.cursor = s.cursor.min(n);
         s.spans = spans;
 
-        if s.cand.is_some() {
+        if s.cand.as_ref().is_some_and(|mode| mode.palette.is_none()) {
             let items = Self::cands_at_cursor(s, lex, en);
             match &mut s.cand {
                 Some(c) if !items.is_empty() => {
@@ -1474,11 +1582,35 @@ impl Engine {
                 style: style::GHOST,
             });
         }
+        if let Some(PaletteMode { query, .. }) =
+            s.cand.as_ref().and_then(|mode| mode.palette.as_ref())
+        {
+            let hint = if query.is_empty() {
+                "搜尋／點選符號".to_owned()
+            } else {
+                format!("搜尋 {query}")
+            };
+            cursor += hint.len();
+            segments.push(PreeditSeg {
+                text: hint,
+                style: style::GHOST | style::SYMBOL_PICKER,
+            });
+        }
         let cands = match &s.cand {
-            Some(c) => Action::Candidates {
-                items: c.items.iter().map(|x| x.text.clone()).collect(),
-                selected: c.selected as u32,
-            },
+            Some(c) => {
+                let (start, end) = if let Some(palette) = &c.palette {
+                    let page = palette.page_size.min(ime_protocol::MAX_ITEMS);
+                    let window = ime_protocol::MAX_ITEMS / page * page;
+                    let start = c.selected / window * window;
+                    (start, (start + window).min(c.items.len()))
+                } else {
+                    (0, c.items.len())
+                };
+                Action::Candidates {
+                    items: c.items[start..end].iter().map(|x| x.text.clone()).collect(),
+                    selected: (c.selected - start) as u32,
+                }
+            }
             None => Action::Candidates {
                 items: vec![],
                 selected: 0,

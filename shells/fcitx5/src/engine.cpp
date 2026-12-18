@@ -15,11 +15,16 @@
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
+#include <functional>
+#include <string_view>
 #include <utility>
 
 namespace {
 
 constexpr int kPageSize = 9;
+constexpr int kGridPageSize = 24;
+constexpr int kPreviousPage = -1;
+constexpr int kNextPage = -2;
 constexpr int kMinCandidateColumns = 6;
 
 int displayColumns(const std::string &s) {
@@ -175,6 +180,21 @@ private:
     int index_;
 };
 
+class SymbolCandidateList : public fcitx::CommonCandidateList {
+public:
+    explicit SymbolCandidateList(std::function<void(int)> page) : page_(std::move(page)) {}
+
+    bool hasPrev() const override { return true; }
+    bool hasNext() const override { return true; }
+    void prev() override { page_(kPreviousPage); }
+    void next() override { page_(kNextPage); }
+
+private:
+    std::function<void(int)> page_;
+};
+
+constexpr auto kSymbolGridHint = static_cast<fcitx::CandidateLayoutHint>(3);
+
 }
 
 ChengyiImeEngine::ChengyiImeEngine(fcitx::Instance *instance)
@@ -315,15 +335,26 @@ void ChengyiImeEngine::keyEvent(const fcitx::InputMethodEntry &, fcitx::KeyEvent
     uint32_t uni = named ? 0 : fcitx::Key::keySymToUnicode(key.sym());
     if (!named && uni == 0) return;
 
-    int handled = ime_key(client_, idFor(ic), uni, named, modsOf(key));
+    auto mods = modsOf(key);
+    if (mods == (IME_MOD_CTRL | IME_MOD_ALT) && std::getenv("CHENGYI_SYMBOL_GRID")) {
+        mods |= IME_MOD_SYMBOL_GRID;
+    }
+    int handled = ime_key(client_, idFor(ic), uni, named, mods);
     apply();
     watchFd();
     if (handled) keyEvent.filterAndAccept();
 }
 
 void ChengyiImeEngine::selectCandidate(fcitx::InputContext *ic, int index) {
-    if (index < 0 || index >= kPageSize) return;
-    ime_key(client_, idFor(ic), static_cast<uint32_t>('1' + index), IME_KEY_NONE, 0);
+    if (index == kPreviousPage || index == kNextPage) {
+        ime_key(client_, idFor(ic), 0, index == kPreviousPage ? IME_KEY_PAGE_UP : IME_KEY_PAGE_DOWN, 0);
+    } else if (index >= 0 && index < kGridPageSize && symbolPicker_ && std::getenv("CHENGYI_SYMBOL_GRID")) {
+        ime_key(client_, idFor(ic), static_cast<uint32_t>(0xe000 + index), IME_KEY_NONE, 0);
+    } else if (index >= 0 && index < kPageSize) {
+        ime_key(client_, idFor(ic), static_cast<uint32_t>('1' + index), IME_KEY_NONE, 0);
+    } else {
+        return;
+    }
     apply();
     watchFd();
 }
@@ -360,10 +391,19 @@ void ChengyiImeEngine::onAction(void *user, const ImeAction *a) {
 
     case IME_ACT_PREEDIT_BEGIN:
         self->preedit_ = fcitx::Text();
+        self->symbolPicker_ = false;
         self->preeditCursor_ = a->value;
         break;
 
-    case IME_ACT_PREEDIT_SEG: self->preedit_.append(std::string(a->text), formatOf(a->value)); break;
+    case IME_ACT_PREEDIT_SEG:
+        if (a->value & IME_STYLE_SYMBOL_PICKER) {
+            self->symbolPicker_ = true;
+            ic->inputPanel().setAuxDown(fcitx::Text(a->text));
+            self->preeditCursor_ -= std::min(self->preeditCursor_, static_cast<uint32_t>(std::string_view(a->text).size()));
+        } else {
+            self->preedit_.append(std::string(a->text), formatOf(a->value));
+        }
+        break;
 
     case IME_ACT_PREEDIT_END:
         self->preedit_.setCursor(static_cast<int>(self->preeditCursor_));
@@ -384,27 +424,55 @@ void ChengyiImeEngine::onAction(void *user, const ImeAction *a) {
     case IME_ACT_CAND: self->cands_.emplace_back(a->text); break;
 
     case IME_ACT_CANDS_END:
+        if (!self->symbolPicker_) ic->inputPanel().setAuxDown(fcitx::Text());
         if (self->cands_.empty()) {
             ic->inputPanel().setAuxUp(fcitx::Text());
-            ic->inputPanel().setAuxDown(fcitx::Text());
             ic->inputPanel().setCandidateList(nullptr);
         } else {
             const int total = static_cast<int>(self->cands_.size());
             const int sel = std::clamp(static_cast<int>(self->candSel_), 0, total - 1);
-            const int pages = (total + kPageSize - 1) / kPageSize;
-            const int base = sel / kPageSize * kPageSize;
-            const int n = std::min(total - base, kPageSize);
+            const bool grid = self->symbolPicker_ && std::getenv("CHENGYI_SYMBOL_GRID");
+            const int pageSize = grid ? kGridPageSize : kPageSize;
+            const int pages = (total + pageSize - 1) / pageSize;
+            const int base = sel / pageSize * pageSize;
+            const int n = std::min(total - base, pageSize);
 
-            auto list = std::make_unique<fcitx::CommonCandidateList>();
-            list->setPageSize(kPageSize);
-            list->setLayoutHint(fcitx::CandidateLayoutHint::Vertical);
-            list->setLabels({"1. ", "2. ", "3. ", "4. ", "5. ", "6. ", "7. ", "8. ", "9. "});
+            std::unique_ptr<fcitx::CommonCandidateList> list;
+            if (self->symbolPicker_) {
+                list = std::make_unique<SymbolCandidateList>([self, ctx = a->ctx](int page) {
+                    self->pageEvent_ = self->instance_->eventLoop().addDeferEvent(
+                        [self, ctx, page](fcitx::EventSource *event) {
+                            event->setEnabled(false);
+                            if (auto *target = self->find(ctx); target && target->hasFocus()) {
+                                self->selectCandidate(target, page);
+                            }
+                            return true;
+                        });
+                });
+            } else {
+                list = std::make_unique<fcitx::CommonCandidateList>();
+            }
+            list->setPageSize(self->symbolPicker_ && !grid ? pageSize + 2 : pageSize);
+            list->setLayoutHint(grid ? kSymbolGridHint
+                : (self->symbolPicker_ ? fcitx::CandidateLayoutHint::Horizontal
+                                       : fcitx::CandidateLayoutHint::Vertical));
+            if (self->symbolPicker_) {
+                list->setLabels(std::vector<std::string>(pageSize + 2, ""));
+            } else {
+                list->setLabels({"1. ", "2. ", "3. ", "4. ", "5. ", "6. ", "7. ", "8. ", "9. "});
+            }
             for (int i = 0; i < n; ++i) {
-                list->append<ChengyiCandidate>(self, padToColumns(self->cands_[base + i]), i);
+                list->append<ChengyiCandidate>(self, self->symbolPicker_ ? self->cands_[base + i]
+                                                                      : padToColumns(self->cands_[base + i]), i);
+            }
+            if (self->symbolPicker_ && !grid) {
+                list->append<ChengyiCandidate>(self, "‹", kPreviousPage);
+                list->append<ChengyiCandidate>(self, "›", kNextPage);
             }
             list->setGlobalCursorIndex(sel - base);
-            ic->inputPanel().setAuxUp(
-                fcitx::Text("第 " + std::to_string(sel / kPageSize + 1) + "/" + std::to_string(pages) + " 頁"));
+            ic->inputPanel().setAuxUp(self->symbolPicker_
+                ? fcitx::Text()
+                : fcitx::Text("第 " + std::to_string(sel / kPageSize + 1) + "/" + std::to_string(pages) + " 頁"));
             ic->inputPanel().setCandidateList(std::move(list));
         }
         ic->updateUserInterface(fcitx::UserInterfaceComponent::InputPanel);

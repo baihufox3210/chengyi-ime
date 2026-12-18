@@ -4,13 +4,14 @@ use std::sync::atomic::{AtomicU32, Ordering};
 #[test]
 fn manifest_reads_keys_and_defaults_enabled() {
     let (m, problems) = parse_manifest(
-        "name = 顏文字\n# 註解\ndescription = 常用符號\ndictionary = words.tsv\nmacros = m.tsv\n",
+        "name = 顏文字\n# 註解\ndescription = 常用符號\ndictionary = words.tsv\nmacros = m.tsv\npalette.J = faces.tsv\n",
     );
     assert!(problems.is_empty());
     assert_eq!(m.name.as_deref(), Some("顏文字"));
     assert_eq!(m.description.as_deref(), Some("常用符號"));
     assert_eq!(m.dictionary.as_deref(), Some("words.tsv"));
     assert_eq!(m.macros.as_deref(), Some("m.tsv"));
+    assert_eq!(m.palettes, vec![('j', "faces.tsv".into())]);
     assert!(m.enabled, "沒寫 enabled 時預設啟用");
     assert_eq!(m.phrases, None);
 }

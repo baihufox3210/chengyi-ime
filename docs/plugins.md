@@ -1,5 +1,27 @@
 # Plugins
 
+The bundled symbol plugins open a picker beside the typing cursor. While Chengyi is active in Fcitx 5, press
+<kbd>Ctrl</kbd>+<kbd>Alt</kbd>+<kbd>E</kbd> for emoji or
+<kbd>Ctrl</kbd>+<kbd>Alt</kbd>+<kbd>K</kbd> for kaomoji. Type English keywords
+to narrow the list, or use the paging controls to browse.
+Click a symbol to insert it into the current field. Press <kbd>Esc</kbd> to close the picker.
+
+The [Classic UI patch](../dist/fcitx5/symbol-grid-5.1.25.patch) adds an
+six-column grid to Fcitx 5.1.25, with up to 24 entries per page and wheel
+navigation. The grid distributes 576 logical pixels among the six columns
+according to their contents, before theme margins. Previews stay on one line
+and long entries scale to fit their column. Single-symbol previews display
+larger than multi-character faces. A divider separates the search row from
+the grid. Selection inserts the full entry.
+Arrow keys move between cells, and Page Up and
+Page Down change pages. Apply the patch to the matching Fcitx source, build the `classicui`
+target, and expose the resulting `libclassicui.so` through
+`FCITX_ADDON_DIRS`. Set `CHENGYI_SYMBOL_GRID=1` in the Fcitx process when
+using that patched UI.
+
+The emoji picker includes all 3,972 RGI entries in [Unicode Emoji 18.0](https://www.unicode.org/Public/18.0.0/emoji/emoji-test.txt),
+including standalone components. The kaomoji picker includes 530 entries.
+
 Plugins let you extend the input method with your **own data** — extra words,
 phrases, symbols and text macros — without rebuilding anything and without
 changing the daemon. A plugin is pure data: it never runs code, so the daemon
@@ -38,7 +60,14 @@ dictionary  = words.tsv
 phrases     = phrases.txt
 symbols     = symbols.tsv
 macros      = macros.tsv
+palette.e   = emoji.tsv       # Ctrl+Alt+E
+palette.k   = kaomoji.tsv     # Ctrl+Alt+K
 ```
+
+Picker files have one symbol per line. Optional tab-separated fields contain
+English names or categories matched by the picker search. Any plugin can add
+`palette.<letter>` to open a list with Ctrl+Alt and that letter. Plugins using
+the same shortcut contribute to the same list, in plugin load order.
 
 Use paths relative to the plugin directory, such as `data/words.tsv`. Files
 must resolve within that directory. The daemon logs and skips invalid entries

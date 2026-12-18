@@ -18,6 +18,7 @@ extern "C" {
 #define IME_MOD_CTRL (1u << 1)
 #define IME_MOD_ALT (1u << 2)
 #define IME_MOD_SUPER (1u << 3)
+#define IME_MOD_SYMBOL_GRID (1u << 4)
 
 enum {
     IME_KEY_NONE = 0,
@@ -40,6 +41,7 @@ enum {
 #define IME_STYLE_HIGHLIGHT (1u << 1)
 #define IME_STYLE_AUTO_CORRECTED (1u << 2)
 #define IME_STYLE_GHOST (1u << 3)
+#define IME_STYLE_SYMBOL_PICKER (1u << 4)
 
 #define IME_ACT_COMMIT 1
 #define IME_ACT_PREEDIT_BEGIN 2
