@@ -35,6 +35,9 @@ target_include_directories(chengyi-ime-manager PRIVATE "${CMAKE_CURRENT_SOURCE_D
 target_compile_options(chengyi-ime-manager PRIVATE -Wall -Wextra)
 
 qt_policy(SET QTP0001 NEW)
+if(Qt6_VERSION VERSION_GREATER_EQUAL 6.8)
+  qt_policy(SET QTP0004 NEW)
+endif()
 set_source_files_properties(qml/Theme.qml PROPERTIES QT_QML_SINGLETON_TYPE TRUE)
 qt_add_qml_module(chengyi-ime-manager
   URI ChengyiManager

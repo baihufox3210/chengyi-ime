@@ -1,3 +1,4 @@
+pragma ComponentBehavior: Bound
 import QtQuick
 import ChengyiManager
 import QtQuick.Controls.Basic
@@ -5,6 +6,8 @@ import QtQuick.Layouts
 
 Item {
     id: root
+
+    required property Backend backend
 
     signal notify(string message)
 
@@ -79,7 +82,7 @@ Item {
                         iconName: "plus"
                         tone: "primary"
                         implicitHeight: Theme.controlHeight + 2
-                        enabled: backend.connected && wordField.text.trim().length > 0
+                        enabled: root.backend.connected && wordField.text.trim().length > 0
                         onClicked: root.submit()
                     }
                 }
@@ -107,7 +110,7 @@ Item {
                 font.weight: Font.DemiBold
             }
             Rectangle {
-                visible: backend.total > 0
+                visible: root.backend.total > 0
                 implicitWidth: countText.implicitWidth + 14
                 implicitHeight: 20
                 radius: Theme.radius
@@ -115,7 +118,7 @@ Item {
                 Text {
                     id: countText
                     anchors.centerIn: parent
-                    text: backend.total
+                    text: root.backend.total
                     color: Theme.textDim
                     font.pixelSize: 11
                     font.weight: Font.DemiBold
@@ -128,7 +131,7 @@ Item {
                 iconName: "refresh"
                 implicitHeight: 30
                 ToolTip.text: "重新整理"
-                onClicked: backend.refresh()
+                onClicked: root.backend.refresh()
             }
         }
 
@@ -145,7 +148,7 @@ Item {
                 anchors.margins: 1
                 anchors.topMargin: 5
                 anchors.bottomMargin: 5
-                model: backend.words
+                model: root.backend.words
                 boundsBehavior: Flickable.StopAtBounds
                 ScrollBar.vertical: ScrollBar {}
 
@@ -214,7 +217,7 @@ Item {
                             text: "忘記"
                             tone: "ghost"
                             implicitHeight: 30
-                            onClicked: if (backend.forgetWord(row.modelData.text))
+                            onClicked: if (root.backend.forgetWord(row.modelData.text))
                                 root.notify("已忘記「" + row.modelData.text + "」")
                         }
                     }
@@ -243,18 +246,18 @@ Item {
                     implicitWidth: 52
                     implicitHeight: 52
                     radius: Theme.radius
-                    color: backend.connected ? Theme.accentSoft : Theme.dangerSoft
+                    color: root.backend.connected ? Theme.accentSoft : Theme.dangerSoft
                     Icon {
                         anchors.centerIn: parent
-                        name: backend.connected ? "words" : "alert"
+                        name: root.backend.connected ? "words" : "alert"
                         size: 24
-                        color: backend.connected ? Theme.accent : Theme.danger
+                        color: root.backend.connected ? Theme.accent : Theme.danger
                     }
                 }
                 Text {
                     Layout.alignment: Qt.AlignHCenter
                     Layout.topMargin: 14
-                    text: backend.connected ? "還沒有詞彙" : "無法連線到輸入法服務"
+                    text: root.backend.connected ? "還沒有詞彙" : "無法連線到輸入法服務"
                     color: Theme.text
                     font.pixelSize: Theme.sizeHeading
                     font.weight: Font.DemiBold
@@ -263,7 +266,7 @@ Item {
                     Layout.fillWidth: true
                     Layout.topMargin: 6
                     horizontalAlignment: Text.AlignHCenter
-                    text: backend.connected ? "在上方新增，或打字時選字組成新詞，就會出現在這裡。"
+                    text: root.backend.connected ? "在上方新增，或打字時選字組成新詞，就會出現在這裡。"
                                             : "確認 chengyi-ime-daemon 已啟動後，再按上方的重新整理按鈕。"
                     color: Theme.textDim
                     font.pixelSize: 13
@@ -282,7 +285,7 @@ Item {
             Btn {
                 text: "清除所有已學到的詞"
                 tone: "ghost"
-                enabled: backend.total > 0
+                enabled: root.backend.total > 0
                 onClicked: learnedDialog.open()
             }
             Item { Layout.fillWidth: true }
@@ -290,7 +293,7 @@ Item {
                 text: "清除全部輸入紀錄"
                 iconName: "trash"
                 tone: "danger"
-                enabled: backend.connected
+                enabled: root.backend.connected
                 onClicked: historyDialog.open()
             }
         }
@@ -303,7 +306,7 @@ Item {
         title: "清除所有已學到的詞？"
         message: "自動學到的詞和手動新增的詞都會被刪除。選字頻率與詞組搭配不受影響。"
         confirmText: "清除"
-        onConfirmed: if (backend.forgetLearned()) root.notify("已清除所有已學到的詞")
+        onConfirmed: if (root.backend.forgetLearned()) root.notify("已清除所有已學到的詞")
     }
 
     ConfirmDialog {
@@ -311,6 +314,6 @@ Item {
         title: "清除全部輸入紀錄？"
         message: "選字頻率、詞組搭配、已學到的詞與手動新增的詞都會被刪除，無法復原。"
         confirmText: "全部清除"
-        onConfirmed: if (backend.clearHistory()) root.notify("已清除全部輸入紀錄")
+        onConfirmed: if (root.backend.clearHistory()) root.notify("已清除全部輸入紀錄")
     }
 }

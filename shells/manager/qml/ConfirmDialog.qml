@@ -1,5 +1,6 @@
 import QtQuick
 import ChengyiManager
+import QtQuick.Controls.Basic
 import QtQuick.Layouts
 
 Sheet {

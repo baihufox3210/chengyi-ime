@@ -1,3 +1,4 @@
+pragma ComponentBehavior: Bound
 import QtQuick
 import ChengyiManager
 import QtQuick.Controls.Basic
@@ -5,6 +6,8 @@ import QtQuick.Layouts
 
 Item {
     id: root
+
+    required property Models models
 
     signal notify(string message)
     signal failure(string message)
@@ -43,7 +46,7 @@ Item {
     }
 
     Connections {
-        target: models
+        target: root.models
         function onFailed(message) { root.failure(message.length > 0 ? message : "操作失敗") }
         function onNotice(message) { root.notify(message) }
     }
@@ -137,10 +140,10 @@ Item {
                 text: "開啟資料夾"
                 iconName: "folder"
                 tone: "ghost"
-                onClicked: models.openFolder()
+                onClicked: root.models.openFolder()
             }
             Btn {
-                text: root.downloading ? "下載中 " + Math.floor(models.progress * 100) + "%" : "下載模型"
+                text: root.downloading ? "下載中 " + Math.floor(root.models.progress * 100) + "%" : "下載模型"
                 iconName: "download"
                 tone: "primary"
                 onClicked: downloadDialog.open()
@@ -165,7 +168,7 @@ Item {
                 iconName: "refresh"
                 implicitHeight: 30
                 ToolTip.text: "重新整理"
-                onClicked: models.refresh()
+                onClicked: root.models.refresh()
             }
         }
 
@@ -191,7 +194,7 @@ Item {
                     spacing: 0
 
                     Repeater {
-                        model: models.local
+                        model: root.models.local
                         delegate: Item {
                             id: localRow
                             required property var modelData
@@ -206,7 +209,7 @@ Item {
                             }
                             TapHandler {
                                 enabled: localRow.pickable
-                                onTapped: models.use(localRow.modelData.path)
+                                onTapped: root.models.use(localRow.modelData.path)
                             }
 
                             Rectangle {
@@ -251,7 +254,7 @@ Item {
                                     text: "使用"
                                     implicitHeight: 30
                                     enabled: root.canSwitch
-                                    onClicked: models.use(localRow.modelData.path)
+                                    onClicked: root.models.use(localRow.modelData.path)
                                 }
                                 Btn {
                                     visible: !localRow.modelData.system && !localRow.modelData.active
@@ -275,7 +278,7 @@ Item {
                                 anchors.rightMargin: 14
                                 height: 1
                                 color: Theme.separator
-                                visible: localRow.index < models.local.length - 1
+                                visible: localRow.index < root.models.local.length - 1
                             }
                         }
                     }
@@ -284,7 +287,7 @@ Item {
                         Layout.fillWidth: true
                         Layout.topMargin: 18
                         Layout.bottomMargin: 18
-                        visible: models.local.length === 0
+                        visible: root.models.local.length === 0
                         horizontalAlignment: Text.AlignHCenter
                         text: "找不到任何 .gguf 模型，按「下載模型」取得"
                         color: Theme.textDim
@@ -331,7 +334,7 @@ Item {
                 }
                 Text {
                     Layout.fillWidth: true
-                    text: models.activeName.length > 0 ? models.activeName : "沒有語言模型"
+                    text: root.models.activeName.length > 0 ? root.models.activeName : "沒有語言模型"
                     color: Theme.text
                     font.pixelSize: 13
                     font.weight: Font.Medium
@@ -357,8 +360,8 @@ Item {
                     font.pixelSize: Theme.sizeCaption
                 }
                 Pill {
-                    visible: models.connected && models.state === 2 && models.device.length > 0
-                    text: models.device
+                    visible: root.models.connected && root.models.state === 2 && root.models.device.length > 0
+                    text: root.models.device
                     tint: Theme.accent
                 }
             }
@@ -369,15 +372,15 @@ Item {
             }
             Text {
                 Layout.fillWidth: true
-                visible: models.error.length > 0
-                text: models.error
+                visible: root.models.error.length > 0
+                text: root.models.error
                 color: Theme.danger
                 font.pixelSize: Theme.sizeCaption
                 wrapMode: Text.Wrap
             }
             Text {
                 Layout.fillWidth: true
-                visible: models.locked && models.state !== 0
+                visible: root.models.locked && root.models.state !== 0
                 text: "模型由 --model 或 IME_LLAMA_MODEL 指定，無法在這裡切換。"
                 color: Theme.textDim
                 font.pixelSize: Theme.sizeCaption
@@ -431,12 +434,12 @@ Item {
                     spacing: 0
 
                     Repeater {
-                        model: models.catalog
+                        model: root.models.catalog
                         delegate: Item {
                             id: remoteRow
                             required property var modelData
                             required property int index
-                            readonly property bool active: models.downloading === modelData.file
+                            readonly property bool active: root.models.downloading === modelData.file
                             Layout.fillWidth: true
                             implicitHeight: remoteColumn.implicitHeight + 26
 
@@ -474,7 +477,7 @@ Item {
                                     }
                                     Text {
                                         visible: remoteRow.active
-                                        text: Math.floor(models.progress * 100) + "%"
+                                        text: Math.floor(root.models.progress * 100) + "%"
                                         color: Theme.textDim
                                         font.pixelSize: Theme.sizeCaption
                                         font.features: { "tnum": 1 }
@@ -483,7 +486,7 @@ Item {
                                         visible: remoteRow.active
                                         text: "取消"
                                         implicitHeight: 30
-                                        onClicked: models.cancelDownload()
+                                        onClicked: root.models.cancelDownload()
                                     }
                                     RowLayout {
                                         visible: !remoteRow.active && remoteRow.modelData.installed
@@ -506,13 +509,13 @@ Item {
                                         iconName: "download"
                                         implicitHeight: 30
                                         enabled: !root.downloading
-                                        onClicked: models.download(remoteRow.modelData.file)
+                                        onClicked: root.models.download(remoteRow.modelData.file)
                                     }
                                 }
                                 Track {
                                     Layout.fillWidth: true
                                     visible: remoteRow.active
-                                    value: models.progress
+                                    value: root.models.progress
                                 }
                             }
 
@@ -523,7 +526,7 @@ Item {
                                 anchors.leftMargin: 16
                                 height: 1
                                 color: Theme.separator
-                                visible: remoteRow.index < models.catalog.length - 1
+                                visible: remoteRow.index < root.models.catalog.length - 1
                             }
                         }
                     }
@@ -539,6 +542,6 @@ Item {
         title: "刪除「" + name + "」？"
         message: "模型檔會從個人資料夾刪除，之後需要時可以再下載。"
         confirmText: "刪除"
-        onConfirmed: models.remove(path)
+        onConfirmed: root.models.remove(path)
     }
 }

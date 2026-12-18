@@ -1,8 +1,8 @@
 #include <QGuiApplication>
 #include <QIcon>
 #include <QQmlApplicationEngine>
-#include <QQmlContext>
 #include <QQuickStyle>
+#include <QVariant>
 
 #include "backend.h"
 #include "models.h"
@@ -22,8 +22,10 @@ int main(int argc, char *argv[]) {
     Backend backend(endpoint.isEmpty() ? nullptr : endpoint.constData());
     Models models(endpoint.isEmpty() ? nullptr : endpoint.constData());
     QQmlApplicationEngine engine;
-    engine.rootContext()->setContextProperty("backend", &backend);
-    engine.rootContext()->setContextProperty("models", &models);
+    engine.setInitialProperties({
+        {QStringLiteral("backend"), QVariant::fromValue(&backend)},
+        {QStringLiteral("models"), QVariant::fromValue(&models)},
+    });
     QObject::connect(&engine, &QQmlApplicationEngine::objectCreationFailed, &app,
                      [] { QCoreApplication::exit(1); }, Qt::QueuedConnection);
     engine.loadFromModule("ChengyiManager", "Main");

@@ -1,3 +1,4 @@
+pragma ComponentBehavior: Bound
 import QtQuick
 import QtCore
 import ChengyiManager
@@ -6,6 +7,9 @@ import QtQuick.Layouts
 
 ApplicationWindow {
     id: window
+
+    required property Backend backend
+    required property Models models
 
     width: 900
     height: 720
@@ -46,7 +50,7 @@ ApplicationWindow {
     }
 
     Connections {
-        target: backend
+        target: window.backend
         function onFailed(message) { window.toast(message.length > 0 ? message : "操作失敗", true) }
     }
 
@@ -197,8 +201,12 @@ ApplicationWindow {
 
         onCurrentIndexChanged: Qt.callLater(activate)
 
-        WordsPage { onNotify: message => window.toast(message) }
+        WordsPage {
+            backend: window.backend
+            onNotify: message => window.toast(message)
+        }
         ModelsPage {
+            models: window.models
             onNotify: message => window.toast(message)
             onFailure: message => window.toast(message, true)
         }

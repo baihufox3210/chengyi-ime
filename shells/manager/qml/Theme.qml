@@ -5,17 +5,18 @@ import QtCore
 QtObject {
     id: root
 
+    property string savedMode: "system"
     property Settings store: Settings {
         category: "appearance"
-        property string mode: "system"
+        property alias mode: root.savedMode
     }
 
-    readonly property string mode: store.mode === "light" || store.mode === "dark" ? store.mode : "system"
+    readonly property string mode: savedMode === "light" || savedMode === "dark" ? savedMode : "system"
     readonly property bool dark: mode === "dark"
-                                 || (mode === "system" && Qt.styleHints.colorScheme === Qt.ColorScheme.Dark)
+                                 || (mode === "system" && Application.styleHints.colorScheme === Qt.ColorScheme.Dark)
 
     function setMode(value) {
-        store.mode = value
+        root.savedMode = value
     }
 
     function alpha(c, a) {
