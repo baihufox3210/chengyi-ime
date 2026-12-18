@@ -14,7 +14,7 @@ jobs:
     container: archlinux:base-devel
     steps:
       - run: pacman -Syu --noconfirm --needed git github-cli
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
       - name: Check the tag against pkgver
         if: github.ref_type == 'tag'
         run: |
@@ -32,7 +32,7 @@ jobs:
           sudo -u builder env CHENGYI_MARCH=x86-64-v3 makepkg -s --noconfirm
           mv chengyi-ime-*.pkg.tar.zst chengyi-ime-x86_64.pkg.tar.zst
           sha256sum chengyi-ime-x86_64.pkg.tar.zst >SHA256SUMS
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v6
         if: github.ref_type != 'tag'
         with:
           name: chengyi-ime-x86_64
