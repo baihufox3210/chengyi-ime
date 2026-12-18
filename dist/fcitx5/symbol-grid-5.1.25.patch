@@ -1,11 +1,30 @@
+diff --git a/src/ui/classic/classicui.h b/src/ui/classic/classicui.h
+--- a/src/ui/classic/classicui.h
++++ b/src/ui/classic/classicui.h
+@@ -168,13 +168,13 @@
+                "configuration needs to support this to use this feature.")}};
+     Option<std::string, ThemeNameConstrain, DefaultMarshaller<std::string>,
+            ThemeAnnotation>
+-        theme{this, "Theme", _("Theme"), "default"};
++        theme{this, "Theme", _("Theme"), "chengyi-light"};
+     Option<std::string, ThemeNameConstrain, DefaultMarshaller<std::string>,
+            ThemeAnnotation>
+-        themeDark{this, "DarkTheme", _("Dark Theme"), "default-dark"};
++        themeDark{this, "DarkTheme", _("Dark Theme"), "chengyi-dark"};
+     Option<bool> useDarkTheme{this, "UseDarkTheme",
+                               _("Follow system light/dark color scheme"),
+-                              false};
++                              true};
+     Option<bool> useAccentColor{
+         this, "UseAccentColor",
+         _("Follow system accent color if it is supported by theme and desktop"),
 diff --git a/src/ui/classic/inputwindow.cpp b/src/ui/classic/inputwindow.cpp
-index 9d5e3d7..48bddad 100644
 --- a/src/ui/classic/inputwindow.cpp
 +++ b/src/ui/classic/inputwindow.cpp
-@@ -136,6 +136,28 @@ void MultilineLayout::render(cairo_t *cr, int x, int y, bool highlight) {
+@@ -136,6 +136,28 @@
      }
  }
-
+ 
 +void MultilineLayout::renderCentered(cairo_t *cr, double centerX, double centerY,
 +                                     bool highlight) {
 +    if (lines_.size() != 1) {
@@ -31,10 +50,10 @@ index 9d5e3d7..48bddad 100644
  InputWindow::InputWindow(ClassicUI *parent) : parent_(parent) {
      fontMap_.reset(pango_cairo_font_map_new());
      // Although documentation says it is 96 by default, try not rely on this
-@@ -345,6 +367,13 @@ void InputWindow::setTextToLayout(
+@@ -345,6 +367,13 @@
      pango_attr_list_unref(newAttrList);
  }
-
+ 
 +static constexpr auto symbolGrid = static_cast<CandidateLayoutHint>(3);
 +static constexpr int symbolColumns = 6;
 +static constexpr int symbolPanelWidth = 576;
@@ -45,7 +64,7 @@ index 9d5e3d7..48bddad 100644
  std::pair<int, int> InputWindow::update(InputContext *inputContext) {
      hoverIndex_ = -1;
      menuCandidateIndex_ = -1;
-@@ -465,6 +494,9 @@ std::pair<int, int> InputWindow::update(InputContext *inputContext) {
+@@ -465,6 +494,9 @@
      visible_ = nCandidates_ ||
                 pango_layout_get_character_count(upperLayout_.get()) ||
                 pango_layout_get_character_count(lowerLayout_.get());
@@ -55,7 +74,7 @@ index 9d5e3d7..48bddad 100644
      int width = 0;
      int height = 0;
      if (visible_) {
-@@ -494,6 +526,7 @@ std::pair<unsigned int, unsigned int> InputWindow::sizeHint() {
+@@ -494,6 +526,7 @@
          candidateLayouts_[i].label.contextChanged();
          candidateLayouts_[i].text.contextChanged();
          candidateLayouts_[i].comment.contextChanged();
@@ -63,7 +82,7 @@ index 9d5e3d7..48bddad 100644
          if (originalSize > 0) {
              // For candidate, we use a smaller font size.
              pango_font_description_set_size(fontDesc, labelSize);
-@@ -507,6 +540,53 @@ std::pair<unsigned int, unsigned int> InputWindow::sizeHint() {
+@@ -507,6 +540,53 @@
              candidateLayouts_[i].comment.setFontDescription(nullptr);
          }
      }
@@ -115,27 +134,41 @@ index 9d5e3d7..48bddad 100644
 +        }
 +    }
      pango_font_description_free(fontDesc);
-
+ 
      // Update yoga layout to calculate dimensions
-@@ -571,6 +651,17 @@ void InputWindow::paint(cairo_t *cr, double width, double height) {
+@@ -571,11 +651,31 @@
          float lowerTop = absolute<YGNodeLayoutGetTop>(auxDownTextNode_);
-
+ 
          renderLayout(cr, lowerLayout_.get(), lowerLeft, lowerTop);
 +        if (layoutHint_ == symbolGrid && nCandidates_ > 0) {
 +            const float dividerY = lowerTop + YGNodeLayoutGetHeight(auxDownTextNode_.get()) + symbolSearchBottomPadding / 2;
 +            cairo_save(cr);
 +            cairo_push_group(cr);
 +            cairoSetSourceColor(cr, theme.inputPanelText());
-+            cairo_rectangle(cr, lowerLeft, dividerY, std::max(0.0, width - 2 * lowerLeft), 1);
++            const float gridLeft = absolute<YGNodeLayoutGetLeft>(candidatesNode_);
++            const float gridWidth = YGNodeLayoutGetWidth(candidatesNode_.get());
++            cairo_rectangle(cr, gridLeft, dividerY, gridWidth, 1);
 +            cairo_fill(cr);
 +            cairo_pop_group_to_source(cr);
 +            cairo_paint_with_alpha(cr, 0.22);
 +            cairo_restore(cr);
 +        }
      }
-
+ 
      candidateRegions_.clear();
-@@ -605,7 +696,8 @@ void InputWindow::paint(cairo_t *cr, double width, double height) {
+     candidateRegions_.reserve(nCandidates_);
+ 
++    const bool clipGrid = layoutHint_ == symbolGrid && nCandidates_ > 0;
++    if (clipGrid) {
++        cairo_save(cr);
++        cairo_rectangle(cr, absolute<YGNodeLayoutGetLeft>(candidatesNode_), 0,
++                        YGNodeLayoutGetWidth(candidatesNode_.get()), height);
++        cairo_clip(cr);
++    }
+     // Use yoga-based positioning for candidates
+     for (size_t i = 0; i < nCandidates_; i++) {
+         float labelLeft =
+@@ -605,7 +705,8 @@
          bool vertical = parent_->config().verticalCandidateList.value();
          if (layoutHint_ == CandidateLayoutHint::Vertical) {
              vertical = true;
@@ -144,11 +177,11 @@ index 9d5e3d7..48bddad 100644
 +                   layoutHint_ == symbolGrid) {
              vertical = false;
          }
-
-@@ -615,34 +707,29 @@ void InputWindow::paint(cairo_t *cr, double width, double height) {
+ 
+@@ -615,34 +716,29 @@
                               *textMargin.marginRight - *textMargin.marginLeft;
          }
-
+ 
 +        const auto tileLeft = candidateLeft - *highlightMargin.marginLeft;
 +        const auto tileTop = candidateTop - *highlightMargin.marginTop;
 +        const auto tileWidth = highlightWidth + *highlightMargin.marginLeft +
@@ -173,7 +206,7 @@ index 9d5e3d7..48bddad 100644
              cairo_restore(cr);
              highlight = true;
          }
-
+ 
          Rect candidateRegion;
          candidateRegion
 -            .setPosition(candidateLeft - *highlightMargin.marginLeft +
@@ -191,9 +224,9 @@ index 9d5e3d7..48bddad 100644
 +            .setSize(tileWidth - *clickMargin.marginLeft - *clickMargin.marginRight,
 +                     tileHeight - *clickMargin.marginTop - *clickMargin.marginBottom);
          candidateRegions_.push_back(candidateRegion);
-
+ 
          if (candidateLayouts_[i].label.characterCount()) {
-@@ -650,7 +737,12 @@ void InputWindow::paint(cairo_t *cr, double width, double height) {
+@@ -650,13 +746,21 @@
                                                highlight);
          }
          if (candidateLayouts_[i].text.characterCount()) {
@@ -207,16 +240,25 @@ index 9d5e3d7..48bddad 100644
          }
          if (candidateLayouts_[i].comment.characterCount()) {
              candidateLayouts_[i].comment.render(cr, commentLeft, commentTop,
-@@ -778,7 +870,7 @@ void InputWindow::click(int x, int y) {
+                                                 highlight);
+         }
+     }
++    if (clipGrid) {
++        cairo_restore(cr);
++    }
+     cairo_restore(cr);
+ 
+     prevRegion_ = Rect();
+@@ -778,7 +882,7 @@
  }
-
+ 
  void InputWindow::wheel(bool up) {
 -    if (!*parent_->config().useWheelForPaging) {
 +    if (layoutHint_ != symbolGrid && !*parent_->config().useWheelForPaging) {
          return;
      }
      auto *inputContext = inputContext_.get();
-@@ -943,9 +1035,9 @@ void InputWindow::updateYogaLayout() {
+@@ -943,9 +1047,9 @@
          YGNodeStyleSetPadding(auxDownNode_.get(), YGEdgeRight,
                                *textMargin.marginRight);
          YGNodeStyleSetPadding(auxDownNode_.get(), YGEdgeTop,
@@ -225,10 +267,10 @@ index 9d5e3d7..48bddad 100644
          YGNodeStyleSetPadding(auxDownNode_.get(), YGEdgeBottom,
 -                              *textMargin.marginBottom);
 +                              layoutHint_ == symbolGrid ? symbolSearchBottomPadding : *textMargin.marginBottom);
-
+ 
          int w;
          int h;
-@@ -960,13 +1052,17 @@ void InputWindow::updateYogaLayout() {
+@@ -960,13 +1064,23 @@
          bool vertical = parent_->config().verticalCandidateList.value();
          if (layoutHint_ == CandidateLayoutHint::Vertical) {
              vertical = true;
@@ -237,7 +279,7 @@ index 9d5e3d7..48bddad 100644
 +                   layoutHint_ == symbolGrid) {
              vertical = false;
          }
-
+ 
 +        const bool grid = layoutHint_ == symbolGrid;
          YGNodeStyleSetFlexDirection(lowerNode_.get(),
 -                                    vertical ? YGFlexDirectionColumn
@@ -246,10 +288,16 @@ index 9d5e3d7..48bddad 100644
 +                                                     : YGFlexDirectionRow);
 +        YGNodeStyleSetFlexWrap(candidatesNode_.get(), grid ? YGWrapWrap : YGWrapNoWrap);
 +        YGNodeStyleSetWidth(candidatesNode_.get(), grid ? symbolPanelWidth : YGUndefined);
++        // Inset the grid so its outer edges line up with the search text on
++        // both sides; highlights are additionally clipped to this box.
++        YGNodeStyleSetMargin(candidatesNode_.get(), YGEdgeLeft,
++                             grid ? *textMargin.marginLeft : 0);
++        YGNodeStyleSetMargin(candidatesNode_.get(), YGEdgeRight,
++                             grid ? *textMargin.marginRight : 0);
          YGNodeStyleSetFlexDirection(candidatesNode_.get(),
                                      vertical ? YGFlexDirectionColumn
                                               : YGFlexDirectionRow);
-@@ -997,8 +1093,8 @@ void InputWindow::updateYogaLayout() {
+@@ -997,8 +1111,8 @@
              if (candidateLayouts_[i].text.characterCount()) {
                  candidateW = candidateLayouts_[i].text.width();
              }
@@ -260,10 +308,10 @@ index 9d5e3d7..48bddad 100644
              if (candidateLayouts_[i].comment.characterCount()) {
                  commentW = candidateLayouts_[i].comment.width();
              }
-@@ -1027,6 +1123,14 @@ void InputWindow::updateYogaLayout() {
+@@ -1027,6 +1141,14 @@
              YGNodeStyleSetMargin(candidate.inner.get(), YGEdgeBottom,
                                   *textMargin.marginBottom);
-
+ 
 +            const int columnWidth = grid && !symbolColumnWidths_.empty()
 +                                        ? symbolColumnWidths_[i % symbolColumns]
 +                                        : symbolPanelWidth / symbolColumns;
@@ -276,10 +324,9 @@ index 9d5e3d7..48bddad 100644
              YGNodeInsertChild(candidate.self.get(), candidate.inner.get(), 0);
              YGNodeInsertChild(candidate.inner.get(), candidate.label.get(), 0);
 diff --git a/src/ui/classic/inputwindow.h b/src/ui/classic/inputwindow.h
-index 0310eb8..6a5808d 100644
 --- a/src/ui/classic/inputwindow.h
 +++ b/src/ui/classic/inputwindow.h
-@@ -54,6 +54,28 @@ public:
+@@ -54,6 +54,28 @@
              pango_layout_set_font_description(layout.get(), fontDesc);
          }
      }
@@ -308,15 +355,15 @@ index 0310eb8..6a5808d 100644
      int fontHeight() const {
          if (lines_.empty()) {
              return 0;
-@@ -89,6 +111,7 @@ public:
-
+@@ -89,6 +111,7 @@
+ 
      int size() const { return lines_.size(); }
      void render(cairo_t *cr, int x, int y, bool highlight);
 +    void renderCentered(cairo_t *cr, double centerX, double centerY, bool highlight);
-
+ 
      std::vector<GObjectUniquePtr<PangoLayout>> lines_;
      std::vector<PangoAttrListUniquePtr> attrLists_;
-@@ -147,6 +170,7 @@ protected:
+@@ -147,6 +170,7 @@
          MultilineLayout comment;
      };
      std::vector<CandidateLayout> candidateLayouts_;
@@ -324,23 +371,3 @@ index 0310eb8..6a5808d 100644
      std::vector<Rect> candidateRegions_;
      TrackableObjectReference<InputContext> inputContext_;
      bool visible_ = false;
-diff --git a/src/ui/classic/classicui.h b/src/ui/classic/classicui.h
---- a/src/ui/classic/classicui.h
-+++ b/src/ui/classic/classicui.h
-@@ -168,13 +168,13 @@
-                "configuration needs to support this to use this feature.")}};
-     Option<std::string, ThemeNameConstrain, DefaultMarshaller<std::string>,
-            ThemeAnnotation>
--        theme{this, "Theme", _("Theme"), "default"};
-+        theme{this, "Theme", _("Theme"), "chengyi-light"};
-     Option<std::string, ThemeNameConstrain, DefaultMarshaller<std::string>,
-            ThemeAnnotation>
--        themeDark{this, "DarkTheme", _("Dark Theme"), "default-dark"};
-+        themeDark{this, "DarkTheme", _("Dark Theme"), "chengyi-dark"};
-     Option<bool> useDarkTheme{this, "UseDarkTheme",
-                               _("Follow system light/dark color scheme"),
--                              false};
-+                              true};
-     Option<bool> useAccentColor{
-         this, "UseAccentColor",
-         _("Follow system accent color if it is supported by theme and desktop"),

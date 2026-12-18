@@ -1,11 +1,12 @@
 post_install() {
   cat <<'EOF'
-==> 啟用 daemon（每個使用者各自執行一次）：
-      systemctl --user enable --now chengyi-ime-daemon
+==> 建議直接執行專案根目錄的 ./install.sh，它會一併啟用 daemon 並套用環境變數。
+==> 手動：systemctl --user enable --now chengyi-ime-daemon
 ==> 在 fcitx5 設定中加入「澄意注音」輸入法
 ==> 可在應用程式選單搜尋「澄意注音」開啟個人詞庫管理視窗
 ==> 符號／表情選擇器的格狀介面預設啟用（已內含修改過的 Classic UI）。
-    環境設定在 /usr/lib/environment.d，需「登出再登入」圖形工作階段後才會生效。
+    環境設定在 /usr/lib/environment.d 與 /etc/profile.d；./install.sh 會立即套用，
+    否則需「登出再登入」。
 EOF
 }
 

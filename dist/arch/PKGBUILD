@@ -137,6 +137,8 @@ package() {
     "$pkgdir/usr/lib/chengyi-ime/fcitx5/libclassicui.so"
   install -Dm644 dist/fcitx5/50-chengyi-ime.conf \
     "$pkgdir/usr/lib/environment.d/50-chengyi-ime.conf"
+  install -Dm644 dist/fcitx5/chengyi-ime.sh \
+    "$pkgdir/etc/profile.d/chengyi-ime.sh"
   install -Dm644 "$srcdir/$_model-${_model_rev:0:7}.gguf" \
     "$pkgdir/usr/share/chengyi-ime/models/model.gguf"
   install -Dm644 LICENSE "$pkgdir/usr/share/licenses/$pkgname/LICENSE"

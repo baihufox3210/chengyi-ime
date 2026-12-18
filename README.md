@@ -41,17 +41,14 @@ No mode switch. Nothing leaves your computer.</p>
 ### Arch Linux
 
 ```sh
-curl -LO https://github.com/baihufox3210/chengyi-ime/releases/latest/download/chengyi-ime-x86_64.pkg.tar.zst
-curl -LO https://github.com/baihufox3210/chengyi-ime/releases/latest/download/SHA256SUMS
-sha256sum -c SHA256SUMS
-sudo pacman -U chengyi-ime-x86_64.pkg.tar.zst
-systemctl --user enable --now chengyi-ime-daemon
-fcitx5 -rd
+curl -fsSL https://raw.githubusercontent.com/baihufox3210/chengyi-ime/master/install.sh | bash
 ```
 
-Then add **澄意注音** in `fcitx5-configtool`. To upgrade, repeat the download and `pacman -U`, then run `systemctl --user restart chengyi-ime-daemon`.
+This downloads the latest release package, checks its SHA-256, installs it (sudo is asked only for `pacman -U`), enables the daemon and restarts fcitx5 with the patched Classic UI. No re-login needed. Run it again to upgrade.
 
-The package includes a patched Classic UI so the [symbol-picker grid](docs/plugins.md) is on by default — no extra setup. It installs as a private fcitx5 addon (it does not touch the stock `fcitx5` package) and is enabled through `/usr/lib/environment.d/50-chengyi-ime.conf`, so **log out and back in** once for the grid to appear. It links only against fcitx5's stable public libraries, like the input method addon itself, so it keeps working across fcitx5 5.x updates.
+Then add **澄意注音** in `fcitx5-configtool`.
+
+The package includes a patched Classic UI so the [symbol-picker grid](docs/plugins.md) is on by default — no extra setup. It installs as a private fcitx5 addon (it does not touch the stock `fcitx5` package) and is enabled through `/usr/lib/environment.d/50-chengyi-ime.conf` and `/etc/profile.d/chengyi-ime.sh`. `install.sh` applies it to the running session immediately; if you install the package by hand with `pacman -U`, **log out and back in** once. It links only against fcitx5's stable public libraries, like the input method addon itself, so it keeps working across fcitx5 5.x updates.
 
 It also ships two candidate-panel themes, `chengyi-light` and `chengyi-dark`, which the patched Classic UI uses by default and switches between with the system light/dark scheme. A `Theme=` already set in `~/.config/fcitx5/conf/classicui.conf` still takes precedence.
 
@@ -59,9 +56,11 @@ Or build the package yourself:
 
 ```sh
 git clone https://github.com/baihufox3210/chengyi-ime.git
-cd chengyi-ime/dist/arch
-makepkg -si
+cd chengyi-ime
+./install.sh --build
 ```
+
+`install.sh --build` builds the package from the checkout instead of downloading it, installs it, enables the daemon, applies the symbol-grid environment to your running session and restarts fcitx5, so nothing needs a re-login.
 
 The package holds the daemon, the fcitx5 addon, the manager, the systemd user service, the lexicon and word-pair tables from release [`data-stats-9f0b7c9`](https://github.com/baihufox3210/chengyi-ime/releases/tag/data-stats-9f0b7c9), the English word list and the chengyi-di language model (about 15 MB). Every download is pinned and checked by SHA-256.
 
