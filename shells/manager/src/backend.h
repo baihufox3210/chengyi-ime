@@ -34,6 +34,7 @@ public:
     Q_INVOKABLE void refresh();
     Q_INVOKABLE void refreshPlugins();
     Q_INVOKABLE void openPluginFolder();
+    Q_INVOKABLE void setCandidateTheme(const QString &mode);
     Q_INVOKABLE void applyColorScheme(const QString &mode);
     Q_INVOKABLE bool addWord(const QString &zhuyin, const QString &text);
     Q_INVOKABLE bool forgetWord(const QString &text);

@@ -17,6 +17,8 @@ QtObject {
 
     function setMode(value) {
         root.savedMode = value
+        store.setValue("mode", value)
+        store.sync()
     }
 
     function alpha(c, a) {

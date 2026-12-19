@@ -1,5 +1,5 @@
 pkgname=chengyi-ime
-pkgver=1.6.3
+pkgver=1.6.4
 pkgrel=1
 pkgdesc='Chinese-English zhuyin input method for fcitx5 with an on-device language model'
 arch=('x86_64')
@@ -79,7 +79,7 @@ build_classicui() {
   cd "$srcdir/fcitx5-$_fcitxver"
   patch -p1 <"$_root/dist/fcitx5/symbol-grid-$_fcitxver.patch"
   cmake -B build-classicui -S . \
-    -DCMAKE_BUILD_TYPE=Release -DUSE_SYSTEM_YOGA=On \
+    -DCMAKE_BUILD_TYPE=Release -DCMAKE_SKIP_BUILD_RPATH=ON -DUSE_SYSTEM_YOGA=On \
     -DCMAKE_INSTALL_PREFIX=/usr
   cmake --build build-classicui --target classicui
   cd "$_root"

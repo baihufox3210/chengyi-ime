@@ -1,0 +1,4 @@
+If:
+  PathMatch: shells/manager/.*
+CompileFlags:
+  CompilationDatabase: build/manager
