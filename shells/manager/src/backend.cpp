@@ -1,5 +1,9 @@
 #include "backend.h"
 
+#include <QDBusConnection>
+#include <QDBusMessage>
+#include <QDBusPendingReply>
+#include <QDBusVariant>
 #include <QDesktopServices>
 #include <QDir>
 #include <QGuiApplication>
@@ -39,6 +43,31 @@ Backend::Backend(const char *endpoint, QObject *parent)
 
 Backend::~Backend() {
     ime_client_free(client_);
+}
+
+void Backend::setCandidateTheme(const QString &mode) {
+    const bool followSystem = mode == QLatin1String("system");
+    const QVariantMap config{
+        {QStringLiteral("Theme"), mode == QLatin1String("dark")
+                                      ? QStringLiteral("chengyi-dark")
+                                      : QStringLiteral("chengyi-light")},
+        {QStringLiteral("DarkTheme"), QStringLiteral("chengyi-dark")},
+        {QStringLiteral("UseDarkTheme"), followSystem ? QStringLiteral("True")
+                                                       : QStringLiteral("False")},
+    };
+    auto message = QDBusMessage::createMethodCall(
+        QStringLiteral("org.fcitx.Fcitx5"), QStringLiteral("/controller"),
+        QStringLiteral("org.fcitx.Fcitx.Controller1"), QStringLiteral("SetConfig"));
+    message << QStringLiteral("fcitx://config/addon/classicui")
+            << QVariant::fromValue(QDBusVariant(config));
+    auto *watcher = new QDBusPendingCallWatcher(QDBusConnection::sessionBus().asyncCall(message), this);
+    connect(watcher, &QDBusPendingCallWatcher::finished, this, [this](QDBusPendingCallWatcher *call) {
+        const QDBusPendingReply<> reply = *call;
+        call->deleteLater();
+        if (reply.isError()) {
+            emit failed(QStringLiteral("無法更新候選字主題，請確認 Fcitx5 已啟動後再選一次。"));
+        }
+    });
 }
 
 void Backend::applyColorScheme(const QString &mode) {

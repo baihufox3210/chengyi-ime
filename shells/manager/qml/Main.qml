@@ -185,7 +185,13 @@ ApplicationWindow {
                 }
             }
 
-            ThemeToggle { Layout.fillWidth: true }
+            ThemeToggle {
+                Layout.fillWidth: true
+                onModeSelected: mode => {
+                    Theme.setMode(mode)
+                    backend.setCandidateTheme(mode)
+                }
+            }
         }
     }
 

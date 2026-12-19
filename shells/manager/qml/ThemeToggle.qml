@@ -10,6 +10,8 @@ Rectangle {
         { mode: "dark", icon: "moon", label: "深色" },
         { mode: "system", icon: "monitor", label: "跟隨系統" }
     ]
+    signal modeSelected(string mode)
+
     readonly property int current: Math.max(0, options.findIndex(o => o.mode === Theme.mode))
 
     implicitHeight: 32
@@ -47,12 +49,12 @@ Rectangle {
                 Accessible.role: Accessible.RadioButton
                 Accessible.name: modelData.label
                 Accessible.checked: selected
-                Accessible.onPressAction: Theme.setMode(modelData.mode)
-                Keys.onSpacePressed: Theme.setMode(modelData.mode)
-                Keys.onReturnPressed: Theme.setMode(modelData.mode)
+                Accessible.onPressAction: root.modeSelected(modelData.mode)
+                Keys.onSpacePressed: root.modeSelected(modelData.mode)
+                Keys.onReturnPressed: root.modeSelected(modelData.mode)
 
                 HoverHandler { id: hover; cursorShape: Qt.PointingHandCursor }
-                TapHandler { onTapped: Theme.setMode(seg.modelData.mode) }
+                TapHandler { onTapped: root.modeSelected(seg.modelData.mode) }
 
                 Icon {
                     anchors.centerIn: parent
