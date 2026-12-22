@@ -936,6 +936,15 @@ fn nothing_is_applied_when_no_word_of_the_change_is_confident() {
 }
 
 #[test]
+fn a_rejected_joint_change_does_not_hide_a_confident_single_change() {
+    let mut j = two_change_job(vec![Some(0.0), Some(-2.0), Some(0.0)]);
+    j.candidates.push("辰乙".into());
+    let r = fake(&[("子", 0.9), ("丑", 0.9), ("辰", 2.5)], None).run(&j);
+    assert_eq!(r.best, Some(2));
+    assert!(r.keep.is_empty());
+}
+
+#[test]
 fn the_word_margin_can_be_turned_off() {
     let j = two_change_job(vec![Some(0.0), Some(0.0)]);
     let mut p = Predictor::new(

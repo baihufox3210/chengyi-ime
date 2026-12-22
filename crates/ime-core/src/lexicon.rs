@@ -101,6 +101,13 @@ fn parse_freq(s: &str) -> Option<f64> {
     s.parse::<f64>().ok().filter(|f| f.is_finite() && *f > 0.0)
 }
 
+fn parse_reading(zhuyin: &str) -> Option<Vec<Syllable>> {
+    zhuyin
+        .split_whitespace()
+        .map(|s| Syllable::parse(s).map(|y| y.with_tone(y.tone.unwrap_or(Tone::T1))))
+        .collect()
+}
+
 fn data_lines(src: &str) -> impl Iterator<Item = (usize, &str)> {
     src.lines()
         .enumerate()
@@ -159,18 +166,7 @@ fn parse_row(line_no: usize, line: &str) -> Result<(&str, Vec<Syllable>, f64), L
         .filter(|w| !w.is_empty())
         .ok_or_else(|| bad(line_no, "詞不可為空"))?;
     let zhuyin = cols.next().ok_or_else(|| bad(line_no, "缺少注音欄"))?;
-    let syls = zhuyin
-        .split_whitespace()
-        .map(|s| {
-            Syllable::parse(s).map(|y| {
-                if y.is_pending() {
-                    y.with_tone(Tone::T1)
-                } else {
-                    y
-                }
-            })
-        })
-        .collect::<Option<Vec<_>>>()
+    let syls = parse_reading(zhuyin)
         .filter(|v| !v.is_empty())
         .ok_or_else(|| bad(line_no, "注音音節無效"))?;
     let freq = match cols.next() {
@@ -222,6 +218,10 @@ pub trait Lexicon: Send + Sync {
     fn is_preferred_spelling(&self, _text: &str) -> bool {
         false
     }
+
+    fn is_user_word(&self, _text: &str, _typed: &[Syllable]) -> bool {
+        false
+    }
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -231,7 +231,7 @@ pub struct Completion {
     pub conf: f32,
 }
 
-fn is_han(c: char) -> bool {
+pub(crate) fn is_han(c: char) -> bool {
     matches!(c, '\u{4e00}'..='\u{9fff}' | '\u{3400}'..='\u{4dbf}' | '\u{f900}'..='\u{faff}')
 }
 
@@ -562,11 +562,7 @@ impl MemLexicon {
     fn index_custom_words(&self, words: &[(String, String, u32)]) -> Index {
         let mut rows = Rows::default();
         for (zhuyin, text, n) in words {
-            let Some(key) = zhuyin
-                .split_whitespace()
-                .map(Syllable::parse)
-                .collect::<Option<Vec<_>>>()
-            else {
+            let Some(key) = parse_reading(zhuyin) else {
                 continue;
             };
             if key.is_empty() || key.len() != text.chars().count() {
@@ -618,6 +614,14 @@ impl MemLexicon {
 }
 
 impl Lexicon for MemLexicon {
+    fn is_user_word(&self, text: &str, typed: &[Syllable]) -> bool {
+        !self.user.is_empty()
+            && self
+                .user
+                .get(&index::pack(typed))
+                .is_some_and(|g| self.user.entries(g).any(|(word, _)| word == text))
+    }
+
     fn preferred_spelling(&self, text: &str) -> Option<&str> {
         self.preferred_spellings
             .variants

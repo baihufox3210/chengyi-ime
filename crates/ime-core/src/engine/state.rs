@@ -11,6 +11,7 @@ pub(super) struct Override {
 pub(super) struct Pick {
     pub(super) span: Span,
     pub(super) text: String,
+    corrected: bool,
 }
 
 impl Pick {
@@ -126,6 +127,36 @@ impl CtxState {
             }
         }
         flush(&mut run);
+        // Learn the committed context of a correction. Boosting 「在」 alone,
+        // for example, also boosts it when the next sentence calls for 「再」.
+        let eligible = |g: &Segment| {
+            g.kind == SegKind::Zh
+                && !g.pending
+                && g.text.chars().all(crate::lexicon::is_han)
+                && g.text.chars().count() == g.syllables.len()
+                && g.syllables.iter().all(|y| !y.is_pending())
+        };
+        for run in segments.split(|g| !eligible(g)) {
+            let (Some(first), Some(last)) = (run.first(), run.last()) else {
+                continue;
+            };
+            let syls: Vec<_> = run
+                .iter()
+                .flat_map(|g| g.syllables.iter().copied())
+                .collect();
+            if !(LEARN_MIN_CHARS..=PREEDIT_CHARS).contains(&syls.len())
+                || !self.picks.iter().any(|p| {
+                    p.corrected && first.raw.start <= p.span.start && p.span.end <= last.raw.end
+                })
+            {
+                continue;
+            }
+            let text: String = run.iter().map(|g| g.text.as_str()).collect();
+            if !out.iter().any(|(_, word)| word == &text) {
+                let zhuyin: Vec<_> = syls.iter().map(ToString::to_string).collect();
+                out.push((zhuyin.join(" "), text));
+            }
+        }
         out
     }
 
@@ -372,6 +403,7 @@ impl CtxState {
                     kind: SpanKind::English(candidate.text.clone()),
                 },
                 text: candidate.text.clone(),
+                corrected: false,
             }]
         } else {
             let start = self
@@ -394,6 +426,7 @@ impl CtxState {
                 vec![Pick {
                     span: span.clone(),
                     text: candidate.text.clone(),
+                    corrected: self.is_correction(span, &candidate.text),
                 }]
             } else {
                 if candidate.text.chars().count() != spans.len() {
@@ -403,9 +436,14 @@ impl CtxState {
                     .iter()
                     .cloned()
                     .zip(candidate.text.chars())
-                    .map(|(span, c)| Pick {
-                        span,
-                        text: c.to_string(),
+                    .map(|(span, c)| {
+                        let text = c.to_string();
+                        let corrected = self.is_correction(&span, &text);
+                        Pick {
+                            span,
+                            text,
+                            corrected,
+                        }
                     })
                     .collect()
             }
@@ -416,6 +454,34 @@ impl CtxState {
             .partition_point(|p| p.span.start < candidate.raw.start);
         self.picks.splice(at..at, picks);
         true
+    }
+
+    fn is_correction(&self, span: &Span, text: &str) -> bool {
+        let Some(new) = text.chars().next().filter(|&c| crate::lexicon::is_han(c)) else {
+            return false;
+        };
+        if self.picks.iter().any(|p| {
+            p.corrected && p.span.start == span.start && p.span.end == span.end && p.text == text
+        }) {
+            return true;
+        }
+        self.segments
+            .iter()
+            .find(|g| {
+                g.kind == SegKind::Zh
+                    && !g.pending
+                    && g.raw.start <= span.start
+                    && span.end <= g.raw.end
+                    && g.text.chars().count() == g.syllables.len()
+            })
+            .and_then(|g| {
+                let i = self
+                    .zh_spans()
+                    .filter(|p| g.raw.start <= p.start && p.end <= span.start)
+                    .count();
+                g.text.chars().nth(i)
+            })
+            .is_some_and(|old| old != new && crate::lexicon::is_han(old))
     }
 
     pub(super) fn clear_picks(&mut self, range: &Range<usize>) {

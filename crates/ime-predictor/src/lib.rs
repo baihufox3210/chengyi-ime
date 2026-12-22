@@ -255,14 +255,32 @@ impl Predictor {
         if scores.len() != candidates.len() || !scores[0].is_finite() {
             return None;
         }
-        let index = (1..scores.len())
-            .filter(|&i| scores[i].is_finite())
-            .map(|i| (i, self.fused(job, &scores, i)))
-            .filter(|&(_, f)| f.is_finite() && f >= scores[0])
-            .max_by(|a, b| a.1.total_cmp(&b.1))
-            .map(|(i, _)| i)?;
+        let mut best = None;
+        let mut independent = None;
+        for i in (1..scores.len()).filter(|&i| scores[i].is_finite()) {
+            let score = self.fused(job, &scores, i);
+            if !score.is_finite() || score < scores[0] {
+                continue;
+            }
+            if best.is_none_or(|(_, previous)| score >= previous) {
+                best = Some((i, score));
+            }
+            if job.split(i).len() < 2 && independent.is_none_or(|(_, previous)| score >= previous) {
+                independent = Some((i, score));
+            }
+        }
+        let (index, _) = best?;
         let keep = self.confident_words(context, job, index, scores[index], stale);
-        (keep.is_empty() || keep.contains(&true)).then_some(Pick { index, keep })
+        if keep.is_empty() || keep.contains(&true) {
+            return Some(Pick { index, keep });
+        }
+        // Candidates without independent word changes already passed every
+        // applicable check. Reuse their scores when a joint edit is rejected.
+        let (index, _) = independent?;
+        Some(Pick {
+            index,
+            keep: Vec::new(),
+        })
     }
 
     fn confident_words(

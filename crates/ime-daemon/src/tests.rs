@@ -485,19 +485,56 @@ fn learned_words_are_usable_right_after_learning() {
     let dir = TempDir::new();
     let path = dir.0.join("h.log");
     let (tx, rx) = mpsc::channel();
+    let reopened = path.clone();
     let h = spawn_history(&shared, move || recorder_at(path), rx);
     wait_for(&shared, "su3cl3", "你好");
-    tx.send(HistoryMsg::Effect(Effect::WordLearned {
-        ctx: 1,
-        program: "kate".into(),
-        zhuyin: "ㄋㄧˇ ㄏㄠˇ".into(),
-        text: "妳好".into(),
-        record: true,
-    }))
-    .unwrap();
+    let effects = {
+        let mut e = lock(&shared.engine);
+        for c in "su3cl3".chars() {
+            e.handle(ShellMsg::Key {
+                ctx: 1,
+                key: KeyEvent::char(c),
+            });
+        }
+        let named = |e: &mut Engine, key| {
+            e.handle(ShellMsg::Key {
+                ctx: 1,
+                key: KeyEvent::named(key),
+            })
+        };
+        named(&mut e, NamedKey::Home);
+        let choices = named(&mut e, NamedKey::Down);
+        let index = choices.actions.iter().find_map(|a| match a {
+            Action::Candidates { items, .. } => items.iter().position(|c| c == "妳"),
+            _ => None,
+        });
+        for _ in 0..index.unwrap() {
+            named(&mut e, NamedKey::Down);
+        }
+        named(&mut e, NamedKey::Enter);
+        assert_eq!(e.composition(1), "妳好");
+        assert!(
+            named(&mut e, NamedKey::Enter)
+                .actions
+                .contains(&Action::Commit("妳好".into()))
+        );
+        e.take_effects()
+    };
+    for effect in effects {
+        tx.send(HistoryMsg::Effect(effect)).unwrap();
+    }
     wait_for(&shared, "su3cl3", "妳好");
     drop(tx);
     h.join().unwrap();
+
+    let base = MemLexicon::from_tsv(SAMPLE_LEX).unwrap();
+    let mut recorder = recorder_at(reopened).unwrap();
+    assert_eq!(
+        recorder.learned_words().unwrap(),
+        [("ㄋㄧˇ ㄏㄠˇ".into(), "妳好".into(), 1)]
+    );
+    lock(&shared.engine).set_lexicon(Arc::new(boosted(&base, &mut recorder)));
+    assert_eq!(type_and_clear(&shared, 1, "su3cl3"), "妳好");
 }
 
 #[test]

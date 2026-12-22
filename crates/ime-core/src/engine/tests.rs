@@ -857,10 +857,13 @@ fn ghost_not_requested_while_last_syllable_is_pending() {
 }
 
 #[test]
-fn llm_candidates_change_one_word_at_a_time() {
+fn llm_candidates_include_single_and_joint_word_changes() {
     let mut e = engine_with(LEX_SPLIT, EngineConfig::default());
     type_str(&mut e, "su3cl3");
-    assert_eq!(last_job(&mut e).candidates, ["你好", "妳好", "你郝"]);
+    assert_eq!(
+        last_job(&mut e).candidates,
+        ["你好", "妳好", "你郝", "妳郝"]
+    );
 }
 
 #[test]
@@ -1419,6 +1422,43 @@ fn known_words_and_untouched_text_are_not_learned() {
     named(&mut e, NamedKey::Down);
     press(&mut e, KeyEvent::char('1'));
     named(&mut e, NamedKey::Enter);
+    assert!(learned(&mut e).is_empty());
+}
+
+#[test]
+fn a_committed_correction_remembers_the_phrase_and_its_exact_reading() {
+    let base = MemLexicon::from_tsv(LEX_JIA_PICK).unwrap();
+    let mut e = engine_with(LEX_JIA_PICK, EngineConfig::default());
+    type_str(&mut e, "ru8 rm4");
+    named(&mut e, NamedKey::Home);
+    choose(&mut e, "加");
+    assert_eq!(e.composition(CTX), "加具");
+    assert!(learned(&mut e).is_empty());
+    assert_eq!(commits(&named(&mut e, NamedKey::Enter)), ["加具"]);
+    let remembered = learned(&mut e);
+    assert_eq!(remembered, [("ㄐㄧㄚ ㄐㄩˋ".into(), "加具".into())]);
+    let words: Vec<_> = remembered.into_iter().map(|(y, t)| (y, t, 1)).collect();
+    e.set_lexicon(Arc::new(
+        base.with_user_words(&words).with_exact_tones(true),
+    ));
+    type_str(&mut e, "ru8 rm4");
+    assert_eq!(e.composition(CTX), "加具");
+    assert_eq!(last_job(&mut e).candidates, ["加具"]);
+    assert_eq!(commits(&named(&mut e, NamedKey::Enter)), ["加具"]);
+    assert!(learned(&mut e).is_empty());
+    type_str(&mut e, "ru8 ");
+    assert_eq!(e.composition(CTX), "家");
+}
+
+#[test]
+fn a_cancelled_correction_does_not_teach_a_phrase() {
+    let mut e = engine_with(LEX_JIA_PICK, EngineConfig::default());
+    type_str(&mut e, "ru8 rm4");
+    named(&mut e, NamedKey::Home);
+    choose(&mut e, "加");
+    named(&mut e, NamedKey::Escape);
+    type_str(&mut e, "ru8 rm4");
+    assert_eq!(commits(&named(&mut e, NamedKey::Enter)), ["家具"]);
     assert!(learned(&mut e).is_empty());
 }
 
@@ -2035,6 +2075,48 @@ fn a_new_preedit_limit_applies_from_the_next_key() {
     let sent = type_collect(&mut e, "s");
     assert_eq!(sent, ["你好你好你好你好"]);
     assert_eq!(e.composition(CTX), "你好s");
+}
+
+#[test]
+fn model_candidates_include_alternatives_for_long_dictionary_entries() {
+    let lex = concat!(
+        "這是我的權利\tㄓㄜˋ ㄕˋ ㄨㄛˇ ㄉㄜ˙ ㄑㄩㄢˊ ㄌㄧˋ\t200\n",
+        "這是我的權力\tㄓㄜˋ ㄕˋ ㄨㄛˇ ㄉㄜ˙ ㄑㄩㄢˊ ㄌㄧˋ\t100\n",
+    );
+    let mut e = engine_with(lex, EngineConfig::default());
+    type_str(&mut e, "5k4g4ji32k7fm06xu4");
+    let job = last_job(&mut e);
+    assert_eq!(job.candidates[0], "這是我的權利");
+    assert!(job.candidates.iter().any(|c| c == "這是我的權力"));
+}
+
+#[test]
+fn model_can_fix_adjacent_homophones_without_changing_word_boundaries() {
+    let lex = concat!(
+        "達\tㄉㄚˊ\t200\n",
+        "答\tㄉㄚˊ\t100\n",
+        "的\tㄉㄜ˙\t200\n",
+        "得\tㄉㄜ˙\t100\n",
+        "比\tㄅㄧˇ\t100\n",
+    );
+    let mut e = engine_with(lex, EngineConfig::default());
+    type_str(&mut e, "2862k71u3");
+    let job = last_job(&mut e);
+    assert_eq!(job.candidates[0], "達的比");
+    let best = job
+        .candidates
+        .iter()
+        .position(|c| c == "答得比")
+        .unwrap_or_else(|| panic!("missing joint correction in {:?}", job.candidates));
+    assert_eq!(job.split(best), ["達得比", "答的比"]);
+    assert!(
+        e.apply_llm(LlmResult {
+            best: Some(best),
+            ..LlmResult::empty(&job)
+        })
+        .is_some()
+    );
+    assert_eq!(e.composition(CTX), "答得比");
 }
 
 #[test]

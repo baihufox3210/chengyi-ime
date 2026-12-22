@@ -46,7 +46,12 @@ fn after_window(s: &CtxState, j: usize) -> Option<&str> {
 pub(super) fn window_edits(s: &CtxState, lex: &dyn Lexicon, parts: &[String]) -> Vec<WindowEdit> {
     let segs = &s.segments;
     let picks = s.character_picks();
-    let editable = |g: &Segment| g.kind == SegKind::Zh && !g.pending && !fixed_word(s, g);
+    let editable = |g: &Segment| {
+        g.kind == SegKind::Zh
+            && !g.pending
+            && !fixed_word(s, g)
+            && !lex.is_user_word(&g.text, &g.syllables)
+    };
     let mut out: Vec<WindowEdit> = Vec::new();
     for i in 0..segs.len() {
         let mut ends = Vec::new();
@@ -56,7 +61,7 @@ pub(super) fn window_edits(s: &CtxState, lex: &dyn Lexicon, parts: &[String]) ->
                 break;
             }
             syllables += g.syllables.len();
-            if syllables > WINDOW_SYLLABLES {
+            if j > i && syllables > WINDOW_SYLLABLES {
                 break;
             }
             ends.push((j, syllables));
@@ -146,7 +151,19 @@ pub(super) fn window_edits(s: &CtxState, lex: &dyn Lexicon, parts: &[String]) ->
                         .iter()
                         .all(|&cut| path.iter().any(|g| g.raw.end == cut))
                 {
-                    continue;
+                    // A single replacement with the same cuts already has its own
+                    // window. Keep joint substitutions whose words need each other.
+                    let changes = segs[i..=j]
+                        .iter()
+                        .zip(&parts[i..=j])
+                        .filter(|(old, text)| {
+                            !path.iter().any(|g| g.raw == old.raw && g.text == **text)
+                        })
+                        .take(2)
+                        .count();
+                    if changes < 2 {
+                        continue;
+                    }
                 }
                 let shape: Vec<usize> = path.iter().map(|g| g.syllables.len()).collect();
                 let (lead, seen) = match shapes.iter_mut().find(|(sh, _, _)| *sh == shape) {
