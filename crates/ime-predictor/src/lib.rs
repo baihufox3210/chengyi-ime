@@ -106,7 +106,7 @@ impl Default for PredictorConfig {
     fn default() -> Self {
         PredictorConfig {
             switch_margin: 3.0,
-            switch_bias: 2.0,
+            switch_bias: 1.0,
             word_margin: 1.0,
             cost_weight: 0.75,
             ghost_max_chars: 8,
