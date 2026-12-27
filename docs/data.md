@@ -19,7 +19,7 @@ Examples: `data/zh/lexicon.sample.tsv`, `data/en/words.sample.txt`.
 
 ## Ministry of Education word choices
 
-The package and the online lexicon installer use the Ministry of Education’s Concised Mandarin Chinese Dictionary (version `2014_20260929`) as the primary reference for current word forms and readings. The Revised Mandarin Chinese Dictionary supplies references for specialist entries such as 鉋刀. Corpus frequencies still rank contextual choices. The lexicon retains alternative spellings and users can select characters by syllable. [Concised dictionary](https://dict.concised.moe.edu.tw/) · [Revised dictionary](https://dict.revised.moe.edu.tw/) · [Spelling sources](../data/zh/moe-preferred.tsv)
+The package and the online lexicon installer use the Ministry of Education’s Concised Mandarin Chinese Dictionary (version `2014_20260929`) as the primary reference for current word forms and readings. The Revised Mandarin Chinese Dictionary supplies references for specialist entries such as 鉋刀. Corpus frequencies still rank contextual choices. The lexicon retains alternative spellings and users can select characters by syllable. The same table lists common misspellings found in the source lexicons, such as 按步就班 and 家俱: they rank below the dictionary form, share its word-pair statistics, and the language model never switches to them. [Concised dictionary](https://dict.concised.moe.edu.tw/) · [Revised dictionary](https://dict.revised.moe.edu.tw/) · [Spelling sources](../data/zh/moe-preferred.tsv)
 
 The original workbook archive and its usage notice are retained in the installed `moe/` directory. `scripts/apply_moe.py` reads the workbook’s headwords and readings for the lookup table. To apply the same preferences to an existing lexicon, run it with the base TSV, the official ZIP and `--version 2014_20260929` and save its output to a separate TSV. [Official download](https://language.moe.gov.tw/001/Upload/Files/site_content/M0001/respub/dict_concised_download.html)
 
@@ -31,7 +31,7 @@ The original workbook archive and its usage notice are retained in the installed
 |---|---|---|
 | libchewing-data lexicon (`scripts/fetch_lexicon.sh`) | Words and readings | LGPL-2.1-or-later |
 | McBopomofo `phrase.occ`, `BPMFMappings.txt` | Word counts, extra words | MIT |
-| McBopomofo `heterophony1.list` to `heterophony3.list` | Floor for the minor readings of polyphonic characters | MIT |
+| `data/zh/char-readings.tsv` | Shares of each reading for polyphonic characters used on their own | MIT (this repository) |
 | `data/zh/simplified-only.txt` (from OpenCC and McBopomofo `BPMFBase.txt`, `scripts/build_simplified_list.py`) | Simplified characters left out of the lexicon | Apache-2.0, MIT |
 | libchewing-data `chewing_v4/bigram_p50.arpa` | Word-pair probabilities | CC BY 4.0 |
 | `--ptt`: [Gossiping-Chinese-Corpus](https://github.com/zake7749/Gossiping-Chinese-Corpus) | Conversation counts (pinned, SHA-256 checked, about 60 MB; lines sharing 8 Han characters with `eval/` are dropped) | Apache-2.0 repository, PTT users' text |
@@ -46,14 +46,17 @@ IME_CLI=$PWD/target/release/ime-cli scripts/build_stats.sh --base /tmp/chengyi-b
 
 Use the two output files together. The corpus frequencies are already in the lexicon. Apply `scripts/apply_moe.py` to the resulting lexicon to add the same word choices as the package.
 
-The last lexicon step drops single simplified characters such as 个 and 这 (the libchewing lexicon carries them, and 个 ㄍㄜ˙ outweighed 個 ㄍㄜ˙), and lifts each reading McBopomofo lists for a polyphonic character to at least 0.3 × its weight (1, 0.5, 0.25) × the character's total frequency, because single characters inherit libchewing's per-reading split and minor readings such as 數 ㄕㄨˋ or 重 ㄔㄨㄥˊ end up near zero. `build_stats.py adjust` applies the same step to a lexicon that is already built:
+The last lexicon step corrects single characters:
+
+- It drops simplified characters such as 个 and 这. The libchewing lexicon carries them, and 个 ㄍㄜ˙ outweighed 個 ㄍㄜ˙.
+- It redistributes the frequency of each polyphonic character over its readings. libchewing's split gives some characters to a rare reading (胖 to ㄆㄢˊ, 汗 to ㄏㄢˊ) and lets rare readings outrank common characters (比 ㄅㄧˋ over 必). The new shares follow how the character is read inside longer words (胖子, 流汗). Characters read differently on their own, such as 和, 得, 還 and 重, take their shares from [`data/zh/char-readings.tsv`](../data/zh/char-readings.tsv). Each character keeps its total frequency.
+
+`build_stats.py adjust` applies the same step to a lexicon that is already built. The package runs it on the released lexicon. `scripts/fetch_lexicon.sh` runs it without `--readings`, which only drops the simplified characters: the shares are tuned for use with the word pairs and lower accuracy slightly without them.
 
 ```sh
-python3 scripts/build_stats.py adjust --lexicon lexicon-f6f4f55.tsv --mcbopomofo DIR \
-  --simplified data/zh/simplified-only.txt > lexicon-new.tsv
+python3 scripts/build_stats.py adjust --lexicon lexicon-f6f4f55.tsv \
+  --simplified data/zh/simplified-only.txt --readings data/zh/char-readings.tsv > lexicon-adjusted.tsv
 ```
-
-`DIR` holds `heterophony1.list` to `heterophony3.list` from McBopomofo at the commit pinned in `build_stats.sh`.
 
 ### Wikipedia, web and technical text
 

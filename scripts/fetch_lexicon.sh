@@ -77,6 +77,11 @@ fetch en_50k.txt "$FREQWORDS_URL"
 
 python3 -I "$here/convert_chewing.py" "$tmp/tsi.csv" "$tmp/word.csv" >"$tmp/lexicon-base.tsv"
 python3 -I "$here/convert_english.py" "$tmp/en_50k.txt" >"$tmp/english.txt"
+if [[ -z $plain ]]; then
+    python3 -I "$here/build_stats.py" adjust --lexicon "$tmp/lexicon-base.tsv" \
+        --simplified "$here/../data/zh/simplified-only.txt" >"$tmp/lexicon-adjusted.tsv"
+    mv "$tmp/lexicon-adjusted.tsv" "$tmp/lexicon-base.tsv"
+fi
 if [[ -z $plain && ( -z $offline || -f $offline/$MOE_ZIP || -f $offline/$MOE_LICENSE ) ]]; then
     fetch "$MOE_ZIP" "$MOE_BASE/download/$MOE_ZIP"
     fetch "$MOE_LICENSE" "$MOE_BASE/$MOE_LICENSE"
