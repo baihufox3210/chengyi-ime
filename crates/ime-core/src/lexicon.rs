@@ -120,7 +120,7 @@ fn data_lines(src: &str) -> impl Iterator<Item = (usize, &str)> {
 
 fn lexicon_directives(src: &str) -> Result<(f64, PreferredSpellings), LexiconError> {
     let mut penalty = 0.0;
-    let mut preferred = PreferredSpellings::default();
+    let mut variants: FxHashMap<Box<str>, Box<str>> = FxHashMap::default();
     for (i, raw) in src.lines().enumerate() {
         let Some(rest) = raw.trim().strip_prefix("#!") else {
             continue;
@@ -143,19 +143,35 @@ fn lexicon_directives(src: &str) -> Result<(f64, PreferredSpellings), LexiconErr
                 if variant == standard {
                     return Err(bad(i + 1, "prefer-spelling 的兩種寫法不能相同"));
                 }
-                preferred.variants.insert(variant.into(), standard.into());
+                variants.insert(variant.into(), standard.into());
             }
             _ => {}
         }
     }
-    preferred.standard = preferred.variants.values().cloned().collect();
-    Ok((penalty, preferred))
+    Ok((penalty, PreferredSpellings::new(variants)))
 }
 
 #[derive(Debug, Default)]
 struct PreferredSpellings {
     variants: FxHashMap<Box<str>, Box<str>>,
-    standard: HashSet<Box<str>>,
+    standard: FxHashMap<Box<str>, Vec<Box<str>>>,
+}
+
+impl PreferredSpellings {
+    fn new(variants: FxHashMap<Box<str>, Box<str>>) -> Self {
+        let mut standard: FxHashMap<Box<str>, Vec<Box<str>>> = FxHashMap::default();
+        for (variant, word) in &variants {
+            standard
+                .entry(word.clone())
+                .or_default()
+                .push(variant.clone());
+        }
+        PreferredSpellings { variants, standard }
+    }
+
+    fn variants_of(&self, word: &str) -> &[Box<str>] {
+        self.standard.get(word).map_or(&[], Vec::as_slice)
+    }
 }
 
 fn parse_row(line_no: usize, line: &str) -> Result<(&str, Vec<Syllable>, f64), LexiconError> {
@@ -344,7 +360,6 @@ impl MemLexicon {
         }
         let total = r.f64()?;
         r.finish()?;
-        let standard = variants.values().cloned().collect();
         Ok(MemLexicon {
             index: Arc::new(index),
             complements: Arc::new(complements),
@@ -352,7 +367,7 @@ impl MemLexicon {
             boost: HashMap::new(),
             weights: Arc::default(),
             corpus_unigrams: Arc::default(),
-            preferred_spellings: Arc::new(PreferredSpellings { variants, standard }),
+            preferred_spellings: Arc::new(PreferredSpellings::new(variants)),
             bigrams: Arc::default(),
             corpus_bigrams: Arc::default(),
             total,
@@ -630,7 +645,7 @@ impl Lexicon for MemLexicon {
     }
 
     fn is_preferred_spelling(&self, text: &str) -> bool {
-        self.preferred_spellings.standard.contains(text)
+        !self.preferred_spellings.variants_of(text).is_empty()
     }
 
     fn reads_as_typed(&self, text: &str, typed: &[Syllable]) -> bool {
@@ -757,7 +772,13 @@ impl Lexicon for MemLexicon {
             .and_then(|m| m.get(next))
             .copied()
             .unwrap_or(0.0);
-        user + self.corpus_bigrams.get(prev, next)
+        let corpus = self
+            .preferred_spellings
+            .variants_of(next)
+            .iter()
+            .map(|variant| self.corpus_bigrams.get(prev, variant))
+            .fold(self.corpus_bigrams.get(prev, next), f32::max);
+        user + corpus
     }
 
     fn bigram_cap(&self, prev: &str) -> Option<f32> {

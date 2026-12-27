@@ -18,6 +18,25 @@ fn preferred_spelling_is_ranked_first_without_hiding_the_variant() {
     );
 }
 
+#[test]
+fn preferred_spelling_shares_the_word_pairs_of_its_variants() {
+    let lex = MemLexicon::from_tsv(
+        "明天\tㄇㄧㄥˊ ㄊㄧㄢ\t10\n公布\tㄍㄨㄥ ㄅㄨˋ\t10\n公佈\tㄍㄨㄥ ㄅㄨˋ\t10\n\
+         #! prefer-spelling 公佈 公布\n",
+    )
+    .unwrap()
+    .with_corpus_bigrams_tsv("明天\t公佈\t4\n今天\t公佈\t1\n今天\t公布\t3\n")
+    .unwrap();
+    assert!((lex.bigram("明天", "公布") - 4.0).abs() < 1e-3);
+    assert!((lex.bigram("明天", "公佈") - 4.0).abs() < 1e-3);
+    assert!((lex.bigram("今天", "公布") - 3.0).abs() < 1e-3);
+    assert!((lex.bigram("今天", "公佈") - 1.0).abs() < 1e-3);
+    assert!(lex.bigram_cap("明天").unwrap() >= lex.bigram("明天", "公布"));
+
+    let own = lex.with_bigrams([(("明天".into(), "公佈".into()), 5.0)].into());
+    assert!(own.bigram("明天", "公佈") > own.bigram("明天", "公布"));
+}
+
 fn syl(s: &str) -> Syllable {
     Syllable::parse(s).unwrap()
 }
