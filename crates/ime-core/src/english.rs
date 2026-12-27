@@ -42,6 +42,7 @@ fn rules() -> &'static Rules {
 }
 
 const MIN_STEM: usize = 3;
+const LONG_WORD: usize = 8;
 
 const VOWELS: &str = "aeiou";
 
@@ -167,12 +168,30 @@ pub fn auto_case(word: &str, before: &str) -> Option<String> {
     (rules().capitalized.contains(word) || sentence_start).then(|| capitalize(word))
 }
 
+fn swaps_two_letters(a: &str, b: &str) -> bool {
+    let differing: Vec<(char, char)> = a.chars().zip(b.chars()).filter(|(x, y)| x != y).collect();
+    a.len() == b.len() && matches!(differing[..], [(p, q), (r, s)] if p == s && q == r)
+}
+
+fn without_doubles(word: &str) -> Vec<char> {
+    let mut letters: Vec<char> = word.chars().collect();
+    letters.dedup();
+    letters
+}
+
+fn clearly_misspelled(typed: &str, meant: &str) -> bool {
+    typed.len() >= LONG_WORD
+        || swaps_two_letters(typed, meant)
+        || without_doubles(typed) == without_doubles(meant)
+}
+
 pub fn contextual(word: &str, en: &EnglishLexicon, n: usize) -> Vec<String> {
     let w = word.to_lowercase();
     let mut out = Vec::new();
-    let proper = word.starts_with(|c: char| c.is_uppercase());
-    if !proper && w.len() >= MIN_STEM && !en.contains(&w) {
-        out.extend(en.corrections(&w, n));
+    if w == word && w.len() >= MIN_STEM && !en.contains(&w) {
+        out.extend(en.corrections(&w, usize::MAX));
+        out.retain(|meant| clearly_misspelled(&w, meant));
+        out.truncate(n);
     }
     for f in forms(&w, en) {
         if !out.contains(&f) {
@@ -307,10 +326,25 @@ mod tests {
     #[test]
     fn contextual_variants_skip_corrections_for_known_and_proper_words() {
         let en = en();
-        assert_eq!(contextual("teh", &en, 3), ["the", "tea"]);
+        assert_eq!(contextual("teh", &en, 3), ["the"]);
         assert!(contextual("Teh", &en, 3).is_empty());
         assert_eq!(contextual("went", &en, 2), ["go", "going"]);
         assert_eq!(contextual("there", &en, 3), ["their", "they're"]);
+    }
+
+    #[test]
+    fn unlisted_words_are_only_corrected_when_clearly_misspelled() {
+        let en = EnglishLexicon::from_list(
+            "email\t90\ngit\t80\nhello\t70\ncurl\t60\ndefinitely\t50\nphone\t40\n",
+        )
+        .unwrap();
+        for name in ["gmail", "gif", "ctrl", "iPhone"] {
+            assert!(contextual(name, &en, 3).is_empty(), "{name}");
+        }
+        assert_eq!(contextual("helo", &en, 3), ["hello"]);
+        assert_eq!(contextual("ehllo", &en, 3), ["hello"]);
+        assert_eq!(contextual("definately", &en, 3), ["definitely"]);
+        assert_eq!(alternatives("gmail", &en, 3), ["email"]);
     }
 
     #[test]

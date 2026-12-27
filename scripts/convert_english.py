@@ -47,7 +47,7 @@ def main(path):
                 continue
             n = 1 if len(word) == 2 and word not in two_letter else int(count)
             freq[word] = max(freq.get(word, 0), n)
-    for word in extra["contractions"] + extra["tech"]:
+    for word in (word for name in ("contractions", "tech", "names", "life") for word in extra[name]):
         freq[word] = max(freq.get(word, 0), BOOST)
 
     out = sys.stdout
