@@ -30,7 +30,7 @@ No mode switch. Nothing leaves your computer.</p>
 
 - **No mode switch.** Type `hello su3cl3` and get "hello 你好". English and Dachen Zhuyin are told apart key by key.
 - **Whole-sentence conversion** from word frequencies, word pairs and the text around the cursor.
-- **Reads the grammar, not just the words.** Tells 載我 from 在我, 寄信 from 記信 and 加班 from 家班 by what comes after the verb, not only by how often each character is used.
+- **Sentence patterns.** Built-in rules look at what a verb acts on and where it stands, so 幫我寄一下明信片 is not written with 記, and 你載了小孩沒有 is not written with 在.
 - **On-device language model** (optional, llama.cpp). It refines character choices, can fix English word choices in context and shows likely continuations as gray ghost text.
 - **Type it the way you say it.** 播放 works as ㄅㄛ or ㄅㄛˋ, 暫時 as ㄗㄢˋ or ㄓㄢˋ, 氣氛 as ㄈㄣ or ㄈㄣˋ.
 - **Follows the text before the cursor.** It prefers the names, 她 or 他, and 台 or 臺 you have just used.

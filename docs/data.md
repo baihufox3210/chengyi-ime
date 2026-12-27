@@ -19,9 +19,11 @@ Examples: `data/zh/lexicon.sample.tsv`, `data/en/words.sample.txt`.
 
 ## Grammar rules
 
-[`data/zh/grammar.txt`](../data/zh/grammar.txt) lists sentence patterns that decide between homophones: which object a verb takes (寄 only with 信/包裹/…, 記 only with 名字/密碼/…), positions that only a verb can fill (誰＿了, 是誰＿的), number formulas (一加一, 二乘三) and a few sentence-final words (在, 是/事). It is compiled into the binary, so a change needs a rebuild, not a data file next to the lexicon.
+[`data/zh/grammar.txt`](../data/zh/grammar.txt) lists sentence patterns that help decide between homophones: the objects a verb usually takes (寄 with 信 or 包裹, 記 with 名字 or 密碼), positions usually filled by a verb (誰＿了, 是誰＿的), classifiers and their nouns, sums (一加一, 二乘三) and words such as 在 and 事 at the end of a sentence. The file is compiled into the program, so changing it needs a rebuild.
 
-Each pattern gives a weight and a sequence of required words, word classes (`@人`, `@衣物`…) or gaps; a verb line such as `動詞 甲丙丁 寄 信 包裹 …` expands into several patterns at once: `V 了/過… O`, `V 的 O`, `把 O V 了/好`, `幫 @人 V …` and the object-before-verb order (信已經寄了). Weight, class and gap syntax are documented at the top of the file. The rule file only decides between candidates the decoder and the lexicon already produce; it never invents a word that is missing.
+Each pattern gives a weight and a sequence of required words, word classes (`@人`, `@衣物`…) or gaps; a verb line such as `動詞 甲丙丁 寄 信 包裹 …` expands into several patterns at once: `V 了/過… O`, `V 的 O`, `把 O V 了/好`, `幫 @人 V …` and the object-before-verb order (信已經寄了). The syntax is documented at the top of the file.
+
+A matching pattern earns a bonus, so a strong enough word frequency or word pair can still win. The language model’s candidates are ranked with the same bonus. A character the user has picked is never changed. The rules only choose between words that are in the lexicon, and an object that is in none of the lists or noun classes gets no help from the verb patterns. `DecodeConfig::grammar` turns the rules off for comparison.
 
 ## Ministry of Education word choices
 
