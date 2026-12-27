@@ -5,7 +5,7 @@ MCBOPOMOFO=34fad8208fade9b6f99fe9961baaeb007c1f1bc4
 MCBOPOMOFO_BASE=https://raw.githubusercontent.com/openvanilla/McBopomofo/$MCBOPOMOFO/Source/Data
 CHEWING_V4=e5d726d9c09afd562309b05d9adad29940de5ebb
 CHEWING_V4_URL=https://codeberg.org/chewing/libchewing-data/raw/commit/$CHEWING_V4/dict/chewing_v4/bigram_p50.arpa
-CHEWING_V4_SHA256=
+CHEWING_V4_SHA256=${CHEWING_V4_SHA256:-}
 PTT=65b7e3630a560223a2b4d702d78d120d5ff1e8dd
 PTT_URL=https://raw.githubusercontent.com/zake7749/Gossiping-Chinese-Corpus/$PTT/data/Gossiping-QA-Dataset-2_0.csv
 PTT_SHA256=1f3689826277cf6a34e10ff633c6fec9a2cebb5985daec5a37f8a4f87dc87a88
@@ -16,7 +16,7 @@ dd56ab4cdfc2980dcb239d3a1bf20d0017cffe49276bf06b4fd33d696942fcd5  heterophony1.l
 8be3f37fe419744c3792df1bdfc67a0abdb215dbbb759c92204d4f8d68a32cd9  heterophony3.list"
 
 usage() {
-    echo "用法：$0 --base 詞庫.tsv [--from 資料夾] [--ptt] [--kn] [--corpus 語料.txt]... 目標目錄" >&2
+    echo "用法：$0 --base 詞庫.tsv [--from 資料夾] [--ptt] [--kn] [--corpus 語料.txt]... [--chewing-v4-sha256 雜湊] 目標目錄" >&2
     echo "  以 fetch_lexicon.sh 產生的新酷音詞庫為底，混合小麥注音 phrase.occ（MIT）的詞頻，" >&2
     echo "  加上新酷音 chewing_v4 bigram_p50.arpa（CC BY 4.0）與自備語料的詞對統計，" >&2
     echo "  在目標目錄寫出 lexicon.tsv 與 bigram.tsv（搭配這兩個檔時不要再設定 unigram.tsv）" >&2
@@ -27,6 +27,8 @@ usage() {
     echo "  --from 資料夾：不連網，改用該資料夾裡事先下載好的 phrase.occ、BPMFMappings.txt、" >&2
     echo "         heterophony1.list、heterophony2.list、heterophony3.list、bigram_p50.arpa" >&2
     echo "         （加 --ptt 時還要 Gossiping-QA-Dataset-2_0.csv）" >&2
+    echo "  --chewing-v4-sha256 雜湊：檢查 bigram_p50.arpa 的 SHA-256（也可用環境變數 CHEWING_V4_SHA256）；" >&2
+    echo "         腳本裡還沒固定雜湊時，不給就只印出這次下載的雜湊，不檢查" >&2
     echo "  IME_CLI：ime-cli 執行檔（預設為 PATH 裡的 ime-cli）" >&2
     echo "  需要的檔案網址：" >&2
     echo "    $MCBOPOMOFO_BASE/phrase.occ" >&2
@@ -67,12 +69,21 @@ while [[ $# -gt 0 ]]; do
         corpora+=("$2")
         shift 2
         ;;
+    --chewing-v4-sha256)
+        [[ $# -ge 2 ]] || usage
+        CHEWING_V4_SHA256=$2
+        shift 2
+        ;;
     -h | --help) usage ;;
     -*) usage ;;
     *) break ;;
     esac
 done
 [[ -n $base && $# -eq 1 ]] || usage
+if [[ -n $CHEWING_V4_SHA256 && ! $CHEWING_V4_SHA256 =~ ^[0-9a-f]{64}$ ]]; then
+    echo "bigram_p50.arpa 的 SHA-256 要是 64 個小寫十六進位字元：$CHEWING_V4_SHA256" >&2
+    exit 2
+fi
 dest=$1
 ime_cli=${IME_CLI:-ime-cli}
 command -v "$ime_cli" >/dev/null || { echo "找不到 $ime_cli，請設定 IME_CLI" >&2; exit 1; }
@@ -101,6 +112,7 @@ if [[ -n $CHEWING_V4_SHA256 ]]; then
 else
     echo "注意：bigram_p50.arpa 尚未固定雜湊，這次下載的是：" >&2
     (cd "$tmp" && sha256sum bigram_p50.arpa) >&2
+    echo "確認無誤後填進腳本的 CHEWING_V4_SHA256，或下次用 --chewing-v4-sha256 傳入" >&2
 fi
 
 stats=(python3 -I "$here/build_stats.py")
