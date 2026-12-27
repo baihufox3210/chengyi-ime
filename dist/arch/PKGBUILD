@@ -88,7 +88,9 @@ build_classicui() {
 prepare_data() {
   python3 -I scripts/convert_english.py "$srcdir/en_50k-${_freqwords:0:7}.txt" >"$srcdir/english.txt"
   "${CARGO_TARGET_DIR:-target}/release/ime-cli" compile-bigram "$srcdir/bigram-$_stats.tsv" "$srcdir/bigram.bin"
-  cat "$srcdir/lexicon-$_lexicon.tsv" data/zh/reading-adjust.tsv data/zh/supplement.tsv >"$srcdir/lexicon-base.tsv"
+  python3 -I scripts/build_stats.py adjust --lexicon "$srcdir/lexicon-$_lexicon.tsv" \
+    --simplified data/zh/simplified-only.txt --readings data/zh/char-readings.tsv >"$srcdir/lexicon-adjusted.tsv"
+  cat "$srcdir/lexicon-adjusted.tsv" data/zh/reading-adjust.tsv data/zh/supplement.tsv >"$srcdir/lexicon-base.tsv"
   python3 -I scripts/apply_moe.py "$srcdir/lexicon-base.tsv" "$srcdir/$_moe_name" \
     --version "$_moe" >"$srcdir/lexicon.tsv"
   "${CARGO_TARGET_DIR:-target}/release/ime-cli" compile-lexicon "$srcdir/lexicon.tsv" "$srcdir/lexicon.bin"
@@ -106,10 +108,12 @@ check_data() (
     "$cli" eval eval/homophones.tsv &&
     "$cli" eval eval/grammar-homophones.tsv &&
     "$cli" eval eval/moe.tsv &&
+    "$cli" eval eval/readings.tsv &&
     "$cli" eval --llm eval/cases.tsv &&
     "$cli" eval --llm eval/homophones.tsv &&
     "$cli" eval --llm eval/grammar-homophones.tsv &&
     "$cli" eval --llm eval/moe.tsv &&
+    "$cli" eval --llm eval/readings.tsv &&
     IME_LEXICON="$srcdir/lexicon.tsv" IME_LEXICON_BIN="$srcdir/lexicon.bin" \
       cargo test --release --locked -p ime-core --test lexicon_coverage -- --ignored &&
     cargo test --release --locked -p ime-predictor --features llama -- --ignored --test-threads=1

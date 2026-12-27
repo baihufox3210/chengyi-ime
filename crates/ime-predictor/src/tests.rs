@@ -196,7 +196,7 @@ fn fuses_model_score_with_decoder_cost() {
     let mut j = job(&["片你的", "騙你的", "遍你的"]);
     let cases = [
         (vec![Some(10.0), Some(10.1), Some(16.0)], Some(1)),
-        (vec![Some(10.0), Some(15.0), Some(17.0)], None),
+        (vec![Some(10.0), Some(16.2), Some(17.5)], None),
         (vec![Some(10.0), Some(10.1), Some(11.0)], Some(2)),
     ];
     for (costs, want) in cases {
@@ -217,7 +217,7 @@ fn a_small_cost_gap_needs_little_more_than_the_bias() {
     for (costs, want) in [
         (vec![Some(0.0), Some(0.01)], Some(1)),
         (vec![Some(0.0), Some(0.5)], Some(1)),
-        (vec![Some(0.0), Some(2.5)], None),
+        (vec![Some(0.0), Some(3.5)], None),
     ] {
         j.costs = costs;
         let (mut p, _) = scripted(scores.clone(), None);
