@@ -3,9 +3,13 @@ use crate::syllable::Syllable;
 use rustc_hash::{FxHashMap, FxHashSet};
 
 const MAX_SPELLING: usize = 4;
+// Only exact, fully typed syllables qualify. A rare homophone with a
+// fuzzy tone should not set an arbitrarily high cost for a repeated name.
+const REPEAT_COST_CAP: f32 = 15.0;
+const REPEAT_BONUS: f32 = 3.0;
 const PAIR_BONUS: f32 = 2.0;
 const OTHER_PRONOUN_COST: f32 = 1.0;
-const PRONOUNS: [&str; 2] = ["他她牠祂", "你妳"];
+const PRONOUNS: [&str; 2] = ["他她牠祂它", "你妳"];
 const TAI: (char, char) = ('台', '臺');
 const ACCEPTED_VARIANTS: [(char, char); 6] = [
     TAI,
@@ -23,6 +27,9 @@ pub struct Recent {
     pairs: FxHashSet<(char, char)>,
     variants: FxHashMap<String, String>,
     writes_tai: bool,
+    singular_it: bool,
+    // Only the current field supplies these short exact-tone spellings.
+    spellings: FxHashMap<[u32; 3], [char; 3]>,
 }
 
 fn han_runs(text: &str) -> impl Iterator<Item = Vec<char>> {
@@ -44,6 +51,8 @@ impl Recent {
         let runs: Vec<Vec<char>> = han_runs(text).collect();
         let mut recent = Recent {
             text: text.to_owned(),
+            // A plural reference alone ("它們") is weak evidence for a new singular subject.
+            singular_it: text.split('它').skip(1).any(|rest| !rest.starts_with('們')),
             chars: runs.iter().flatten().copied().collect(),
             pairs: runs
                 .iter()
@@ -52,6 +61,24 @@ impl Recent {
             ..Recent::default()
         };
         for run in &runs {
+            // A name can be absent from the dictionary or split between words.
+            // Keep the most recent spelling, without crossing punctuation.
+            for (i, pair) in run.windows(2).enumerate() {
+                let (Some(a), Some(b)) =
+                    (lex.primary_reading(pair[0]), lex.primary_reading(pair[1]))
+                else {
+                    continue;
+                };
+                let key = [a.pack(), b.pack(), 0];
+                recent.spellings.insert(key, [pair[0], pair[1], '\0']);
+                if let Some(&ch) = run.get(i + 2)
+                    && let Some(c) = lex.primary_reading(ch)
+                {
+                    recent
+                        .spellings
+                        .insert([key[0], key[1], c.pack()], [pair[0], pair[1], ch]);
+                }
+            }
             for end in 2..=run.len() {
                 for start in end.saturating_sub(MAX_SPELLING)..end - 1 {
                     recent.note_spelling(run[start..end].iter().collect(), lex);
@@ -102,6 +129,7 @@ impl Recent {
     fn sibling_words(&self, word: &str) -> Vec<String> {
         let mut rest = word.chars();
         match rest.next() {
+            Some('它') if !self.singular_it && !rest.as_str().starts_with('們') => Vec::new(),
             Some(c) if self.chars.contains(&c) => self
                 .unused_siblings(c)
                 .map(|p| format!("{p}{}", rest.as_str()))
@@ -117,6 +145,15 @@ pub struct RecentLexicon<'a> {
 }
 
 impl RecentLexicon<'_> {
+    fn repeated(&self, syls: &[Syllable]) -> Option<&[char]> {
+        let key = match syls {
+            [a, b] => [a.pack(), b.pack(), 0],
+            [a, b, c] => [a.pack(), b.pack(), c.pack()],
+            _ => return None,
+        };
+        self.recent.spellings.get(&key).map(|cs| &cs[..syls.len()])
+    }
+
     fn keep_spelling(&self, entries: &mut [Entry]) {
         for i in 0..entries.len() {
             let Some(standard) = self.recent.standard_of(&entries[i].text) else {
@@ -158,6 +195,23 @@ impl Lexicon for RecentLexicon<'_> {
         if self.recent.chars.is_empty() {
             return entries;
         }
+        if let Some(chars) = self.repeated(syls)
+            && !entries
+                .first()
+                .is_some_and(|e| self.base.is_user_word(&e.text, syls))
+        {
+            let text: String = chars.iter().collect();
+            if self.preferred_spelling(&text).is_none() {
+                let cost = entries.first().map_or(REPEAT_COST_CAP, |top| {
+                    (top.cost - REPEAT_BONUS).clamp(0.0, REPEAT_COST_CAP)
+                });
+                if let Some(found) = entries.iter_mut().find(|e| e.text == text) {
+                    found.cost = found.cost.min(cost);
+                } else {
+                    entries.push(Entry { text, cost });
+                }
+            }
+        }
         self.keep_spelling(&mut entries);
         self.prefer_used_pronouns(&mut entries);
         entries.sort_by(|a, b| a.cost.total_cmp(&b.cost).then_with(|| a.text.cmp(&b.text)));
@@ -165,11 +219,21 @@ impl Lexicon for RecentLexicon<'_> {
     }
 
     fn max_word_len(&self) -> usize {
-        self.base.max_word_len()
+        self.base
+            .max_word_len()
+            .max(if self.recent.spellings.is_empty() {
+                0
+            } else {
+                3
+            })
     }
 
     fn has_prefix(&self, syls: &[Syllable]) -> bool {
-        self.base.has_prefix(syls)
+        self.base.has_prefix(syls) || self.repeated(syls).is_some()
+    }
+
+    fn primary_reading(&self, ch: char) -> Option<Syllable> {
+        self.base.primary_reading(ch)
     }
 
     fn is_common_syllable(&self, syl: &Syllable) -> bool {
@@ -208,6 +272,9 @@ impl Lexicon for RecentLexicon<'_> {
 
     fn reads_as_typed(&self, text: &str, typed: &[Syllable]) -> bool {
         self.base.reads_as_typed(text, typed)
+            || self
+                .repeated(typed)
+                .is_some_and(|cs| text.chars().eq(cs.iter().copied()))
     }
 
     fn preferred_spelling(&self, text: &str) -> Option<&str> {
@@ -271,6 +338,7 @@ mod tests {
         assert_eq!(first("她出生的日期，", "ㄊㄚ ㄇㄣ˙"), "她們");
         assert_eq!(first("他和她", "ㄊㄚ"), "他");
         assert_eq!(first("它們之間", "ㄊㄚ"), "他");
+        assert_eq!(first("我找到它了", "ㄊㄚ"), "它");
     }
 
     #[test]
@@ -332,6 +400,32 @@ mod tests {
         assert_eq!(lex.bigram("楊", "洋"), PAIR_BONUS);
         assert_eq!(lex.bigram("洋", "林"), 0.0);
         assert!(lex.bigram_cap("楊").unwrap() >= lex.bigram("楊", "洋"));
+    }
+
+    #[test]
+    fn recent_names_require_exact_contiguous_readings() {
+        let base =
+            MemLexicon::from_tsv("采\tㄘㄞˇ\t1\n青\tㄑㄧㄥ\t1\n採青\tㄘㄞˇ ㄑㄧㄥ\t90\n").unwrap();
+        let mut typed = base.readings("采青").unwrap();
+        let recent = Recent::new("我問采青", &base);
+        let lex = recent.over(&base);
+        assert_eq!(lex.lookup(&typed)[0].text, "采青");
+        assert_eq!(
+            Recent::new("采，青", &base).over(&base).lookup(&typed)[0].text,
+            "採青"
+        );
+        typed[0].tone = None;
+        assert!(lex.lookup(&typed).iter().all(|e| e.text != "采青"));
+    }
+
+    #[test]
+    fn recent_text_does_not_promote_nonstandard_spellings() {
+        let base = MemLexicon::from_tsv("#! prefer-spelling 家俱 家具\n家\tㄐㄧㄚ\t1\n俱\tㄐㄩˋ\t1\n家具\tㄐㄧㄚ ㄐㄩˋ\t20\n家俱\tㄐㄧㄚ ㄐㄩˋ\t1\n").unwrap();
+        let typed = base.readings("家俱").unwrap();
+        assert_eq!(
+            Recent::new("家俱", &base).over(&base).lookup(&typed)[0].text,
+            "家具"
+        );
     }
 
     #[test]

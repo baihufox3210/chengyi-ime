@@ -203,6 +203,10 @@ pub trait Lexicon: Send + Sync {
         true
     }
 
+    fn primary_reading(&self, _ch: char) -> Option<Syllable> {
+        None
+    }
+
     fn is_common_syllable(&self, _syl: &Syllable) -> bool {
         false
     }
@@ -285,6 +289,7 @@ pub struct MemLexicon {
     index: Arc<Index>,
     complements: Arc<Index>,
     common: Arc<HashSet<Syllable>>,
+    primary: Arc<FxHashMap<char, Syllable>>,
     boost: HashMap<String, f32>,
     weights: Arc<HashMap<String, f32>>,
     corpus_unigrams: Arc<FxHashMap<Box<str>, f32>>,
@@ -361,6 +366,7 @@ impl MemLexicon {
         let total = r.f64()?;
         r.finish()?;
         Ok(MemLexicon {
+            primary: Arc::new(Self::primary_readings(&index)),
             index: Arc::new(index),
             complements: Arc::new(complements),
             common: Arc::new(common),
@@ -401,6 +407,7 @@ impl MemLexicon {
             },
         );
         MemLexicon {
+            primary: Arc::new(Self::primary_readings(&index)),
             index: Arc::new(index),
             complements: Arc::new(complements),
             common: Arc::new(common),
@@ -471,26 +478,29 @@ impl MemLexicon {
             .collect()
     }
 
-    pub fn readings(&self, text: &str) -> Option<Vec<Syllable>> {
-        let wanted: HashSet<char> = text.chars().collect();
+    fn primary_readings(index: &Index) -> FxHashMap<char, Syllable> {
         let mut best: HashMap<char, (f32, u32)> = HashMap::new();
-        for g in 0..self.index.group_count() {
-            let &[syl] = self.index.key(g) else {
+        for g in 0..index.group_count() {
+            let &[syl] = index.key(g) else {
                 continue;
             };
-            for (word, cost) in self.index.entries(g) {
+            for (word, cost) in index.entries(g) {
                 let mut cs = word.chars();
                 let (Some(c), None) = (cs.next(), cs.next()) else {
                     continue;
                 };
-                if wanted.contains(&c) && best.get(&c).is_none_or(|(best, _)| cost < *best) {
+                if best.get(&c).is_none_or(|(best, _)| cost < *best) {
                     best.insert(c, (cost, syl));
                 }
             }
         }
-        text.chars()
-            .map(|c| best.get(&c).map(|&(_, syl)| Syllable::unpack(syl)))
+        best.into_iter()
+            .map(|(c, (_, code))| (c, Syllable::unpack(code)))
             .collect()
+    }
+
+    pub fn readings(&self, text: &str) -> Option<Vec<Syllable>> {
+        text.chars().map(|c| self.primary_reading(c)).collect()
     }
 
     pub fn is_empty(&self) -> bool {
@@ -629,6 +639,10 @@ impl MemLexicon {
 }
 
 impl Lexicon for MemLexicon {
+    fn primary_reading(&self, ch: char) -> Option<Syllable> {
+        self.primary.get(&ch).copied()
+    }
+
     fn is_user_word(&self, text: &str, typed: &[Syllable]) -> bool {
         !self.user.is_empty()
             && self
