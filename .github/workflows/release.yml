@@ -15,6 +15,8 @@ jobs:
     steps:
       - run: pacman -Syu --noconfirm --needed git github-cli
       - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
       - name: Check the tag against pkgver
         if: github.ref_type == 'tag'
         run: |
@@ -29,7 +31,10 @@ jobs:
           echo 'builder ALL=(ALL) NOPASSWD: ALL' >/etc/sudoers.d/builder
           chown -R builder: "$GITHUB_WORKSPACE"
           cd dist/arch
-          sudo -u builder env CHENGYI_MARCH=x86-64-v3 makepkg -s --noconfirm
+          # ggml can independently enable newer instruction sets even with GGML_NATIVE off.
+          sudo -u builder env CHENGYI_MARCH=x86-64 \
+            GGML_SSE42=OFF GGML_AVX=OFF GGML_AVX2=OFF GGML_BMI2=OFF \
+            GGML_F16C=OFF GGML_FMA=OFF makepkg -s --noconfirm
           mv chengyi-ime-*.pkg.tar.zst chengyi-ime-x86_64.pkg.tar.zst
           sha256sum chengyi-ime-x86_64.pkg.tar.zst >SHA256SUMS
       - uses: actions/upload-artifact@v6

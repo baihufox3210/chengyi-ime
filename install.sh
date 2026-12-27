@@ -14,13 +14,19 @@ trap 'rm -rf "$work"' EXIT
 if [[ ${1:-} == --build ]]; then
   cd "$(dirname "$(readlink -f "$0")")/dist/arch"
   makepkg -sfC --noconfirm
-  pkg=$PWD/$(ls -t chengyi-ime-*.pkg.tar.zst | head -n1)
+  pkg=$(makepkg --packagelist)
+  [[ -f $pkg ]] || { echo "找不到建置的套件" >&2; exit 1; }
 else
   cd "$work"
-  curl -fLO "$repo/releases/latest/download/chengyi-ime-x86_64.pkg.tar.zst"
-  curl -fLO "$repo/releases/latest/download/SHA256SUMS"
-  sha256sum -c SHA256SUMS
-  pkg=$PWD/chengyi-ime-x86_64.pkg.tar.zst
+  asset=chengyi-ime-x86_64.pkg.tar.zst
+  curl -q -fsSL --proto '=https' -o "$asset" "$repo/releases/latest/download/$asset"
+  if [[ ! -v CHENGYI_PACKAGE_SHA256 ]]; then
+    curl -q -fsSL --proto '=https' -o SHA256SUMS "$repo/releases/latest/download/SHA256SUMS"
+    CHENGYI_PACKAGE_SHA256=$(awk -v name="$asset" 'NF == 2 && $2 == name {print $1}' SHA256SUMS)
+  fi
+  [[ $CHENGYI_PACKAGE_SHA256 =~ ^[[:xdigit:]]{64}$ ]] || { echo "SHA-256 格式錯誤" >&2; exit 1; }
+  printf '%s  %s\n' "$CHENGYI_PACKAGE_SHA256" "$asset" | sha256sum -c -
+  pkg=$PWD/$asset
 fi
 sudo pacman -U --noconfirm "$pkg"
 
