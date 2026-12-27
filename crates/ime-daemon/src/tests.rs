@@ -490,6 +490,11 @@ fn learned_words_are_usable_right_after_learning() {
     wait_for(&shared, "su3cl3", "你好");
     let effects = {
         let mut e = lock(&shared.engine);
+        e.handle(ShellMsg::FocusIn {
+            ctx: 1,
+            program: "kate".into(),
+            caps: 0,
+        });
         for c in "su3cl3".chars() {
             e.handle(ShellMsg::Key {
                 ctx: 1,
@@ -1027,4 +1032,71 @@ fn plugin_words_reload_when_a_plugin_is_added_on_disk() {
             abbrevs: 0,
         }])
     );
+}
+
+#[test]
+fn evicted_terminal_stays_out_of_persistent_history_until_focus_returns() {
+    let (shared, _worker) = shared();
+    let dir = TempDir::new();
+    let path = dir.0.join("h.log");
+    let mut rec = recorder_at(path.clone()).unwrap();
+    let mut engine = lock(&shared.engine);
+    let focus = |engine: &mut Engine, ctx, program: &str| {
+        engine.handle(ShellMsg::FocusIn {
+            ctx,
+            program: program.into(),
+            caps: 0,
+        });
+    };
+    focus(&mut engine, 1, "kitty");
+    for ctx in 2..=EngineConfig::default().max_contexts as u64 + 1 {
+        focus(&mut engine, ctx, "editor");
+    }
+    let mut commit = |engine: &mut Engine| {
+        for ch in "su3cl3".chars() {
+            engine.handle(ShellMsg::Key {
+                ctx: 1,
+                key: KeyEvent::char(ch),
+            });
+        }
+        let r = engine.handle(ShellMsg::Key {
+            ctx: 1,
+            key: KeyEvent::named(NamedKey::Enter),
+        });
+        assert!(r.actions.contains(&Action::Commit("你好".into())));
+        for (event, record) in engine.take_effects().into_iter().filter_map(to_event) {
+            rec.record(&event, record).unwrap();
+        }
+    };
+    commit(&mut engine);
+    assert!(
+        recorder_at(path.clone())
+            .unwrap()
+            .sentences()
+            .unwrap()
+            .is_empty()
+    );
+    focus(&mut engine, 1, "editor");
+    commit(&mut engine);
+    assert_eq!(recorder_at(path).unwrap().sentences().unwrap(), ["你好"]);
+}
+
+#[test]
+fn private_events_are_discarded_before_queueing() {
+    let (mut shared, _worker) = shared();
+    let (tx, rx) = mpsc::channel();
+    Arc::get_mut(&mut shared).unwrap().history = Some(tx);
+    let events = [false, true].map(|record| Effect::Committed {
+        ctx: 1,
+        program: "test".into(),
+        text: "測試".into(),
+        words: vec!["測試".into()],
+        record,
+    });
+    dispatch(&shared, Vec::from(events));
+    assert!(matches!(
+        rx.try_recv(),
+        Ok(HistoryMsg::Effect(Effect::Committed { record: true, .. }))
+    ));
+    assert!(rx.try_recv().is_err());
 }

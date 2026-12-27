@@ -165,6 +165,9 @@ const WORD_ATTENTION: f32 = 0.5;
 const WORD_TAIL_SEGMENTS: usize = 3;
 const PREEDIT_CHARS: usize = 20;
 const KEYS_PER_PREEDIT_CHAR: usize = 5;
+// Allow a word to be inserted at the start of a full composition without
+// committing through the cursor. Keep a finite bound even for repeated Home.
+const INSERT_RESERVE: usize = 32;
 
 fn rejected(reverted: &HashMap<(String, String), u32>, original: &str, corrected: &str) -> bool {
     reverted
@@ -383,6 +386,9 @@ impl Engine {
         let dc = &self.cfg.decode;
         let tick = self.tick;
         self.ctxs.entry(ctx).or_insert_with(|| CtxState {
+            // Keys can arrive without FocusIn after eviction or a reconnect.
+            // Allow composition but never infer permission to learn.
+            caps: caps::SENSITIVE,
             context: ContextBuffer::new(cc),
             decoder: Decoder::new(dc.clone()),
             last_used: tick,
@@ -398,25 +404,38 @@ impl Engine {
         }
         match msg {
             ShellMsg::FocusIn { ctx, program, caps } => {
+                let caps = caps | privacy::caps_for(&program);
+                let private = caps::PASSWORD | caps::SENSITIVE | caps::TERMINAL;
+                if self
+                    .ctxs
+                    .get(&ctx)
+                    .is_some_and(|s| s.program != program || (s.caps ^ caps) & private != 0)
+                {
+                    // A reused input context must not carry text across trust boundaries.
+                    self.ctxs.remove(&ctx);
+                }
                 let s = self.state_mut(ctx);
-                s.caps = caps | privacy::caps_for(&program);
+                s.caps = caps;
                 s.program = program;
                 self.prime(ctx);
                 pass_with(self.render(ctx))
             }
             ShellMsg::FocusOut { ctx } => {
-                if self.ctxs.get(&ctx).is_some_and(|s| !s.raw.is_empty()) {
-                    pass_with(self.commit(ctx, None))
+                let actions = if self.ctxs.get(&ctx).is_some_and(|s| !s.raw.is_empty()) {
+                    self.commit(ctx, None)
                 } else {
-                    pass()
-                }
+                    vec![]
+                };
+                // Release surrounding text, decoder caches and partial predictions together.
+                self.ctxs.remove(&ctx);
+                pass_with(actions)
             }
             ShellMsg::Destroy { ctx } => {
                 self.ctxs.remove(&ctx);
                 pass()
             }
             ShellMsg::Surrounding { ctx, text, cursor } => {
-                if let Some(s) = self.ctxs.get_mut(&ctx) {
+                if let Some(s) = self.ctxs.get_mut(&ctx).filter(|s| s.record()) {
                     let end = text.floor_char_boundary(cursor as usize);
                     let chars = text[..end].chars().count();
                     s.context.set_surrounding(&text, chars);
@@ -507,12 +526,7 @@ impl Engine {
             if empty {
                 return eat(self.commit(ctx, Some(p.to_string())));
             }
-            s.insert_key(RawKey {
-                ch: p,
-                hint: LangHint::Auto,
-            });
-            s.last_auto = None;
-            return eat(self.typed(ctx));
+            return self.insert(ctx, RawKey::new(p));
         }
         if key.mods & (mods::CTRL | mods::ALT | mods::SUPER) != 0 {
             return if empty {
@@ -611,25 +625,40 @@ impl Engine {
             return pass();
         }
 
-        let s = self.ctxs.get_mut(&ctx).unwrap();
         let hint = if c.is_ascii_uppercase() {
             LangHint::En
         } else {
             LangHint::Auto
         };
-        s.insert_key(RawKey { ch: c, hint });
-        s.last_auto = None;
-        eat(self.typed(ctx))
+        self.insert(ctx, RawKey { ch: c, hint })
     }
 
-    fn typed(&mut self, ctx: CtxId) -> Vec<Action> {
-        let max_chars = self.cfg.preedit_chars;
-        let max_keys = self.cfg.max_raw_keys.max(max_chars * KEYS_PER_PREEDIT_CHAR);
+    fn insert(&mut self, ctx: CtxId, key: RawKey) -> Response {
+        let max_keys = self
+            .cfg
+            .max_raw_keys
+            .max(self.cfg.preedit_chars.saturating_mul(KEYS_PER_PREEDIT_CHAR));
+        let s = self.ctxs.get_mut(&ctx).unwrap();
+        if !s.at_end() && s.raw.len() >= max_keys.saturating_add(INSERT_RESERVE) {
+            return eat(vec![Action::Notice(
+                "組字已滿，請先按 Enter 送出文字或刪除部分內容".into(),
+            )]);
+        }
+        s.insert_key(key);
+        s.last_auto = None;
+        eat(self.typed(ctx, max_keys))
+    }
+
+    fn typed(&mut self, ctx: CtxId, max_keys: usize) -> Vec<Action> {
         let s = self.ctxs.get_mut(&ctx).unwrap();
         Self::recompute(s, &*self.keymap, &*self.lex, &self.en, &self.cfg.costs);
+        if !s.at_end() {
+            return self.refresh(ctx, false);
+        }
         let mut cut = None;
-        if max_chars > 0 && s.at_end() && width(s, &s.segments) > 2 * max_chars {
-            cut = slide_cut(s, |rest| width(s, rest) <= 2 * max_chars);
+        let limit = self.cfg.preedit_chars.saturating_mul(2);
+        if limit > 0 && width(s, &s.segments) > limit {
+            cut = slide_cut(s, |rest| width(s, rest) <= limit);
         }
         if cut.is_none() && s.raw.len() > max_keys {
             cut = slide_cut(s, |rest| {
@@ -933,7 +962,7 @@ impl Engine {
         s.cand = None;
         s.last_auto = None;
         let zhuyin = s.zhuyin_of(&c.raw);
-        if !zhuyin.is_empty() && !is_zhuyin_text(&c.text) {
+        if c.syllables > 0 && !zhuyin.is_empty() && !is_zhuyin_text(&c.text) {
             let (program, record) = s.meta();
             self.effects.push(Effect::CandidateChosen {
                 ctx,
@@ -1036,6 +1065,7 @@ impl Engine {
         s.job_alts.clear();
         s.refined = 0;
         s.ghost = None;
+        s.local_ghost = false;
         if recompute {
             Self::recompute(s, &*self.keymap, &*self.lex, &self.en, &self.cfg.costs);
         }
@@ -1044,6 +1074,7 @@ impl Engine {
             if wants_prediction {
                 let history = self.cfg.enable_llm.then_some(&*self.phrases);
                 s.ghost = Self::phrase_prediction(s, &self.plugin_phrases, history);
+                s.local_ghost = s.ghost.is_some();
                 s.ghost_breaks.clear();
             }
             if self.cfg.enable_llm {
@@ -1522,7 +1553,6 @@ impl Engine {
                 edited = true;
             }
         }
-        let mut local_prediction = false;
         if edited {
             Self::recompute(s, &*self.keymap, &*self.lex, &self.en, &self.cfg.costs);
             s.ghost = if Self::wants_prediction(s) {
@@ -1531,9 +1561,10 @@ impl Engine {
                 None
             };
             s.ghost_breaks.clear();
-            local_prediction = s.ghost.is_some();
+            s.local_ghost = s.ghost.is_some();
         }
-        if !local_prediction
+        // The worker may deliver the correction and continuation separately.
+        if !s.local_ghost
             && s.at_end()
             && let Some(raw) = res.ghost
             && let ghost = raw.chars().filter(|c| !c.is_control()).collect::<String>()
@@ -1556,7 +1587,7 @@ impl Engine {
             self.effects.push(Effect::PrepareLlm(LlmRequest {
                 ctx: res.ctx,
                 generation: s.generation,
-                prediction: !local_prediction,
+                prediction: !s.local_ghost,
                 completion: false,
             }));
         }
@@ -1774,6 +1805,7 @@ impl Engine {
         s.segments.clear();
         s.cand = None;
         s.ghost = None;
+        s.local_ghost = false;
         s.last_auto = None;
         s.job_alts.clear();
         s.generation += 1;

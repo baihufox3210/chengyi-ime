@@ -144,6 +144,7 @@ void ImeSession::pickCandidate(int index) {
 }
 
 void ImeSession::setSurrounding(const QString &text, int cursorChars) {
+    if (!focused_) return;
     const QByteArray utf8 = text.toUtf8();
     const int bytes = text.left(cursorChars).toUtf8().size();
     ime_surrounding(client_, kCtx, utf8.constData(), static_cast<uint32_t>(bytes));

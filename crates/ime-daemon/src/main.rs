@@ -706,6 +706,12 @@ fn dispatch(shared: &Arc<Shared>, effects: Vec<Effect>) {
                         lock(&shared.engine).install_llm(prepared)
                     });
             }
+            // Private text must not linger in the asynchronous history queue.
+            Effect::Committed { record: false, .. }
+            | Effect::CandidateChosen { record: false, .. }
+            | Effect::AutoCorrectionReverted { record: false, .. }
+            | Effect::LangToggled { record: false, .. }
+            | Effect::WordLearned { record: false, .. } => {}
             other => {
                 if let Some(tx) = &shared.history {
                     tx.send(HistoryMsg::Effect(other)).ok();
@@ -744,6 +750,8 @@ fn serve(shared: &Arc<Shared>, stream: transport::Stream) -> io::Result<()> {
                 .or_insert_with(|| shared.next_ctx.fetch_add(1, Ordering::Relaxed));
             *msg.ctx_mut() = ctx;
             if matches!(msg, ShellMsg::FocusIn { .. }) {
+                // Capability changes can reuse an active context without FocusOut.
+                shared.predictor.cancel(ctx);
                 reload_settings(shared);
                 reload_plugins(shared);
                 sync_llm(shared);

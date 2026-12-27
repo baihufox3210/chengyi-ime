@@ -2523,3 +2523,205 @@ fn symbol_palettes_open_without_typing_and_commit_from_any_page() {
         [second_page_start]
     );
 }
+
+#[test]
+fn review_sensitive_context_must_not_prime_on_refocus() {
+    let mut e = engine();
+    focus(&mut e, caps::SENSITIVE);
+    type_str(&mut e, "su3");
+    named(&mut e, NamedKey::Enter);
+    assert_eq!(committed(&mut e), [(vec!["你".to_string()], false)]);
+    e.handle(ShellMsg::FocusOut { ctx: CTX });
+    focus(&mut e, 0);
+    assert!(
+        !e.take_effects()
+            .iter()
+            .any(|f| matches!(f, Effect::Llm(j) if j.context.contains('你')))
+    );
+}
+
+#[test]
+fn review_eviction_must_not_enable_learning() {
+    let mut e = engine_with(
+        LEX,
+        EngineConfig {
+            max_contexts: 1,
+            ..Default::default()
+        },
+    );
+    focus(&mut e, caps::SENSITIVE);
+    e.handle(ShellMsg::FocusIn {
+        ctx: 2,
+        program: "test".into(),
+        caps: 0,
+    });
+    type_str(&mut e, "su3");
+    named(&mut e, NamedKey::Enter);
+    assert!(!committed(&mut e).iter().any(|(_, record)| *record));
+}
+
+#[test]
+fn review_focus_out_discards_partial_ghost() {
+    let mut e = engine();
+    with_ghost(&mut e, "明天去吃飯", vec![2, 3]);
+    assert_eq!(commits(&shift_right(&mut e)), ["你明天"]);
+    e.handle(ShellMsg::FocusOut { ctx: CTX });
+    focus(&mut e, caps::SENSITIVE);
+    assert!(commits(&named(&mut e, NamedKey::Tab)).is_empty());
+}
+
+#[test]
+fn review_pending_english_does_not_learn_zhuyin() {
+    let mut e = engine_en();
+    type_str(&mut e, "hel");
+    named(&mut e, NamedKey::Down);
+    press(&mut e, KeyEvent::char('2'));
+    assert_eq!(e.composition(CTX), "hello");
+    assert!(
+        !e.take_effects()
+            .iter()
+            .any(|f| matches!(f, Effect::CandidateChosen { record: true, .. }))
+    );
+}
+
+#[test]
+fn review_macro_does_not_learn_zhuyin() {
+    let mut e = engine();
+    e.set_abbrevs(crate::abbrev::AbbrevTable::new([(
+        "su".into(),
+        "example".into(),
+    )]));
+    type_str(&mut e, "su");
+    named(&mut e, NamedKey::Down);
+    press(&mut e, KeyEvent::char('1'));
+    assert_eq!(e.composition(CTX), "example");
+    assert!(
+        !e.take_effects()
+            .iter()
+            .any(|f| matches!(f, Effect::CandidateChosen { record: true, .. }))
+    );
+}
+
+#[test]
+fn review_home_edit_never_commits_pending_key() {
+    let mut e = engine_with(
+        LEX,
+        EngineConfig {
+            preedit_chars: 0,
+            ..Default::default()
+        },
+    );
+    type_str(&mut e, &"su3cl3".repeat(13));
+    type_str(&mut e, "su");
+    named(&mut e, NamedKey::Home);
+    let r = press(&mut e, KeyEvent::char('c'));
+    assert!(!commits(&r).contains(&"c"));
+}
+
+#[test]
+fn review_inactive_surrounding_does_not_prime() {
+    let mut e = engine();
+    e.handle(ShellMsg::FocusOut { ctx: CTX });
+    e.take_effects();
+    e.handle(ShellMsg::Surrounding {
+        ctx: CTX,
+        text: "測試".to_owned(),
+        cursor: 6,
+    });
+    assert!(!e.take_effects().iter().any(|f| matches!(f, Effect::Llm(_))));
+}
+
+#[test]
+fn review_split_and_merged_predictions_agree() {
+    fn accept(split: bool) -> String {
+        let mut e = engine_with(LEX_SPLIT, EngineConfig::default());
+        e.set_plugin_phrases(PhraseBook::new(&["妳好朋友"]));
+        type_str(&mut e, "su3cl3");
+        let job = last_job(&mut e);
+        assert!(job.want_prediction);
+        let best = job.candidates.iter().position(|c| c == "妳好").unwrap();
+        let mut result = LlmResult {
+            best: Some(best),
+            ..LlmResult::empty(&job)
+        };
+        if split {
+            e.apply_llm(result);
+            result = LlmResult::empty(&job);
+        }
+        result.ghost = Some("同學".into());
+        e.apply_llm(result);
+        commits(&named(&mut e, NamedKey::Tab))[0].to_owned()
+    }
+    assert_eq!(accept(true), accept(false));
+}
+
+#[test]
+fn changing_privacy_without_focus_out_discards_old_jobs_and_text() {
+    let mut e = engine();
+    type_str(&mut e, "su3");
+    let job = last_job(&mut e);
+    focus(&mut e, caps::SENSITIVE);
+    assert!(e.composition(CTX).is_empty());
+    surrounding(&mut e, "private");
+    assert!(e.ctxs[&CTX].context.text().is_empty());
+    focus(&mut e, 0);
+    assert!(e.take_effects().is_empty());
+    type_str(&mut e, "cl3");
+    assert!(
+        e.apply_llm(LlmResult {
+            ghost: Some("過期".into()),
+            ..LlmResult::empty(&job)
+        })
+        .is_none()
+    );
+    assert_eq!(e.composition(CTX), "好");
+}
+
+#[test]
+fn focus_out_commits_once_and_drops_cached_text() {
+    let mut e = engine();
+    type_str(&mut e, "su3");
+    let out = ShellMsg::FocusOut { ctx: CTX };
+    assert_eq!(commits(&e.handle(out.clone())), ["你"]);
+    assert!(commits(&e.handle(out)).is_empty());
+    assert!(!e.ctxs.contains_key(&CTX));
+}
+
+#[test]
+fn full_composition_home_edit_preserves_syllables_and_bounds_growth() {
+    let mut e = engine_with(
+        LEX,
+        EngineConfig {
+            preedit_chars: 0,
+            ..Default::default()
+        },
+    );
+    type_str(&mut e, &"su3cl3".repeat(13));
+    type_str(&mut e, "su");
+    named(&mut e, NamedKey::Home);
+    type_str(&mut e, "cl3");
+    assert!(e.composition(CTX).starts_with("好你好"));
+    type_str(&mut e, &"s".repeat(INSERT_RESERVE - 3));
+    let before = e.composition(CTX);
+    let full = press(&mut e, KeyEvent::char('c'));
+    assert!(full.actions.iter().any(|a| matches!(a, Action::Notice(_))));
+    assert_eq!(e.composition(CTX), before);
+    assert_eq!(e.ctxs[&CTX].raw.len(), 80 + INSERT_RESERVE);
+}
+
+#[test]
+fn expanded_paragraph_skips_spelling_corrections() {
+    let mut e = engine_en();
+    let paragraph = "one two ".repeat(720);
+    e.set_abbrevs(crate::abbrev::AbbrevTable::new([(
+        "omw".into(),
+        paragraph.clone(),
+    )]));
+    type_str(&mut e, "omw");
+    named(&mut e, NamedKey::Down);
+    named(&mut e, NamedKey::Enter);
+    assert_eq!(e.composition(CTX), paragraph);
+    assert!(e.ctxs[&CTX].en_word(|_| true).is_none());
+    named(&mut e, NamedKey::Down);
+    assert_eq!(e.composition(CTX), paragraph);
+}

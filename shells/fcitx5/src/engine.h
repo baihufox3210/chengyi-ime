@@ -65,6 +65,8 @@ private:
     std::map<fcitx::ICUUID, uint64_t> ids_;
     std::unordered_map<uint64_t, fcitx::ICUUID> uuids_;
 
+    std::unordered_map<uint64_t, uint32_t> activeCaps_;
+
     fcitx::Text preedit_;
     uint32_t preeditCursor_ = 0;
     bool symbolPicker_ = false;

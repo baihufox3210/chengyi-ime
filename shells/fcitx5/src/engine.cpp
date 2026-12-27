@@ -215,6 +215,20 @@ ChengyiImeEngine::ChengyiImeEngine(fcitx::Instance *instance)
             auto *ic = static_cast<fcitx::InputContextEvent &>(e).inputContext();
             if (auto id = knownId(ic)) sendSurrounding(ic, *id);
         }));
+    watchers_.emplace_back(instance_->watchEvent(
+        fcitx::EventType::InputContextCapabilityChanged, fcitx::EventWatcherPhase::Default,
+        [this](fcitx::Event &e) {
+            auto *ic = static_cast<fcitx::InputContextEvent &>(e).inputContext();
+            auto id = knownId(ic);
+            if (!id || !activeCaps_.contains(*id)) return;
+            const auto caps = capsOf(ic);
+            constexpr uint32_t privacy = IME_CAP_PASSWORD | IME_CAP_SENSITIVE | IME_CAP_TERMINAL;
+            if (((activeCaps_.at(*id) ^ caps) & privacy) == 0) return;
+            activeCaps_[*id] = caps;
+            ime_focus_in(client_, *id, ic->program().c_str(), caps);
+            apply();
+            watchFd();
+        }));
     watchFd();
 }
 
@@ -280,6 +294,7 @@ std::optional<uint64_t> ChengyiImeEngine::knownId(fcitx::InputContext *ic) const
 void ChengyiImeEngine::forget(fcitx::InputContext *ic) {
     auto it = ids_.find(ic->uuid());
     if (it == ids_.end()) return;
+    activeCaps_.erase(it->second);
     uuids_.erase(it->second);
     ids_.erase(it);
 }
@@ -291,7 +306,7 @@ fcitx::InputContext *ChengyiImeEngine::find(uint64_t id) {
 }
 
 void ChengyiImeEngine::sendSurrounding(fcitx::InputContext *ic, uint64_t id) {
-    if (isPrivate(ic) || !ic->capabilityFlags().test(fcitx::CapabilityFlag::SurroundingText)) return;
+    if (!activeCaps_.contains(id) || isPrivate(ic) || !ic->capabilityFlags().test(fcitx::CapabilityFlag::SurroundingText)) return;
     const auto &st = ic->surroundingText();
     if (!st.isValid()) return;
     ime_surrounding(client_, id, st.text().c_str(), charsToBytes(st.text(), st.cursor()));
@@ -301,7 +316,8 @@ void ChengyiImeEngine::sendSurrounding(fcitx::InputContext *ic, uint64_t id) {
 void ChengyiImeEngine::activate(const fcitx::InputMethodEntry &, fcitx::InputContextEvent &event) {
     auto *ic = event.inputContext();
     uint64_t id = idFor(ic);
-    ime_focus_in(client_, id, ic->program().c_str(), capsOf(ic));
+    activeCaps_[id] = capsOf(ic);
+    ime_focus_in(client_, id, ic->program().c_str(), activeCaps_.at(id));
     sendSurrounding(ic, id);
     apply();
     watchFd();
@@ -310,6 +326,7 @@ void ChengyiImeEngine::activate(const fcitx::InputMethodEntry &, fcitx::InputCon
 void ChengyiImeEngine::deactivate(const fcitx::InputMethodEntry &, fcitx::InputContextEvent &event) {
     auto *ic = event.inputContext();
     if (auto id = knownId(ic)) {
+        activeCaps_.erase(*id);
         ime_focus_out(client_, *id);
         apply();
     }
@@ -346,6 +363,8 @@ void ChengyiImeEngine::keyEvent(const fcitx::InputMethodEntry &, fcitx::KeyEvent
 }
 
 void ChengyiImeEngine::selectCandidate(fcitx::InputContext *ic, int index) {
+    auto id = knownId(ic);
+    if (!id || !activeCaps_.contains(*id) || isPassword(ic)) return;
     if (index == kPreviousPage || index == kNextPage) {
         ime_key(client_, idFor(ic), 0, index == kPreviousPage ? IME_KEY_PAGE_UP : IME_KEY_PAGE_DOWN, 0);
     } else if (index >= 0 && index < kGridPageSize && symbolPicker_ && std::getenv("CHENGYI_SYMBOL_GRID")) {

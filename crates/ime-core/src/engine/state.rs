@@ -53,6 +53,7 @@ pub(super) struct CtxState {
     pub(super) agreements: Vec<Agreement>,
     pub(super) generation: u64,
     pub(super) ghost: Option<String>,
+    pub(super) local_ghost: bool,
     pub(super) ghost_breaks: Vec<usize>,
     pub(super) cand: Option<CandMode>,
     pub(super) context: ContextBuffer,
@@ -367,7 +368,13 @@ impl CtxState {
 
     pub(super) fn en_word(&self, at: impl Fn(&Segment) -> bool) -> Option<&Segment> {
         self.segments.iter().find(|g| {
-            g.kind == SegKind::En && g.text.chars().any(|c| c.is_ascii_alphabetic()) && at(g)
+            // Macros share the English segment representation but may contain
+            // entire paragraphs. Only run spelling edits on individual words.
+            g.kind == SegKind::En
+                && at(g)
+                && g.text.len() <= Costs::default().max_en_word
+                && g.text.chars().all(|c| c.is_ascii_alphabetic() || c == '\'')
+                && g.text.chars().any(|c| c.is_ascii_alphabetic())
         })
     }
 
