@@ -31,6 +31,7 @@ No mode switch. Nothing leaves your computer.</p>
 - **No mode switch.** Type `hello su3cl3` and get "hello 你好". English and Dachen Zhuyin are told apart key by key.
 - **Whole-sentence conversion** from word frequencies, word pairs and the text around the cursor.
 - **On-device language model** (optional, llama.cpp). It refines character choices, can fix English word choices in context and shows likely continuations as gray ghost text.
+- **Type it the way you say it.** 播放 works as ㄅㄛ or ㄅㄛˋ, 暫時 as ㄗㄢˋ or ㄓㄢˋ, 氣氛 as ㄈㄣ or ㄈㄣˋ.
 - **Follows the text before the cursor.** It prefers the names, 她 or 他, and 台 or 臺 you have just used.
 - **Forgiving.** Wrong tones, adjacent-key slips and one extra or missing key are recovered.
 - **Learns from you.** Chosen words, word pairs and new words such as names. History is encrypted, kept 180 days, and never recorded in password fields or terminals.

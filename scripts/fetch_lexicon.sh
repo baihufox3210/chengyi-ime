@@ -93,6 +93,10 @@ if [[ -z $plain && ( -z $offline || -f $offline/$MOE_ZIP || -f $offline/$MOE_LIC
 else
     mv "$tmp/lexicon-base.tsv" "$tmp/lexicon.tsv"
 fi
+if [[ -z $plain ]]; then
+    python3 -I "$here/add_spoken.py" "$tmp/lexicon.tsv" "$here/../data/zh/spoken-readings.tsv" >"$tmp/spoken.tsv"
+    cat "$tmp/spoken.tsv" >>"$tmp/lexicon.tsv"
+fi
 install -m 644 "$tmp/lexicon.tsv" "$dest/lexicon.tsv"
 install -m 644 "$tmp/english.txt" "$dest/english.txt"
 echo "已安裝 $dest/lexicon.tsv 與 $dest/english.txt" >&2
