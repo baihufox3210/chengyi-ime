@@ -1,0 +1,65 @@
+# 語法規則（data/zh/grammar.txt）：動詞與受詞、動詞位置、算式與句尾，以及不能誤判的反例。
+# 動詞看受詞，中間隔幾個字也算；受詞在前面也算
+1; ji31i u vu84nj04w.6	幫我剝一下蒜頭
+yji6wu0 g942k7au061o4c96ao6g. 	昨天曬的棉被還沒收
+su3y94xk7vul3c96ao6u.3	你載了小孩沒有
+vu8410 c.4ji3y94wj/6g4fm4t z04	下班後我載同事去吃飯
+au/6wu0 y94ji3a8 fm4u m04	明天載我媽去醫院
+gjp4xj4y94w8 u t/6	順路載他一程
+cji42l4xk7wj/ 5 ji3u g/ 	貨到了通知我一聲
+gj 1l cp35j/41; ji31o4	書包很重幫我背
+m3n03j;4y94ej/ tk g;4	雨傘忘在公車上
+yji4u,4dk3u3j03u wu0 rul a87	作業可以晚一天交嗎
+bk4gjo3u3ru/ 2l4cl3xk7	熱水已經倒好了
+1; ji3ru4u vu84au/6vup4qu04	幫我寄一下明信片
+ji3fm4cjo4ek4dj03	我去匯個款
+yji6wu0 cjo42k7fu06	昨天匯的錢
+183up xu;42ul4vul3u 2u03	把音量調小一點
+ji3vu;3u;3u 5 al 	我想養一隻貓
+1; ji329410 	幫我代班
+ru4y941p3y7g;4	記在本子上
+# 動詞的位置不能放別的字，受詞沒列過也一樣
+5k4vu, c931l4g4go6n 2k7	這些海報是誰撕的
+go6t8 xk7ji32k7vu ej03	誰插了我的吸管
+go6t9 xk7ji32k71l eji3	誰拆了我的包裹
+1j4ul4j;4ru4nji3ap6	不要忘記鎖門
+# 位置、車輛、句尾
+ul4yji4ru3cl4ej/ tk 	要坐幾號公車
+dk3u3yji4su3ek61u4a87	可以坐你隔壁嗎
+j03c96ao6vu3	碗還沒洗
+s84wu0 ji31j6y94	那天我不在
+ru.42k71j4ul42u. 	舊的不要丟
+n ru y94vu84cji4	司機在下貨
+# 算式與清單
+u ru8 u g42ji gl3	一加一是多少
+-4g6n4t/6-4g6n42/3m62ji gl3	二十四乘二十四等於多少
+ru8 5k4ek7vu;4aj42l4fu/ 20 	加這個項目到清單
+1i ji3wu/ yjo42ji 2k7ek fm3	播我聽最多的歌曲
+g. vup 2k72u04y3u.6ru04	收新的電子郵件
+ru04xu4u ek7vup 2k7ji3294rul32k75;420 fu/ 20 	建立一個新的我待繳的帳單清單
+vu;4ji3aul6gj4u ek7fu.62k7u;4y7	向我描述一個球的樣子
+04y042u/4m,4ru8 zp vu;3	按讚訂閱加分享
+n4zj6fu41l4xk7	伺服器爆了
+# 反例：樣子相近，但不是這個動詞
+y94w8 ru8 t z04	在他家吃飯
+y94ji3d04x96	在我看來
+y94ji3cjo6ru8 2k7xj4g;4	在我回家的路上
+y94w8 fm4g45 c.4	在他去世之後
+vu0 2l4ru8 u.6504	先到加油站
+ji3vu;3wu/ 1i4dk4	我想聽播客
+wul6xu;4dk4wu/ 2k72/ ej; 	調亮客廳的燈光
+jo4xk7vul3c96	為了小孩
+yji4fu06au04s84u wu6	做前面那一題
+ji3ap7ul4yji4cl3z;62l4hji4g 	我們要做好防盜措施
+u ru8 j3vu/ ru6z042u04	一家五星級飯店
+gj g;4ru4y94	書上記載
+ep rm41l4y94	根據報載
+ji3y945l3ul4g7	我在找鑰匙
+w8 1p3x96y94rul gj 	他本來在教書
+y4hj/6zj4aj3y94u h4u4j94n;4g/ c.4	自從父母在一次意外喪生後
+5j/4ul42k7g4	重要的是
+ul4t xk7h965 2l4	要吃了才知道
+rul w8 gj4vm,6	教他數學
+5k4ek704ru045/4rm41j4yj6	這個案件證據不足
+h96s/6u.3nji3g. cji4	才能有所收穫
+w8 m/4rul 294183ej/ dk41ul3wu, y94fu;61u4g;4	他用膠帶把功課表貼在牆壁上

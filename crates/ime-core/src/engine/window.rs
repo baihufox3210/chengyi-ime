@@ -52,6 +52,7 @@ pub(super) fn window_edits(s: &CtxState, lex: &dyn Lexicon, parts: &[String]) ->
             && !fixed_word(s, g)
             && !lex.is_user_word(&g.text, &g.syllables)
     };
+    let displayed = characters(segs, &s.spans);
     let mut out: Vec<WindowEdit> = Vec::new();
     for i in 0..segs.len() {
         let mut ends = Vec::new();
@@ -118,7 +119,21 @@ pub(super) fn window_edits(s: &CtxState, lex: &dyn Lexicon, parts: &[String]) ->
                 })
                 .collect();
             let mut shapes: Vec<(Vec<usize>, f32, usize)> = Vec::new();
-            for (cost, path) in paths {
+            let mut ranked: Vec<(f32, Vec<Segment>)> = paths
+                .into_iter()
+                .map(|(cost, path)| {
+                    let delta = match floor {
+                        Some(f) if faithful(&path) => cost - f,
+                        _ => cost - base,
+                    };
+                    let chars = characters(&path, &s.spans);
+                    (delta - preference(&s.agreements, &displayed, &chars), path)
+                })
+                .collect();
+            if !s.agreements.is_empty() {
+                ranked.sort_by(|a, b| a.0.total_cmp(&b.0));
+            }
+            for (delta, path) in ranked {
                 if preferred
                     .iter()
                     .any(|o| !path.iter().any(|g| g.raw == o.raw && g.text == o.text))
@@ -126,10 +141,6 @@ pub(super) fn window_edits(s: &CtxState, lex: &dyn Lexicon, parts: &[String]) ->
                     continue;
                 }
                 let alt: String = path.iter().map(|g| g.text.as_str()).collect();
-                let delta = match floor {
-                    Some(f) if faithful(&path) => cost - f,
-                    _ => cost - base,
-                };
                 if alt == shown
                     || delta > WINDOW_MAX_DELTA
                     || lex.preferred_spelling(&alt) == Some(shown.as_str())

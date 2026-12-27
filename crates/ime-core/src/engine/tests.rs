@@ -876,6 +876,29 @@ fn llm_jobs_carry_rising_decoder_costs() {
     assert!(costs.windows(2).all(|w| w[0] <= w[1]));
 }
 
+#[test]
+fn llm_costs_count_the_sentence_pattern() {
+    let words =
+        "我\tㄨㄛˇ\t900\n幫\tㄅㄤ\t500\n撥\tㄅㄛ\t90\n剝\tㄅㄛ\t60\n蒜頭\tㄙㄨㄢˋ ㄊㄡˊ\t50\n";
+    let cost = |grammar: bool| {
+        let base = EngineConfig::default();
+        let decode = DecodeConfig {
+            grammar,
+            ..base.decode.clone()
+        };
+        let mut e = engine_with(words, EngineConfig { decode, ..base });
+        type_str(&mut e, "1; ji31i nj04w.6");
+        let job = last_job(&mut e);
+        let of = |text: &str| {
+            let i = job.candidates.iter().position(|c| c == text);
+            job.costs[i.unwrap_or_else(|| panic!("{text}: {:?}", job.candidates))].unwrap()
+        };
+        of("幫我撥蒜頭") - of("幫我剝蒜頭")
+    };
+    assert!(cost(false) < 0.0);
+    assert!(cost(true) > 5.0);
+}
+
 const LEX_CROWD: &str = "舊址\tㄐㄧㄡˋ ㄓˇ\t50\n就\tㄐㄧㄡˋ\t10\n舊\tㄐㄧㄡˋ\t5\n只\tㄓˇ\t10\n址\tㄓˇ\t1\n計\tㄐㄧˋ\t10\n技\tㄐㄧˋ\t10\n際\tㄐㄧˋ\t10\n記\tㄐㄧˋ\t10\n紀\tㄐㄧˋ\t10\n季\tㄐㄧˋ\t10\n寄\tㄐㄧˋ\t10\n劑\tㄐㄧˋ\t10\n";
 
 #[test]
@@ -1319,7 +1342,13 @@ fn bigram_engine(pairs: &[(&str, &str)]) -> Engine {
         Box::new(Dachen),
         Arc::new(lex),
         Arc::new(EnglishLexicon::default()),
-        EngineConfig::default(),
+        EngineConfig {
+            decode: DecodeConfig {
+                grammar: false,
+                ..EngineConfig::default().decode
+            },
+            ..EngineConfig::default()
+        },
     );
     focus(&mut e, 0);
     e

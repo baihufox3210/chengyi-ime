@@ -4,6 +4,7 @@ use crate::decoder::{
     Before, Candidate, Constraints, DecodeConfig, Decoder, Lock, SegKind, Segment,
 };
 use crate::english;
+use crate::grammar::{Agreement, characters, preference};
 use crate::keymap::{Keymap, can_start_preedit};
 use crate::lexicon::{EnglishLexicon, Lexicon, bigram_after, bigram_before, context_tail};
 use crate::llm::{CompletionHint, LlmJob, LlmResult};
@@ -336,6 +337,7 @@ impl Engine {
                 overrides: s.overrides.clone(),
                 picks: s.picks.clone(),
                 segments: s.segments.clone(),
+                agreements: s.agreements.clone(),
                 generation: s.generation,
                 context: s.context.clone(),
                 recent: Arc::clone(&s.recent),
@@ -1229,6 +1231,7 @@ impl Engine {
             before.push_str(&s.seg_text(g));
         }
         s.segments = segs;
+        s.agreements = s.decoder.agreements().to_vec();
 
         let n = s.raw.len();
         let mut inside = vec![false; n + 1];

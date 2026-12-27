@@ -50,6 +50,7 @@ pub(super) struct CtxState {
     pub(super) picks: Vec<Pick>,
     pub(super) overrides: HashMap<(usize, usize), Override>,
     pub(super) segments: Vec<Segment>,
+    pub(super) agreements: Vec<Agreement>,
     pub(super) generation: u64,
     pub(super) ghost: Option<String>,
     pub(super) ghost_breaks: Vec<usize>,

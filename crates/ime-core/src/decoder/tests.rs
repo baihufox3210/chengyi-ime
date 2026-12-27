@@ -36,9 +36,13 @@ fn assert_covers(segs: &[Segment], n: usize) {
 fn bigrams_pick_the_word_that_usually_follows() {
     let base = lex("他\tㄊㄚ\t100\n再\tㄗㄞˋ\t60\n在\tㄗㄞˋ\t50\n");
     let spans = zh_run(&["ㄊㄚ", "ㄗㄞˋ"]);
-    assert_eq!(texts(&decode(&spans, &base)), ["他", "再"]);
+    let cfg = DecodeConfig {
+        grammar: false,
+        ..DecodeConfig::default()
+    };
+    assert_eq!(texts(&decode_with(&spans, &base, &cfg)), ["他", "再"]);
     let learned = base.with_bigrams(HashMap::from([(("他".into(), "在".into()), 1.0)]));
-    let segs = decode(&spans, &learned);
+    let segs = decode_with(&spans, &learned, &cfg);
     assert_eq!(texts(&segs), ["他", "在"]);
     assert_eq!(segs[1].alternatives[..2], ["在", "再"]);
 }
