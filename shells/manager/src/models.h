@@ -1,7 +1,6 @@
 #pragma once
 
-#include <QCryptographicHash>
-#include <QFile>
+#include <memory>
 #include <QNetworkAccessManager>
 #include <QObject>
 #include <QPointer>
@@ -15,6 +14,7 @@ extern "C" {
 }
 
 class QNetworkReply;
+class ModelDownload;
 
 class Models : public QObject {
     Q_OBJECT
@@ -84,8 +84,8 @@ private:
 
     QNetworkAccessManager network_;
     QPointer<QNetworkReply> reply_;
-    QFile part_;
-    QCryptographicHash hash_{QCryptographicHash::Sha256};
+    std::unique_ptr<ModelDownload> download_;
+    bool writeFailed_ = false;
     QString downloading_;
     double progress_ = 0;
 };

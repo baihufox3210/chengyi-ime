@@ -1,4 +1,6 @@
 #include "models.h"
+#include "modeldownload.h"
+#include <QFile>
 
 #include <QDesktopServices>
 #include <QDir>
@@ -71,10 +73,6 @@ Models::~Models() {
     if (reply_) {
         reply_->disconnect(this);
         reply_->abort();
-    }
-    if (part_.isOpen()) {
-        part_.close();
-        part_.remove();
     }
     ime_client_free(client_);
 }
@@ -215,12 +213,14 @@ void Models::download(const QString &file) {
         emit failed(QStringLiteral("無法建立資料夾 %1").arg(dir));
         return;
     }
-    part_.setFileName(dir + QLatin1Char('/') + file + QStringLiteral(".part"));
-    if (!part_.open(QIODevice::WriteOnly | QIODevice::Truncate)) {
-        emit failed(QStringLiteral("無法寫入 %1").arg(part_.fileName()));
+    const QString path = QDir(dir).filePath(file);
+    download_ = std::make_unique<ModelDownload>(path, entry->size, entry->sha256);
+    if (!download_->open()) {
+        download_.reset();
+        emit failed(QStringLiteral("無法寫入 %1").arg(path));
         return;
     }
-    hash_.reset();
+    writeFailed_ = false;
     downloading_ = file;
     progress_ = 0;
     emit downloadChanged();
@@ -231,9 +231,10 @@ void Models::download(const QString &file) {
     reply_ = network_.get(request);
     const qint64 expected = entry->size;
     connect(reply_, &QNetworkReply::readyRead, this, [this] {
-        const QByteArray chunk = reply_->readAll();
-        hash_.addData(chunk);
-        part_.write(chunk);
+        if (!writeFailed_ && !download_->append(reply_->readAll())) {
+            writeFailed_ = true;
+            reply_->abort();
+        }
     });
     connect(reply_, &QNetworkReply::downloadProgress, this, [this, expected](qint64 got, qint64 total) {
         progress_ = static_cast<double>(got) / static_cast<double>(total > 0 ? total : expected);
@@ -244,35 +245,27 @@ void Models::download(const QString &file) {
 
 void Models::finishDownload() {
     if (!reply_) return;
-    const QByteArray rest = reply_->readAll();
-    hash_.addData(rest);
-    part_.write(rest);
-    part_.close();
-
     const auto error = reply_->error();
     const QString reason = reply_->errorString();
+    if (error == QNetworkReply::NoError && !writeFailed_)
+        writeFailed_ = !download_->append(reply_->readAll());
     reply_->deleteLater();
     reply_ = nullptr;
 
-    const CatalogItem *entry = byFile(downloading_);
-
-    const QString partPath = part_.fileName();
-    const QString finalPath = partPath.chopped(5);
-    if (error == QNetworkReply::OperationCanceledError) {
-        QFile::remove(partPath);
-    } else if (error != QNetworkReply::NoError) {
-        QFile::remove(partPath);
-        emit failed(QStringLiteral("下載失敗：%1").arg(reason));
-    } else if (!entry || hash_.result().toHex() != QByteArray(entry->sha256)) {
-        QFile::remove(partPath);
-        emit failed(QStringLiteral("下載的檔案校驗不符，已刪除"));
-    } else {
-        QFile::remove(finalPath);
-        if (QFile::rename(partPath, finalPath))
-            emit notice(QStringLiteral("已下載「%1」").arg(QString::fromUtf8(entry->title)));
+    if (writeFailed_) {
+        emit failed(QStringLiteral("模型寫入失敗或超過預期大小，請檢查可用空間"));
+    } else if (error == QNetworkReply::NoError) {
+        const auto *entry = byFile(downloading_);
+        if (!entry || !download_->complete())
+            emit failed(QStringLiteral("下載的檔案大小或校驗碼不符"));
+        else if (!download_->commit())
+            emit failed(QStringLiteral("無法儲存 %1").arg(downloading_));
         else
-            emit failed(QStringLiteral("無法儲存 %1").arg(finalPath));
+            emit notice(QStringLiteral("已下載「%1」").arg(QString::fromUtf8(entry->title)));
+    } else if (error != QNetworkReply::OperationCanceledError) {
+        emit failed(QStringLiteral("下載失敗：%1").arg(reason));
     }
+    download_.reset();
     stopDownload();
     scan();
 }

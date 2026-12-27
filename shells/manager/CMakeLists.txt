@@ -70,3 +70,11 @@ target_link_libraries(chengyi-ime-manager PRIVATE
 
 install(TARGETS chengyi-ime-manager RUNTIME DESTINATION "${CMAKE_INSTALL_BINDIR}")
 install(FILES chengyi-ime-manager.desktop DESTINATION "${CMAKE_INSTALL_DATADIR}/applications")
+
+if(BUILD_TESTING)
+  enable_testing()
+  add_executable(test-modeldownload tests/modeldownload.cpp)
+  target_include_directories(test-modeldownload PRIVATE src)
+  target_link_libraries(test-modeldownload PRIVATE Qt6::Core)
+  add_test(NAME modeldownload COMMAND test-modeldownload)
+endif()
