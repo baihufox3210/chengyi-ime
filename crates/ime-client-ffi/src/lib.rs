@@ -187,7 +187,7 @@ impl ImeClient {
         true
     }
 
-    fn pump(&mut self, want: Option<(u32, CtxId)>) -> io::Result<Option<bool>> {
+    fn pump(&mut self, want: Option<(u32, CtxId, bool)>) -> io::Result<Option<bool>> {
         let stream = self.stream.as_mut().ok_or(io::ErrorKind::NotConnected)?;
         let mut tmp = [0u8; 8192];
         let n = stream.read(&mut tmp)?;
@@ -207,7 +207,15 @@ impl ImeClient {
             };
             match frame {
                 Frame::Response { id, resp } => {
-                    if let Some((_, ctx)) = want.filter(|&(wanted, _)| wanted == id) {
+                    if let Some((_, ctx, boundary)) = want.filter(|&(wanted, _, _)| wanted == id) {
+                        // Pushes before this response describe the previous field.
+                        // Keep commits and notices, but never render stale composition.
+                        if boundary {
+                            self.queue.retain(|(target, action)| {
+                                *target != ctx
+                                    || matches!(action, Action::Commit(_) | Action::Notice(_))
+                            });
+                        }
                         self.queue
                             .extend(resp.actions.into_iter().map(|a| (ctx, a)));
                         found = Some(resp.handled);
@@ -226,6 +234,13 @@ impl ImeClient {
     fn exchange(&mut self, msg: ShellMsg, ctx: CtxId) -> Option<bool> {
         let id = self.next_id;
         self.next_id = self.next_id.wrapping_add(1);
+        let boundary = matches!(
+            msg,
+            ShellMsg::FocusIn { .. }
+                | ShellMsg::FocusOut { .. }
+                | ShellMsg::Reset { .. }
+                | ShellMsg::Destroy { .. }
+        );
         let frame = Frame::Request { id, msg }.encode().ok()?;
         let written = self.stream.as_mut()?.write_all(&frame);
         if written.is_err() {
@@ -244,7 +259,7 @@ impl ImeClient {
                 self.disconnect();
                 return None;
             }
-            match self.pump(Some((id, ctx))) {
+            match self.pump(Some((id, ctx, boundary))) {
                 Ok(Some(handled)) => return Some(handled),
                 Ok(None) => {}
                 Err(_) => {
@@ -300,6 +315,32 @@ impl ImeClient {
         }
     }
 
+    fn list_words(&mut self) -> Result<(u32, Vec<WordInfo>), String> {
+        let mut req = AdminReq::ListWords;
+        let mut out = Vec::new();
+        let mut expected = None;
+        loop {
+            let (total, page) = match self.admin(req)? {
+                AdminReply::Words { total, words } => (total, words),
+                AdminReply::Error(msg) => return Err(msg),
+                _ => return Err(UNEXPECTED_REPLY.to_string()),
+            };
+            // Keep the existing manager display cap even when several frames are needed.
+            let limit = (total as usize).min(ime_protocol::MAX_WORDS);
+            if expected.is_some_and(|n| n != total) || (page.is_empty() && out.len() < limit) {
+                return Err("詞表已變更或無法讀取，請重新整理".into());
+            }
+            expected = Some(total);
+            out.extend(page.into_iter().take(limit - out.len()));
+            if out.len() == limit {
+                return Ok((total, out));
+            }
+            req = AdminReq::ListWordsFrom {
+                offset: out.len() as u32,
+            };
+        }
+    }
+
     pub fn request(&mut self, msg: ShellMsg, ctx: CtxId) -> bool {
         let focusing = matches!(msg, ShellMsg::FocusIn { .. });
         match &msg {
@@ -312,7 +353,7 @@ impl ImeClient {
                     },
                 );
             }
-            ShellMsg::Destroy { .. } => {
+            ShellMsg::Destroy { .. } | ShellMsg::FocusOut { .. } => {
                 self.contexts.remove(&ctx);
             }
             _ => {}
@@ -526,8 +567,8 @@ pub unsafe extern "C" fn ime_admin_list(
         let Some(c) = (unsafe { client(c) }) else {
             return 0;
         };
-        let msg = match c.admin(AdminReq::ListWords) {
-            Ok(AdminReply::Words { total: n, words }) => {
+        let msg = match c.list_words() {
+            Ok((n, words)) => {
                 if let Some(t) = unsafe { total.as_mut() } {
                     *t = n;
                 }
@@ -544,8 +585,7 @@ pub unsafe extern "C" fn ime_admin_list(
                 }
                 return 1;
             }
-            Ok(AdminReply::Error(msg)) | Err(msg) => msg,
-            Ok(_) => UNEXPECTED_REPLY.to_string(),
+            Err(msg) => msg,
         };
         c.last_error = CString::new(msg.replace('\0', "")).unwrap_or_default();
         0

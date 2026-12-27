@@ -15,8 +15,8 @@ use ime_predictor::{
     LanguageModel, NullModel, Predictor, PredictorConfig, PredictorHandle, PredictorWorker,
 };
 use ime_protocol::{
-    Action, AdminReply, AdminReq, CtxId, Frame, MAX_WORDS, PluginInfo, ShellMsg, WordInfo, caps,
-    read_frame, write_frame,
+    Action, AdminReply, AdminReq, CtxId, Frame, PluginInfo, ShellMsg, WordInfo, caps, read_frame,
+    write_frame,
 };
 use std::collections::HashMap;
 use std::io::{self, BufReader};
@@ -577,20 +577,28 @@ fn admin(base: &MemLexicon, rec: &mut Recorder, req: AdminReq) -> (AdminReply, b
         Err(e) => (AdminReply::Error(e.to_string()), false),
     };
     match req {
-        AdminReq::ListWords => match rec.user_words() {
+        AdminReq::ListWords | AdminReq::ListWordsFrom { .. } => match rec.user_words() {
             Ok(mut words) => {
-                words.sort_by(|a, b| b.manual.cmp(&a.manual).then(b.count.cmp(&a.count)));
+                let offset = match req {
+                    AdminReq::ListWordsFrom { offset } => offset as usize,
+                    _ => 0,
+                };
+                // Stable tie breaks also matter when page requests are separate.
+                words.sort_unstable_by(|a, b| {
+                    b.manual
+                        .cmp(&a.manual)
+                        .then(b.count.cmp(&a.count))
+                        .then_with(|| a.text.cmp(&b.text))
+                        .then_with(|| a.zhuyin.cmp(&b.zhuyin))
+                });
                 let total = words.len() as u32;
-                let words = words
-                    .into_iter()
-                    .take(MAX_WORDS)
-                    .map(|w| WordInfo {
+                let words =
+                    ime_protocol::word_page(words.into_iter().skip(offset).map(|w| WordInfo {
                         zhuyin: w.zhuyin,
                         text: w.text,
                         count: w.count,
                         manual: w.manual,
-                    })
-                    .collect();
+                    }));
                 (AdminReply::Words { total, words }, false)
             }
             Err(e) => (AdminReply::Error(e.to_string()), false),

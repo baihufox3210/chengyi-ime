@@ -181,6 +181,7 @@ pub struct Response {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum AdminReq {
     ListWords,
+    ListWordsFrom { offset: u32 },
     ForgetWord { text: String },
     AddWord { zhuyin: String, text: String },
     ForgetLearned,
@@ -196,6 +197,25 @@ pub struct WordInfo {
     pub text: String,
     pub count: u32,
     pub manual: bool,
+}
+
+/// Bound a word list by both the count and encoded message size.
+/// Header: frame type, id, reply type, total and list length.
+pub fn word_page(words: impl IntoIterator<Item = WordInfo>) -> Vec<WordInfo> {
+    let mut remaining = MAX_FRAME_LEN - (1 + 4 + 1 + 4 + 4);
+    words
+        .into_iter()
+        .take(MAX_WORDS)
+        .take_while(|item| {
+            // Two length-prefixed strings, count and manual flag.
+            let bytes = 4 + item.zhuyin.len() + 4 + item.text.len() + 4 + 1;
+            if bytes > remaining {
+                return false;
+            }
+            remaining -= bytes;
+            true
+        })
+        .collect()
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -613,6 +633,10 @@ impl Frame {
                         w.str(path)?;
                     }
                     AdminReq::ListPlugins => w.u8(8),
+                    AdminReq::ListWordsFrom { offset } => {
+                        w.u8(9);
+                        w.u32(*offset);
+                    }
                 }
             }
             Frame::AdminReply { id, reply } => {
@@ -738,6 +762,7 @@ impl Frame {
                     6 => AdminReq::ModelStatus,
                     7 => AdminReq::SetModel { path: r.str()? },
                     8 => AdminReq::ListPlugins,
+                    9 => AdminReq::ListWordsFrom { offset: r.u32()? },
                     t => {
                         return Err(ProtoError::UnknownTag {
                             field: "管理指令",

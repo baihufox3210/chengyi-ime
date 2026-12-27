@@ -136,6 +136,10 @@ fn surrogate_char_rejected() {
 fn admin_frames_roundtrip() {
     let frames = vec![
         Frame::Admin {
+            id: 99,
+            req: AdminReq::ListWordsFrom { offset: 4096 },
+        },
+        Frame::Admin {
             id: 1,
             req: AdminReq::ListWords,
         },
@@ -224,7 +228,7 @@ fn admin_frames_roundtrip() {
 #[test]
 fn admin_frames_reject_bad_input() {
     assert!(matches!(
-        Frame::decode(&[4, 0, 0, 0, 0, 9]),
+        Frame::decode(&[4, 0, 0, 0, 0, 255]),
         Err(ProtoError::UnknownTag { .. })
     ));
     assert!(matches!(
@@ -386,4 +390,24 @@ fn model_reply_rejects_unknown_state() {
             tag: 9
         })
     );
+}
+
+#[test]
+fn word_pages_fit_the_wire_limit_for_learned_sentences() {
+    let item = WordInfo {
+        zhuyin: "ㄒㄧㄤˇ ".repeat(20),
+        text: "想".repeat(20),
+        count: 1,
+        manual: false,
+    };
+    let words = word_page(std::iter::repeat_n(item, MAX_WORDS));
+    assert!(!words.is_empty() && words.len() < MAX_WORDS);
+    let frame = Frame::AdminReply {
+        id: 1,
+        reply: AdminReply::Words {
+            total: MAX_WORDS as u32,
+            words,
+        },
+    };
+    assert!(frame.encode().unwrap().len() <= MAX_FRAME_LEN + 4);
 }

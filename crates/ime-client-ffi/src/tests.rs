@@ -495,12 +495,24 @@ fn c_api_lists_words_and_exposes_the_last_error() {
         AdminReq::ListWords => vec![Frame::AdminReply {
             id: 0,
             reply: AdminReply::Words {
-                total: 7,
+                total: 2,
                 words: vec![WordInfo {
                     zhuyin: "ㄌㄧˇ".into(),
                     text: "李".into(),
                     count: 2,
                     manual: false,
+                }],
+            },
+        }],
+        AdminReq::ListWordsFrom { offset: 1 } => vec![Frame::AdminReply {
+            id: 0,
+            reply: AdminReply::Words {
+                total: 2,
+                words: vec![WordInfo {
+                    zhuyin: "ㄨㄤˊ".into(),
+                    text: "王".into(),
+                    count: 1,
+                    manual: true,
                 }],
             },
         }],
@@ -524,8 +536,14 @@ fn c_api_lists_words_and_exposes_the_last_error() {
             ),
             1
         );
-        assert_eq!(total, 7);
-        assert_eq!(got, vec![("ㄌㄧˇ".to_string(), "李".to_string(), 2, false)]);
+        assert_eq!(total, 2);
+        assert_eq!(
+            got,
+            vec![
+                ("ㄌㄧˇ".to_string(), "李".to_string(), 2, false),
+                ("ㄨㄤˊ".to_string(), "王".to_string(), 1, true)
+            ]
+        );
         assert_eq!(ime_admin_clear_history(c), 0);
         assert_eq!(
             CStr::from_ptr(ime_admin_error(c)).to_str().unwrap(),
@@ -614,4 +632,84 @@ fn c_api_reports_and_switches_the_model() {
             path: "/m/other.gguf".into()
         }
     );
+}
+
+#[test]
+fn inactive_contexts_are_not_replayed() {
+    let mut c = ImeClient::new("/nonexistent/x.sock");
+    c.request(
+        ShellMsg::FocusIn {
+            ctx: 1,
+            program: "test".into(),
+            caps: 0,
+        },
+        1,
+    );
+    c.request(ShellMsg::FocusOut { ctx: 1 }, 1);
+    assert!(c.contexts.is_empty());
+}
+
+#[test]
+fn incomplete_word_pages_stop_without_a_retry_loop() {
+    let d = Dir::new();
+    let ep = d.endpoint();
+    let seen = admin_server(&ep, |_| {
+        vec![Frame::AdminReply {
+            id: 0,
+            reply: AdminReply::Words {
+                total: 1,
+                words: Vec::new(),
+            },
+        }]
+    });
+    let mut c = client_for(&ep);
+    assert!(c.list_words().is_err());
+    assert_eq!(seen.try_iter().count(), 1);
+}
+
+#[test]
+fn changing_fields_drops_in_flight_preedit_for_that_context_only() {
+    let d = Dir::new();
+    let ep = d.endpoint();
+    let _rx = server(
+        &ep,
+        1,
+        Box::new(|s, id, _| {
+            for ctx in [2, 3] {
+                write_frame(
+                    s,
+                    &Frame::Push {
+                        ctx,
+                        actions: vec![Action::Candidates {
+                            items: vec!["舊文字".into()],
+                            selected: 0,
+                        }],
+                    },
+                )
+                .unwrap();
+            }
+            reply(
+                s,
+                id,
+                false,
+                vec![Action::Candidates {
+                    items: vec![],
+                    selected: 0,
+                }],
+            );
+        }),
+    );
+    let mut c = client_for(&ep);
+    c.request(
+        ShellMsg::FocusIn {
+            ctx: 3,
+            program: "editor".into(),
+            caps: ime_protocol::caps::SENSITIVE,
+        },
+        3,
+    );
+    let actions = c.take_actions();
+    assert_eq!(actions.len(), 2);
+    assert_eq!(actions[0].0, 2);
+    assert!(matches!(&actions[1], (3, Action::Candidates {items, ..}) if items.is_empty()));
 }
