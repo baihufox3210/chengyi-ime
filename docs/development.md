@@ -43,10 +43,13 @@ Each eval row starts with the keys and expected text in separate tab-delimited c
 `ime-cli eval --candidates eval/hard.tsv` counts decoder misses whose expected text appears in the first model candidate list. `eval/moe.tsv` checks exact preferred spellings with the Ministry of Education lexicon data enabled. `eval/readings.tsv` checks polyphonic characters used on their own. `eval/context.tsv` checks choices that depend on the text before the cursor. `eval/spoken.tsv` types everyday words with their spoken readings, `eval/mixed.tsv` checks that English inside Chinese text stays as typed, `eval/everyday.tsv` covers common names and single-character verbs such as 寄, 載 and 叫, and `eval/grammar.tsv` covers the sentence patterns in `data/zh/grammar.txt` (verb objects, verb slots, formulas) together with counterexamples that must not trigger them. All seven need the packaged lexicon and word pairs; `data/zh/grammar.txt` itself is compiled into the binary, so changing it needs a rebuild.
 
 ```sh
-IME_LEXICON=/usr/share/chengyi-ime/lexicon.tsv IME_ENGLISH=/usr/share/chengyi-ime/english.txt \
+IME_LEXICON=/usr/share/chengyi-ime/lexicon.bin IME_ENGLISH=/usr/share/chengyi-ime/english.txt \
+IME_BIGRAM=/usr/share/chengyi-ime/bigram.bin IME_UNIGRAM=/usr/share/chengyi-ime/unigram.tsv \
 IME_LLAMA_MODEL=/usr/share/chengyi-ime/models/model.gguf \
-  cargo run --release -p ime-cli --features vulkan -- eval --llm eval/hard.tsv
+  cargo run --release -p ime-cli --features llama -- eval --llm eval/hard.tsv
 ```
+
+CI reports decoder and local model accuracy for the challenge set and measures key round trips through a temporary daemon with history disabled. Shared runner timings are diagnostic. The packaged regression cases must all pass.
 
 Model benchmarks live in [`eval/lm`](../eval/lm/README.md) and [`eval/bench`](../eval/bench/README.md).
 
@@ -57,9 +60,10 @@ Set `IME_LLM_TIMING=1` on the daemon to log model reload and warm-up, candidate 
 `replay` decrypts your local history, turns each committed sentence back into Dachen keys, types it again and prints totals only. `--llm` also counts sentences the model fixed or broke; `--show` prints the misses to the terminal. History keeps Chinese words only, so text around English and punctuation is joined.
 
 ```sh
-IME_LEXICON=/usr/share/chengyi-ime/lexicon.tsv IME_ENGLISH=/usr/share/chengyi-ime/english.txt \
+IME_LEXICON=/usr/share/chengyi-ime/lexicon.bin IME_ENGLISH=/usr/share/chengyi-ime/english.txt \
+IME_BIGRAM=/usr/share/chengyi-ime/bigram.bin IME_UNIGRAM=/usr/share/chengyi-ime/unigram.tsv \
 IME_LLAMA_MODEL=/usr/share/chengyi-ime/models/model.gguf \
-  cargo run --release -p ime-cli --features vulkan -- replay --llm
+  cargo run --release -p ime-cli --features llama -- replay --llm
 ```
 
 ## Releases

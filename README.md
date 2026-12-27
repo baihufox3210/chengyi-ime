@@ -67,7 +67,7 @@ cd chengyi-ime
 
 `install.sh --build` builds the package from the checkout instead of downloading it, installs it, enables the daemon, applies the symbol-grid environment to your running session and restarts fcitx5, so nothing needs a re-login.
 
-The package holds the daemon, the fcitx5 addon, the manager, the systemd user service, the lexicon and word-pair tables from release [`data-stats-9f0b7c9`](https://github.com/baihufox3210/chengyi-ime/releases/tag/data-stats-9f0b7c9), the English word list and the chengyi-di language model (about 15 MB). Every download is pinned and checked by SHA-256.
+The package holds the daemon, the fcitx5 addon, the manager, the systemd user service, the lexicon and word-pair tables from release [`data-stats-9f0b7c9`](https://github.com/baihufox3210/chengyi-ime/releases/tag/data-stats-9f0b7c9), the English word list and the chengyi-di language model (about 15 MB). The PKGBUILD pins and checks its data downloads. The quick installer fetches the package and its checksum from the same release. To verify against an independently trusted SHA-256, run `CHENGYI_PACKAGE_SHA256="$trusted_digest" ./install.sh` from a trusted checkout.
 
 <details>
 <summary><b>Other distributions (manual build)</b></summary>
@@ -89,16 +89,16 @@ cmake --build build/manager
 sudo cmake --install build/manager
 
 install -Dm644 dist/systemd/chengyi-ime-daemon.service ~/.config/systemd/user/chengyi-ime-daemon.service
-systemctl --user enable --now chengyi-ime-daemon
-
 scripts/fetch_lexicon.sh
+systemctl --user daemon-reload
+systemctl --user enable --now chengyi-ime-daemon
 ```
 
 `scripts/fetch_lexicon.sh` installs the libchewing-data lexicon with Ministry of Education word choices. For offline installation, download the files listed by `scripts/fetch_lexicon.sh --help` and run `scripts/fetch_lexicon.sh --from FOLDER`.
 
 The packaged word frequencies and pairs come from release [`data-stats-9f0b7c9`](https://github.com/baihufox3210/chengyi-ime/releases/tag/data-stats-9f0b7c9). For a manual installation, put `bigram-9f0b7c9.tsv` in the data directory as `bigram.tsv`. Run `scripts/build_stats.py adjust` on `lexicon-f6f4f55.tsv` and append the reading adjustments and supplement before applying the Ministry of Education word choices and installing the result as `lexicon.tsv`. See [the data guide](docs/data.md#ministry-of-education-word-choices).
 
-Put a model at `~/.local/share/chengyi-ime/models/model.gguf`: `chengyi-di-Q4_K_M.gguf` from [baihufox/chengyi-di](https://huggingface.co/baihufox/chengyi-di), or the larger, more accurate `chengyi-lan-Q4_K_M.gguf` from [baihufox/chengyi-lan](https://huggingface.co/baihufox/chengyi-lan). Other Qwen3.5-architecture GGUF files load too, but for Qwen3.5-0.8B use the unsloth build, not the ggml-org one. Without a model the input method still works, just without model assistance.
+Put a model at `~/.local/share/chengyi-ime/models/model.gguf`: `chengyi-di-Q4_K_M.gguf` from [baihufox/chengyi-di](https://huggingface.co/baihufox/chengyi-di), or the larger, more accurate `chengyi-lan-Q4_K_M.gguf` from [baihufox/chengyi-lan](https://huggingface.co/baihufox/chengyi-lan). After adding or updating data files, run `systemctl --user restart chengyi-ime-daemon` to reload them. Other Qwen3.5-architecture GGUF files load too, but for Qwen3.5-0.8B use the unsloth build, not the ggml-org one. Without a model the input method still works, just without model assistance.
 
 </details>
 
@@ -149,7 +149,7 @@ The mapping is in `data/zh/punctuation.txt`. With an empty composition, punctuat
 
 - **Personal words.** When you change a candidate and commit the Chinese phrase, input history can remember the phrase with its typed Zhuyin. You can forget a word or phrase, add a word with its Zhuyin, or clear learned words or all history. Leave Zhuyin blank to use the most common reading. Words you add stay until you remove them.
 - **Language model.** Switch between the `.gguf` files in `~/.local/share/chengyi-ime/models/` and `/usr/share/chengyi-ime/models/` without a restart, or download the official chengyi-lan builds (pinned and checked). `--model` and `IME_LLAMA_MODEL` override the choice.
-- **Input test.** A plain text field for trying the input method. Tick "Don't record while testing" to keep it out of history and away from the model.
+- **Input test.** A plain text field for trying the input method. Test input stays out of history. The local model can still assist with character selection.
 - **Plugins.** See the plugins loaded by the daemon and open your plugin folder.
 
 ## Configuration
@@ -215,14 +215,21 @@ Data files are looked up in `~/.local/share/chengyi-ime/`, then `/usr/share/chen
 
 ## Accuracy
 
-Whole-sentence accuracy without surrounding context, from `ime-cli eval`:
+Whole-sentence accuracy on fixed keystrokes with the packaged 1.6.6 data, without surrounding text. See [reproduction details](docs/data.md#accuracy).
+
+| Mode | Common Voice zh-TW (2,059) | Held-out (139) |
+|---|---:|---:|
+| Decoder only | 83.3% | 89.2% |
+| With chengyi-di Q4_K_M on CPU | 86.4% | 96.4% |
+
+Earlier measurements used a different set of keystrokes and data tables.
 
 | | Common Voice zh-TW (2,094) | Held-out (141) |
 |---|---|---|
 | Decoder only | 83.8% | 85.1% |
 | With chengyi-lan | 87.5% | 92.9% |
 
-The packaged chengyi-di model has not been measured yet. Details in [docs/data.md](docs/data.md#accuracy).
+Use the same keystrokes when comparing models. The sample counts differ between these two tables.
 
 ## License
 

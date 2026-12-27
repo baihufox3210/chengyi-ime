@@ -119,6 +119,21 @@ News text is still missing. Add a news corpus with `--corpus` if you have one; [
 
 ## Accuracy
 
+For the 1.6.6 package data, build the CLI with local model support and run the public corpus comparison. This reads the two tracked corpora and never opens personal input history.
+
+```sh
+cargo build --release --locked -p ime-cli --features llama
+p=/usr/share/chengyi-ime
+export IME_LEXICON="$p/lexicon.bin" IME_ENGLISH="$p/english.txt"
+export IME_BIGRAM="$p/bigram.bin" IME_UNIGRAM="$p/unigram.tsv"
+export IME_LLAMA_MODEL="$p/models/model.gguf"
+eval/bench/accuracy.sh
+```
+
+The script generates one TSV per corpus and reuses it for candidate coverage, plain decoding and model-assisted decoding. The run with chengyi-di Q4_K_M on CPU scored 1,716 and 1,778 correct out of 2,059 Common Voice sentences, respectively. The held-out set scored 124 and 134 out of 139. These are exact sentence matches after filtering for convertible runs. The generated TSV SHA-256 values are `5299d30557302b9a8458b409ae327446b123c037a3502d9348495f7e6caf609d` and `2e1deb3dc1ce09900fb7aa4277f28baa73e24f3b65767bb926d5f78a57ce14d3`, respectively.
+
+### Historical results
+
 `ime-cli eval`, whole-sentence accuracy on 2,094 Common Voice zh-TW sentences and a 141-sentence held-out set, no surrounding context:
 
 | Tables | Common Voice | Held-out |
@@ -129,4 +144,4 @@ News text is still missing. Add a news corpus with `--corpus` if you have one; [
 | `build_stats.sh --ptt` | 83.8% | 85.1% |
 | `build_stats.sh --ptt` + chengyi-lan (`--llm`) | 87.5% | 92.9% |
 
-chengyi-di has not been measured yet.
+These historical figures use the earlier tables listed above. Regenerating keys against a different lexicon can change both readings and sample count. For paired comparisons, generate one fixed TSV with `ime-cli keys` and reuse it for both runs. Record its SHA-256 and the exact lexicon, word tables and model used.
