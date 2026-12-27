@@ -87,14 +87,19 @@ build_classicui() {
 
 prepare_data() {
   python3 -I scripts/convert_english.py "$srcdir/en_50k-${_freqwords:0:7}.txt" >"$srcdir/english.txt"
-  "${CARGO_TARGET_DIR:-target}/release/ime-cli" compile-bigram "$srcdir/bigram-$_stats.tsv" "$srcdir/bigram.bin"
+  python3 -I scripts/add_names.py pairs data/zh/names.tsv "$srcdir/bigram-$_stats.tsv" >"$srcdir/name-pairs.tsv"
+  cat "$srcdir/bigram-$_stats.tsv" "$srcdir/name-pairs.tsv" >"$srcdir/bigram.tsv"
+  "${CARGO_TARGET_DIR:-target}/release/ime-cli" compile-bigram "$srcdir/bigram.tsv" "$srcdir/bigram.bin"
+  rm "$srcdir/bigram.tsv"
   python3 -I scripts/build_stats.py adjust --lexicon "$srcdir/lexicon-$_lexicon.tsv" \
     --simplified data/zh/simplified-only.txt --readings data/zh/char-readings.tsv >"$srcdir/lexicon-adjusted.tsv"
   cat "$srcdir/lexicon-adjusted.tsv" data/zh/reading-adjust.tsv data/zh/supplement.tsv >"$srcdir/lexicon-base.tsv"
   python3 -I scripts/apply_moe.py "$srcdir/lexicon-base.tsv" "$srcdir/$_moe_name" \
     --version "$_moe" >"$srcdir/lexicon-moe.tsv"
-  python3 -I scripts/add_spoken.py "$srcdir/lexicon-moe.tsv" data/zh/spoken-readings.tsv |
-    cat "$srcdir/lexicon-moe.tsv" - >"$srcdir/lexicon.tsv"
+  python3 -I scripts/add_spoken.py "$srcdir/lexicon-moe.tsv" data/zh/spoken-readings.tsv >"$srcdir/spoken.tsv"
+  cat "$srcdir/lexicon-moe.tsv" "$srcdir/spoken.tsv" >"$srcdir/lexicon-spoken.tsv"
+  python3 -I scripts/add_names.py lexicon data/zh/names.tsv "$srcdir/lexicon-spoken.tsv" >"$srcdir/names.tsv"
+  cat "$srcdir/lexicon-spoken.tsv" "$srcdir/names.tsv" >"$srcdir/lexicon.tsv"
   "${CARGO_TARGET_DIR:-target}/release/ime-cli" compile-lexicon "$srcdir/lexicon.tsv" "$srcdir/lexicon.bin"
 }
 
@@ -114,6 +119,7 @@ check_data() (
     "$cli" eval eval/context.tsv &&
     "$cli" eval eval/spoken.tsv &&
     "$cli" eval eval/mixed.tsv &&
+    "$cli" eval eval/everyday.tsv &&
     "$cli" eval --llm eval/cases.tsv &&
     "$cli" eval --llm eval/homophones.tsv &&
     "$cli" eval --llm eval/grammar-homophones.tsv &&
@@ -122,6 +128,7 @@ check_data() (
     "$cli" eval --llm eval/context.tsv &&
     "$cli" eval --llm eval/spoken.tsv &&
     "$cli" eval --llm eval/mixed.tsv &&
+    "$cli" eval --llm eval/everyday.tsv &&
     IME_LEXICON="$srcdir/lexicon.tsv" IME_LEXICON_BIN="$srcdir/lexicon.bin" \
       cargo test --release --locked -p ime-core --test lexicon_coverage -- --ignored &&
     cargo test --release --locked -p ime-predictor --features llama -- --ignored --test-threads=1

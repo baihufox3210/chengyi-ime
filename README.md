@@ -230,6 +230,7 @@ The code is [MIT](LICENSE). Data is downloaded at install or packaging time, nev
 - Chinese lexicon: [libchewing-data](https://github.com/chewing/libchewing-data), LGPL-2.1-or-later, libchewing Core Team.
 - Standard word forms and readings: Ministry of Education, R.O.C., [Concised Mandarin Chinese Dictionary](https://dict.concised.moe.edu.tw/) version `2014_20260929`, CC BY-ND 3.0 Taiwan.
 - Word frequencies and pairs: [McBopomofo](https://github.com/openvanilla/McBopomofo) word counts (MIT, Mengjuei Hsieh et al.), libchewing-data chewing_v4 word pairs (CC BY 4.0, libchewing Core Team) and counts from the [Gossiping-Chinese-Corpus](https://github.com/zake7749/Gossiping-Chinese-Corpus) (repository Apache-2.0, Kai-Chou Yang; text by PTT users; DOI 10.34740/DVS/676336). Only numbers are shipped, never corpus text.
+- Common names: Taiwan name statistics as listed in [Faker](https://github.com/joke2k/faker) (MIT), plus names added by hand.
 - English word list: [FrequencyWords](https://github.com/hermitdave/FrequencyWords), CC-BY-SA-4.0, Hermit Dave.
 - Language models: [chengyi-di](https://huggingface.co/baihufox/chengyi-di) and [chengyi-lan](https://huggingface.co/baihufox/chengyi-lan), CC-BY-NC-SA-4.0, **non-commercial use only**. Trained from scratch, not derived from Qwen weights.
 

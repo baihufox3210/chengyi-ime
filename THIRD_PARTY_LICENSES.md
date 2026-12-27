@@ -12,6 +12,7 @@ Last reviewed: 2026-12-15.
 | [Concised Mandarin Chinese Dictionary](https://dict.concised.moe.edu.tw/) | CC BY-ND 3.0 Taiwan | Original workbook archive and usage notice in `moe/` | Credit the Ministry of Education and keep the original notice and version |
 | [chengyi-di](https://huggingface.co/baihufox/chengyi-di) model | CC-BY-NC-SA-4.0 | Data file `model.gguf`, downloaded at install time | Non-commercial use only; credit and share alike |
 | Self-built statistics (`scripts/build_stats.sh --ptt`) | LGPL-2.1-or-later lexicon, with MIT, CC-BY-4.0 and Apache-2.0 inputs, see below | Data files `lexicon.tsv` and `bigram.bin` (converted from `bigram.tsv`), downloaded at build time from the release `data-stats-66d527b` | Keep the libchewing-data notice; credit McBopomofo, libchewing-data chewing_v4 and the Gossiping-Chinese-Corpus |
+| [Faker](https://github.com/joke2k/faker) `zh_TW` name lists | MIT | Part of `data/zh/names.tsv`, whose names end up in `lexicon.bin` and `bigram.bin` | Include the MIT notice below |
 | [llama.cpp](https://github.com/ggml-org/llama.cpp) | MIT | Statically linked into the daemon (`llama` feature) | Include the MIT notice |
 | Rust crates (151) | Permissive, see below | Statically linked into every binary | Include each crate's notice |
 | Qt 6 | LGPL-3.0 or commercial | Dynamically linked by `chengyi-ime-manager` | Link dynamically; allow relinking |
@@ -52,6 +53,33 @@ The data and model files are installed under `~/.local/share/chengyi-ime/` or `/
 - **Corpus**: whatever you pass with `--corpus`; its license decides what the resulting tables may be used for. The bundled `data/zh/corpus/placeholder-generated.txt` was generated for this repository (see its README) and is under the repository's MIT License.
 - **Libchewing lexicon**: words and readings come from the lexicon above (LGPL-2.1-or-later), so the built `lexicon.tsv` keeps that license.
 - **Obligation**: when you ship the built files, credit McBopomofo (MIT notice) and libchewing-data chewing_v4 (CC BY 4.0), and with `--ptt` the Gossiping-Chinese-Corpus (Apache-2.0 notice).
+
+### Common names
+
+- **Source**: the surnames and the first block of given names in `data/zh/names.tsv`, with their population percentages, come from `faker/providers/person/zh_TW` in Faker 40.83.0. Its comments cite the National Name Statistics of June 2023 by the Department of Household Registration, Ministry of the Interior, R.O.C. The original report was not checked.
+- **License**: MIT. The Zhuyin readings and the second block of given names were written for this repository.
+
+```text
+Copyright (c) 2012 Daniele Faraglia
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in
+all copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
+THE SOFTWARE.
+```
 
 ### Older corpus word pairs and frequency corrections (no longer packaged)
 
@@ -117,6 +145,7 @@ for k, v in c.most_common(): print(v, k)"
 |---|---|
 | libchewing-data | License header of the downloaded `tsi.csv` |
 | FrequencyWords | Repository README via web search |
+| Faker | License file and `zh_TW` provider in the downloaded 40.83.0 wheel |
 | llama.cpp | Repository page via web search |
 | Rust crates | `cargo metadata` on `Cargo.lock` |
 | Qt 6, fcitx5 | Not checked at the source; taken from general knowledge |
