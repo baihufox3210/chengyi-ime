@@ -255,29 +255,23 @@ fn open_history() -> Option<Recorder> {
             return None;
         }
     };
-    let store = match FileStore::open(path.clone(), &key) {
-        Ok(s) => s,
+    let (rec, i) = match FileStore::open_recorder(path.clone(), &key, PrivacyPolicy::default()) {
+        Ok(result) => result,
         Err(e) => {
             log!(
-                "無法開啟輸入紀錄 {}，本次停用輸入紀錄（檔案未修改）：{e}",
+                "無法開啟或清理輸入紀錄 {}，本次停用輸入紀錄：{e}",
                 path.display()
             );
             return None;
         }
     };
-    let mut rec = Recorder::new(PrivacyPolicy::default(), Box::new(store));
-    if let Err(e) = rec.prune() {
-        log!("清理過期紀錄失敗：{e}");
-    }
-    match rec.verify() {
-        Ok(i) if !i.is_intact() => log!(
+    if !i.is_intact() {
+        log!(
             "輸入紀錄完整性異常：損壞 {}、缺漏 {}、順序錯亂 {}",
             i.corrupted,
             i.missing,
             i.out_of_order
-        ),
-        Ok(_) => {}
-        Err(e) => log!("檢查輸入紀錄失敗：{e}"),
+        );
     }
     Some(rec)
 }

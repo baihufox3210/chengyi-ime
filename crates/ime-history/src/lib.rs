@@ -219,6 +219,11 @@ impl PrivacyPolicy {
 
 pub trait HistoryStore: Send {
     fn append(&mut self, ev: &HistoryEvent) -> io::Result<()>;
+    /// Return whether existing in-memory counts can be updated incrementally.
+    fn append_for_counts(&mut self, ev: &HistoryEvent) -> io::Result<bool> {
+        self.append(ev)?;
+        Ok(true)
+    }
     fn events(&self) -> io::Result<Vec<(u64, HistoryEvent)>>;
     fn wipe(&mut self) -> io::Result<()>;
     fn prune(&mut self, retention_days: u32) -> io::Result<()>;
@@ -331,11 +336,19 @@ impl Recorder {
         {
             return Ok(false);
         }
-        self.store.append(ev)?;
-        if let Some(c) = &mut self.counts {
-            c.add(ev, 1.0);
-        }
+        self.append(ev)?;
         Ok(true)
+    }
+
+    fn append(&mut self, ev: &HistoryEvent) -> io::Result<()> {
+        let mut counts = self.counts.take();
+        if self.store.append_for_counts(ev)? {
+            if let Some(c) = &mut counts {
+                c.add(ev, 1.0);
+            }
+            self.counts = counts;
+        }
+        Ok(())
     }
 
     fn counts(&mut self) -> io::Result<&Counts> {
@@ -430,16 +443,12 @@ impl Recorder {
             zhuyin: zhuyin.to_string(),
             text: text.to_string(),
         };
-        self.store.append(&ev)?;
-        if let Some(c) = &mut self.counts {
-            c.add(&ev, 1.0);
-        }
-        Ok(())
+        self.append(&ev)
     }
 
     pub fn forget_word(&mut self, text: &str) -> io::Result<()> {
         self.counts = None;
-        self.store.transform(&mut |ev| scrub(ev, |t| t == text))
+        self.store.transform(&mut |ev| scrub(ev, text))
     }
 
     pub fn forget_learned(&mut self) -> io::Result<()> {
@@ -466,7 +475,8 @@ impl Recorder {
     }
 }
 
-fn scrub(ev: HistoryEvent, hit: impl Fn(&str) -> bool) -> Vec<HistoryEvent> {
+fn scrub(ev: HistoryEvent, target: &str) -> Vec<HistoryEvent> {
+    let hit = |word: &str| word == target;
     match ev {
         HistoryEvent::CandidateChosen { chosen, .. } if hit(&chosen) => Vec::new(),
         HistoryEvent::WordLearned { text, .. } | HistoryEvent::WordAdded { text, .. }
@@ -474,11 +484,27 @@ fn scrub(ev: HistoryEvent, hit: impl Fn(&str) -> bool) -> Vec<HistoryEvent> {
         {
             Vec::new()
         }
-        HistoryEvent::Committed { program, words } if words.iter().any(|w| hit(w)) => {
+        HistoryEvent::AutoCorrectionReverted { from, to, .. } if hit(&from) || hit(&to) => {
+            Vec::new()
+        }
+        HistoryEvent::Committed { program, words } if !target.is_empty() => {
+            // A learned phrase may have been recorded as several tokens.
+            // Require both ends to be word boundaries, and include overlapping hits.
+            let sentence = words.concat();
+            let mut boundaries = Vec::with_capacity(words.len() + 1);
+            boundaries.push(0);
+            for w in &words {
+                boundaries.push(boundaries.last().unwrap() + w.len());
+            }
             let mut out = Vec::new();
             let mut run: Vec<String> = Vec::new();
-            for w in words {
-                if hit(&w) {
+            let mut skip_until = 0;
+            for (w, &start) in words.into_iter().zip(&boundaries) {
+                let end = start + target.len();
+                if sentence[start..].starts_with(target) && boundaries.binary_search(&end).is_ok() {
+                    skip_until = end;
+                }
+                if start < skip_until {
                     if !run.is_empty() {
                         out.push(HistoryEvent::Committed {
                             program: program.clone(),

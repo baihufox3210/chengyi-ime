@@ -1,5 +1,5 @@
 use super::*;
-use std::io::{BufRead, BufReader, BufWriter};
+use std::io::{BufRead, BufReader, BufWriter, Seek, SeekFrom};
 
 fn random<const N: usize>() -> io::Result<[u8; N]> {
     let mut b = [0u8; N];
@@ -290,6 +290,37 @@ pub struct FileStore {
 
 impl FileStore {
     pub fn open(path: PathBuf, key: &Key) -> io::Result<Self> {
+        Self::open_with(path, key, |store, _, _| Ok(store))
+    }
+
+    /// Check, prune and populate the recorder from one locked scan. Report the
+    /// original integrity even if pruning repaired the file.
+    pub fn open_recorder(
+        path: PathBuf,
+        key: &Key,
+        policy: PrivacyPolicy,
+    ) -> io::Result<(Recorder, Integrity)> {
+        Self::open_with(path, key, |mut store, mut events, integrity| {
+            let t = now();
+            let changed = retain_current(&mut events, policy.retention_days, t);
+            let mut counts = Counts::default();
+            for (ts, ev) in &events {
+                counts.add(ev, recency(t, *ts));
+            }
+            if changed || !integrity.is_intact() {
+                store.rewrite(events)?;
+            }
+            let mut recorder = Recorder::new(policy, Box::new(store));
+            recorder.counts = Some(counts);
+            Ok((recorder, integrity))
+        })
+    }
+
+    fn open_with<T>(
+        path: PathBuf,
+        key: &Key,
+        init: impl FnOnce(Self, Vec<(u64, HistoryEvent)>, Integrity) -> io::Result<T>,
+    ) -> io::Result<T> {
         if let Some(dir) = path.parent() {
             create_private_dir(dir)?;
         }
@@ -317,12 +348,13 @@ impl FileStore {
                 limit: MAX_FILE_BYTES,
             };
             store.rewrite(Vec::new())?;
-            return Ok(store);
+            return init(store, Vec::new(), Integrity::default());
         }
 
         let scan = scan(&master, &path, &lines)?.expect("檔頭已確認存在");
         let known_len = fs::metadata(&path)?.len();
-        Ok(FileStore {
+        drop(lines);
+        let store = FileStore {
             path,
             master,
             cipher: scan.cipher,
@@ -330,7 +362,8 @@ impl FileStore {
             known_len,
             known_header: scan.header,
             limit: MAX_FILE_BYTES,
-        })
+        };
+        init(store, scan.events, scan.integrity)
     }
 
     pub fn path(&self) -> &Path {
@@ -382,8 +415,19 @@ impl FileStore {
     }
 }
 
+fn retain_current(events: &mut Vec<(u64, HistoryEvent)>, retention_days: u32, t: u64) -> bool {
+    let cutoff = t.saturating_sub(u64::from(retention_days) * SECS_PER_DAY);
+    let count = events.len();
+    events.retain(|(ts, ev)| *ts >= cutoff || ev.is_manual());
+    events.len() != count
+}
+
 impl HistoryStore for FileStore {
     fn append(&mut self, ev: &HistoryEvent) -> io::Result<()> {
+        self.append_for_counts(ev).map(|_| ())
+    }
+
+    fn append_for_counts(&mut self, ev: &HistoryEvent) -> io::Result<bool> {
         let _lock = lock(&self.path)?;
         let mut f = private_options()
             .create(true)
@@ -416,6 +460,15 @@ impl HistoryStore for FileStore {
                 }
             }
         }
+        // read_lines accepts a complete last record without a final newline.
+        if len != 0 {
+            f.seek(SeekFrom::End(-1))?;
+            let mut last = [0];
+            f.read_exact(&mut last)?;
+            if last[0] != b'\n' {
+                out.push('\n');
+            }
+        }
         out.push_str(&self.cipher.seal_record(self.next_seq, now(), ev)?);
         out.push('\n');
         f.write_all(out.as_bytes())?;
@@ -424,8 +477,9 @@ impl HistoryStore for FileStore {
         self.known_len = f.metadata()?.len();
         if self.known_len > self.limit / 4 * 3 {
             self.compact()?;
+            return Ok(false);
         }
-        Ok(())
+        Ok(same_file)
     }
 
     fn events(&self) -> io::Result<Vec<(u64, HistoryEvent)>> {
@@ -439,14 +493,10 @@ impl HistoryStore for FileStore {
 
     fn prune(&mut self, retention_days: u32) -> io::Result<()> {
         let _lock = lock(&self.path)?;
-        let cutoff = now().saturating_sub(u64::from(retention_days) * SECS_PER_DAY);
         let Some(mut scan) = self.scan()? else {
             return self.rewrite(Vec::new());
         };
-        let count = scan.events.len();
-        scan.events
-            .retain(|(ts, ev)| *ts >= cutoff || ev.is_manual());
-        if scan.events.len() == count && scan.integrity.is_intact() {
+        if !retain_current(&mut scan.events, retention_days, now()) && scan.integrity.is_intact() {
             return Ok(());
         }
         self.rewrite(scan.events)
