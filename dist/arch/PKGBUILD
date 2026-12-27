@@ -109,11 +109,13 @@ check_data() (
     "$cli" eval eval/grammar-homophones.tsv &&
     "$cli" eval eval/moe.tsv &&
     "$cli" eval eval/readings.tsv &&
+    "$cli" eval eval/context.tsv &&
     "$cli" eval --llm eval/cases.tsv &&
     "$cli" eval --llm eval/homophones.tsv &&
     "$cli" eval --llm eval/grammar-homophones.tsv &&
     "$cli" eval --llm eval/moe.tsv &&
     "$cli" eval --llm eval/readings.tsv &&
+    "$cli" eval --llm eval/context.tsv &&
     IME_LEXICON="$srcdir/lexicon.tsv" IME_LEXICON_BIN="$srcdir/lexicon.bin" \
       cargo test --release --locked -p ime-core --test lexicon_coverage -- --ignored &&
     cargo test --release --locked -p ime-predictor --features llama -- --ignored --test-threads=1

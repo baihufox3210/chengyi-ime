@@ -10,6 +10,7 @@ pub mod palette;
 pub mod phrases;
 pub mod privacy;
 pub mod punct;
+pub mod recent;
 pub mod segment;
 pub mod syllable;
 

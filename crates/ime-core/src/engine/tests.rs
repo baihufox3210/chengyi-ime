@@ -1347,6 +1347,37 @@ fn candidates_follow_the_word_after_them() {
     assert_eq!(candidate_items(&r)[..2], ["建", "見"]);
 }
 
+const LEX_NAMES: &str = "揚\tㄧㄤˊ\t90\n楊\tㄧㄤˊ\t60\n洋\tㄧㄤˊ\t50\n他\tㄊㄚ\t90\n她\tㄊㄚ\t30\n";
+
+#[test]
+fn a_name_in_the_text_before_the_composition_is_typed_the_same_way() {
+    let mut e = engine_with(LEX_NAMES, EngineConfig::default());
+    type_str(&mut e, "u;6u;6");
+    assert_eq!(e.composition(CTX), "揚揚");
+
+    let mut e = engine_with(LEX_NAMES, EngineConfig::default());
+    surrounding(&mut e, "導演是楊洋，");
+    type_str(&mut e, "u;6u;6");
+    assert_eq!(e.composition(CTX), "楊洋");
+    assert_eq!(last_job(&mut e).candidates[0], "楊洋");
+}
+
+#[test]
+fn changed_text_before_the_composition_is_noticed() {
+    let mut e = engine_with(LEX_NAMES, EngineConfig::default());
+    surrounding(&mut e, "她來了。");
+    type_str(&mut e, "w8 ");
+    assert_eq!(e.composition(CTX), "她");
+    let r = named(&mut e, NamedKey::Down);
+    assert_eq!(candidate_items(&r)[..2], ["她", "他"]);
+    named(&mut e, NamedKey::Escape);
+    named(&mut e, NamedKey::Escape);
+
+    surrounding(&mut e, "他來了。");
+    type_str(&mut e, "w8 ");
+    assert!(e.composition(CTX).ends_with('他'));
+}
+
 #[test]
 fn text_before_the_composition_steers_the_first_word() {
     let mut e = bigram_engine(&[("他", "在")]);
@@ -1446,6 +1477,7 @@ fn a_committed_correction_remembers_the_phrase_and_its_exact_reading() {
     assert_eq!(last_job(&mut e).candidates, ["加具"]);
     assert_eq!(commits(&named(&mut e, NamedKey::Enter)), ["加具"]);
     assert!(learned(&mut e).is_empty());
+    surrounding(&mut e, "");
     type_str(&mut e, "ru8 ");
     assert_eq!(e.composition(CTX), "家");
 }

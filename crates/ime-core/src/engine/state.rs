@@ -55,6 +55,7 @@ pub(super) struct CtxState {
     pub(super) ghost_breaks: Vec<usize>,
     pub(super) cand: Option<CandMode>,
     pub(super) context: ContextBuffer,
+    pub(super) recent: Arc<Recent>,
     pub(super) last_auto: Option<AutoEdit>,
     pub(super) job_alts: Vec<Option<Vec<WordEdit>>>,
     pub(super) refined: u8,

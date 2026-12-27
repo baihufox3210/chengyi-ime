@@ -11,6 +11,7 @@ use crate::palette::{GRID_COLUMNS, GRID_PAGE_SIZE, SymbolPalettes};
 use crate::phrases::PhraseBook;
 use crate::privacy;
 use crate::punct;
+use crate::recent::Recent;
 use crate::segment::{Costs, Span, SpanKind, segment_with_pins};
 use crate::{LangHint, RawKey};
 use ime_protocol::{
@@ -126,10 +127,11 @@ pub struct PreparedLlm {
 
 impl LlmPreparation {
     pub fn prepare(mut self) -> PreparedLlm {
+        let recent = Arc::clone(&self.state.recent);
         let mut job = Engine::make_job(
             self.request.ctx,
             &mut self.state,
-            &*self.lex,
+            &recent.over(&*self.lex),
             &self.en,
             self.max_candidates,
         );
@@ -276,6 +278,7 @@ impl Engine {
     pub fn set_lexicon(&mut self, lex: Arc<dyn Lexicon>) {
         self.lex = lex;
         for s in self.ctxs.values_mut() {
+            s.recent = Arc::default();
             s.decoder.invalidate();
         }
     }
@@ -335,6 +338,7 @@ impl Engine {
                 segments: s.segments.clone(),
                 generation: s.generation,
                 context: s.context.clone(),
+                recent: Arc::clone(&s.recent),
                 decoder,
                 ..CtxState::default()
             },
@@ -768,7 +772,7 @@ impl Engine {
 
     fn open_cands(&mut self, ctx: CtxId) -> Vec<Action> {
         let s = self.ctxs.get_mut(&ctx).unwrap();
-        let mut items = Self::cands_at_cursor(s, &*self.lex, &self.en);
+        let mut items = Self::cands_at_cursor(s, &s.recent.over(&*self.lex), &self.en);
         if let Some(c) = Self::abbrev_cand(s, &self.abbrevs) {
             items.retain(|x| x.text != c.text || x.raw != c.raw);
             items.insert(0, c);
@@ -1179,6 +1183,12 @@ impl Engine {
     ) {
         let spans = segment_with_pins(&s.raw, km, lex, en, costs, s.picks.iter().map(|p| &p.span));
         s.decoder.set_lead(context_tail(s.context.text()));
+        if s.recent.text() != s.context.text() {
+            s.recent = Arc::new(Recent::new(s.context.text(), lex));
+            s.decoder.invalidate();
+        }
+        let recent = Arc::clone(&s.recent);
+        let lex: &dyn Lexicon = &recent.over(lex);
         let picks = s.character_picks();
         Self::drop_absorbed_auto(s, &spans, lex, &picks);
         let locks = s.locks();

@@ -1,0 +1,347 @@
+use crate::lexicon::{Completion, Entry, Lexicon, is_han};
+use crate::syllable::Syllable;
+use rustc_hash::{FxHashMap, FxHashSet};
+
+const MAX_SPELLING: usize = 4;
+const PAIR_BONUS: f32 = 2.0;
+const OTHER_PRONOUN_COST: f32 = 1.0;
+const PRONOUNS: [&str; 2] = ["他她牠祂", "你妳"];
+const TAI: (char, char) = ('台', '臺');
+const ACCEPTED_VARIANTS: [(char, char); 6] = [
+    TAI,
+    ('份', '分'),
+    ('佈', '布'),
+    ('周', '週'),
+    ('煙', '菸'),
+    ('劃', '畫'),
+];
+
+#[derive(Debug, Default)]
+pub struct Recent {
+    text: String,
+    chars: FxHashSet<char>,
+    pairs: FxHashSet<(char, char)>,
+    variants: FxHashMap<String, String>,
+    writes_tai: bool,
+}
+
+fn han_runs(text: &str) -> impl Iterator<Item = Vec<char>> {
+    text.split(|c| !is_han(c))
+        .filter(|run| !run.is_empty())
+        .map(|run| run.chars().collect())
+}
+
+fn accepted(variant: &str, standard: &str) -> bool {
+    variant.chars().count() == standard.chars().count()
+        && variant
+            .chars()
+            .zip(standard.chars())
+            .all(|pair| pair.0 == pair.1 || ACCEPTED_VARIANTS.contains(&pair))
+}
+
+impl Recent {
+    pub fn new(text: &str, lex: &dyn Lexicon) -> Self {
+        let runs: Vec<Vec<char>> = han_runs(text).collect();
+        let mut recent = Recent {
+            text: text.to_owned(),
+            chars: runs.iter().flatten().copied().collect(),
+            pairs: runs
+                .iter()
+                .flat_map(|run| run.windows(2).map(|p| (p[0], p[1])))
+                .collect(),
+            ..Recent::default()
+        };
+        for run in &runs {
+            for end in 2..=run.len() {
+                for start in end.saturating_sub(MAX_SPELLING)..end - 1 {
+                    recent.note_spelling(run[start..end].iter().collect(), lex);
+                }
+            }
+        }
+        recent
+    }
+
+    fn note_spelling(&mut self, word: String, lex: &dyn Lexicon) {
+        if let Some(standard) = lex.preferred_spelling(&word) {
+            if accepted(&word, standard) {
+                self.writes_tai |= word.contains(TAI.0);
+                self.variants.insert(word, standard.to_owned());
+            }
+        } else if lex.is_preferred_spelling(&word) {
+            self.writes_tai &= !word.contains(TAI.1);
+            self.variants.retain(|_, standard| *standard != word);
+        }
+    }
+
+    fn standard_of(&self, word: &str) -> Option<String> {
+        if self.writes_tai && word.contains(TAI.0) && word.chars().nth(1).is_some() {
+            return Some(word.replace(TAI.0, TAI.1.encode_utf8(&mut [0; 4])));
+        }
+        self.variants
+            .get(word)
+            .filter(|standard| !standard.contains(TAI.1))
+            .cloned()
+    }
+
+    pub fn text(&self) -> &str {
+        &self.text
+    }
+
+    pub fn over<'a>(&'a self, base: &'a dyn Lexicon) -> RecentLexicon<'a> {
+        RecentLexicon { base, recent: self }
+    }
+
+    fn unused_siblings(&self, pronoun: char) -> impl Iterator<Item = char> {
+        PRONOUNS
+            .iter()
+            .filter(move |group| group.contains(pronoun))
+            .flat_map(|group| group.chars())
+            .filter(|p| !self.chars.contains(p))
+    }
+
+    fn sibling_words(&self, word: &str) -> Vec<String> {
+        let mut rest = word.chars();
+        match rest.next() {
+            Some(c) if self.chars.contains(&c) => self
+                .unused_siblings(c)
+                .map(|p| format!("{p}{}", rest.as_str()))
+                .collect(),
+            _ => Vec::new(),
+        }
+    }
+}
+
+pub struct RecentLexicon<'a> {
+    base: &'a dyn Lexicon,
+    recent: &'a Recent,
+}
+
+impl RecentLexicon<'_> {
+    fn keep_spelling(&self, entries: &mut [Entry]) {
+        for i in 0..entries.len() {
+            let Some(standard) = self.recent.standard_of(&entries[i].text) else {
+                continue;
+            };
+            if let Some(j) = entries.iter().position(|e| e.text == standard)
+                && entries[j].cost < entries[i].cost
+            {
+                let cost = entries[i].cost;
+                entries[i].cost = entries[j].cost;
+                entries[j].cost = cost;
+            }
+        }
+    }
+
+    fn prefer_used_pronouns(&self, entries: &mut [Entry]) {
+        for i in 0..entries.len() {
+            for word in self.recent.sibling_words(&entries[i].text) {
+                if let Some(j) = entries.iter().position(|e| e.text == word) {
+                    let best = entries[i].cost.min(entries[j].cost);
+                    entries[i].cost = best;
+                    entries[j].cost = entries[j].cost.max(best + OTHER_PRONOUN_COST);
+                }
+            }
+        }
+    }
+
+    fn pair_bonus(&self, prev: &str, next: &str) -> f32 {
+        match (prev.chars().next_back(), next.chars().next()) {
+            (Some(a), Some(b)) if self.recent.pairs.contains(&(a, b)) => PAIR_BONUS,
+            _ => 0.0,
+        }
+    }
+}
+
+impl Lexicon for RecentLexicon<'_> {
+    fn lookup(&self, syls: &[Syllable]) -> Vec<Entry> {
+        let mut entries = self.base.lookup(syls);
+        if self.recent.chars.is_empty() {
+            return entries;
+        }
+        self.keep_spelling(&mut entries);
+        self.prefer_used_pronouns(&mut entries);
+        entries.sort_by(|a, b| a.cost.total_cmp(&b.cost).then_with(|| a.text.cmp(&b.text)));
+        entries
+    }
+
+    fn max_word_len(&self) -> usize {
+        self.base.max_word_len()
+    }
+
+    fn has_prefix(&self, syls: &[Syllable]) -> bool {
+        self.base.has_prefix(syls)
+    }
+
+    fn is_common_syllable(&self, syl: &Syllable) -> bool {
+        self.base.is_common_syllable(syl)
+    }
+
+    fn bigram(&self, prev: &str, next: &str) -> f32 {
+        let next_twins = self.recent.standard_of(next).into_iter();
+        let shared = next_twins
+            .chain(self.recent.sibling_words(next))
+            .map(|twin| self.base.bigram(prev, &twin));
+        let prev_twins = self.recent.sibling_words(prev).into_iter();
+        let shared = shared.chain(prev_twins.map(|twin| self.base.bigram(&twin, next)));
+        shared.fold(self.base.bigram(prev, next), f32::max) + self.pair_bonus(prev, next)
+    }
+
+    fn bigram_cap(&self, prev: &str) -> Option<f32> {
+        let twins = self.recent.sibling_words(prev).into_iter();
+        let cap = twins
+            .filter_map(|twin| self.base.bigram_cap(&twin))
+            .chain(self.base.bigram_cap(prev))
+            .reduce(f32::max);
+        if self.recent.pairs.is_empty() {
+            return cap;
+        }
+        Some(cap.unwrap_or(0.0) + PAIR_BONUS)
+    }
+
+    fn backoff(&self, prev: &str) -> f32 {
+        self.base.backoff(prev)
+    }
+
+    fn completions(&self, typed: &[Syllable], before: &str, n: usize) -> Vec<Completion> {
+        self.base.completions(typed, before, n)
+    }
+
+    fn reads_as_typed(&self, text: &str, typed: &[Syllable]) -> bool {
+        self.base.reads_as_typed(text, typed)
+    }
+
+    fn preferred_spelling(&self, text: &str) -> Option<&str> {
+        self.base
+            .preferred_spelling(text)
+            .filter(|&standard| self.recent.standard_of(text).as_deref() != Some(standard))
+    }
+
+    fn is_preferred_spelling(&self, text: &str) -> bool {
+        self.base.is_preferred_spelling(text)
+    }
+
+    fn is_user_word(&self, text: &str, typed: &[Syllable]) -> bool {
+        self.base.is_user_word(text, typed)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::lexicon::MemLexicon;
+
+    const LEX: &str = "#! prefer-spelling 台灣 臺灣
+#! prefer-spelling 按步就班 按部就班
+#! prefer-spelling 身份 身分
+#! prefer-spelling 恰如其份 恰如其分
+臺灣\tㄊㄞˊ ㄨㄢ\t90
+台灣\tㄊㄞˊ ㄨㄢ\t10
+臺南\tㄊㄞˊ ㄋㄢˊ\t90
+台南\tㄊㄞˊ ㄋㄢˊ\t10
+按部就班\tㄢˋ ㄅㄨˋ ㄐㄧㄡˋ ㄅㄢ\t90
+按步就班\tㄢˋ ㄅㄨˋ ㄐㄧㄡˋ ㄅㄢ\t10
+身分\tㄕㄣ ㄈㄣˋ\t90
+身份\tㄕㄣ ㄈㄣˋ\t10
+恰如其分\tㄑㄧㄚˋ ㄖㄨˊ ㄑㄧˊ ㄈㄣˋ\t90
+恰如其份\tㄑㄧㄚˋ ㄖㄨˊ ㄑㄧˊ ㄈㄣˋ\t10
+他\tㄊㄚ\t90
+她\tㄊㄚ\t30
+它\tㄊㄚ\t20
+他們\tㄊㄚ ㄇㄣ˙\t90
+她們\tㄊㄚ ㄇㄣ˙\t30
+";
+
+    fn first(context: &str, zhuyin: &str) -> String {
+        let base = MemLexicon::from_tsv(LEX).unwrap();
+        let recent = Recent::new(context, &base);
+        let syls: Vec<Syllable> = zhuyin
+            .split(' ')
+            .map(|s| {
+                let y = Syllable::parse(s).unwrap();
+                y.with_tone(y.tone.unwrap_or(crate::syllable::Tone::T1))
+            })
+            .collect();
+        recent.over(&base).lookup(&syls)[0].text.clone()
+    }
+
+    #[test]
+    fn a_pronoun_used_before_is_preferred() {
+        assert_eq!(first("", "ㄊㄚ"), "他");
+        assert_eq!(first("她出生的日期，", "ㄊㄚ"), "她");
+        assert_eq!(first("她出生的日期，", "ㄊㄚ ㄇㄣ˙"), "她們");
+        assert_eq!(first("他和她", "ㄊㄚ"), "他");
+        assert_eq!(first("它們之間", "ㄊㄚ"), "他");
+    }
+
+    #[test]
+    fn the_latest_spelling_of_a_word_is_kept() {
+        assert_eq!(first("", "ㄊㄞˊ ㄨㄢ"), "臺灣");
+        assert_eq!(first("我住台灣", "ㄊㄞˊ ㄨㄢ"), "台灣");
+        assert_eq!(first("我住台灣", "ㄊㄞˊ ㄋㄢˊ"), "台南");
+        assert_eq!(first("台灣就是臺灣", "ㄊㄞˊ ㄋㄢˊ"), "臺南");
+        assert_eq!(first("臺灣就是台灣", "ㄊㄞˊ ㄋㄢˊ"), "台南");
+    }
+
+    #[test]
+    fn an_accepted_variant_is_kept_for_the_same_word_only() {
+        assert_eq!(first("", "ㄕㄣ ㄈㄣˋ"), "身分");
+        assert_eq!(first("他的身份", "ㄕㄣ ㄈㄣˋ"), "身份");
+        assert_eq!(first("他的身份就是身分", "ㄕㄣ ㄈㄣˋ"), "身分");
+        assert_eq!(first("他的身份", "ㄑㄧㄚˋ ㄖㄨˊ ㄑㄧˊ ㄈㄣˋ"), "恰如其分");
+    }
+
+    #[test]
+    fn a_misspelling_before_the_cursor_is_not_repeated() {
+        let zhuyin = "ㄢˋ ㄅㄨˋ ㄐㄧㄡˋ ㄅㄢ";
+        assert_eq!(first("凡事按步就班，", zhuyin), "按部就班");
+        assert_eq!(first("去散步，", zhuyin), "按部就班");
+    }
+
+    #[test]
+    fn a_used_spelling_is_no_longer_replaced() {
+        let base = MemLexicon::from_tsv(LEX).unwrap();
+        let used = Recent::new("我住台灣，按步就班", &base);
+        assert_eq!(used.over(&base).preferred_spelling("台灣"), None);
+        assert_eq!(
+            used.over(&base).preferred_spelling("按步就班"),
+            Some("按部就班")
+        );
+        let unused = Recent::new("我住這裡", &base);
+        assert_eq!(unused.over(&base).preferred_spelling("台灣"), Some("臺灣"));
+    }
+
+    #[test]
+    fn a_used_pronoun_inherits_the_word_pairs_of_its_siblings() {
+        let pair = |a: &str, b: &str| (a.to_string(), b.to_string());
+        let base = MemLexicon::from_tsv(LEX)
+            .unwrap()
+            .with_bigrams([(pair("他", "說"), 3.0), (pair("問", "他"), 2.0)].into());
+        let recent = Recent::new("她來了", &base);
+        let lex = recent.over(&base);
+        assert_eq!(lex.bigram("她", "說"), 3.0);
+        assert_eq!(lex.bigram("問", "她"), 2.0);
+        assert!(lex.bigram_cap("她").unwrap() >= 3.0);
+        assert_eq!(Recent::default().over(&base).bigram("她", "說"), 0.0);
+    }
+
+    #[test]
+    fn only_adjacent_characters_form_a_pair() {
+        let base = MemLexicon::from_tsv(LEX).unwrap();
+        let recent = Recent::new("楊洋，林默", &base);
+        let lex = recent.over(&base);
+        assert_eq!(lex.bigram("楊", "洋"), PAIR_BONUS);
+        assert_eq!(lex.bigram("洋", "林"), 0.0);
+        assert!(lex.bigram_cap("楊").unwrap() >= lex.bigram("楊", "洋"));
+    }
+
+    #[test]
+    fn no_context_leaves_the_lexicon_as_it_was() {
+        let base = MemLexicon::from_tsv(LEX).unwrap();
+        let recent = Recent::default();
+        let syls = [Syllable::parse("ㄊㄚ")
+            .unwrap()
+            .with_tone(crate::syllable::Tone::T1)];
+        assert_eq!(recent.over(&base).lookup(&syls), base.lookup(&syls));
+        assert_eq!(recent.over(&base).bigram_cap("他"), base.bigram_cap("他"));
+    }
+}
