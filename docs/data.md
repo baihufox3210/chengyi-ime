@@ -17,9 +17,17 @@ Examples: `data/zh/lexicon.sample.tsv`, `data/en/words.sample.txt`.
 - `ime-cli compile-bigram bigram.tsv bigram.bin` writes a compact binary (5 bytes per pair, lossless up to 4 decimals) that the daemon memory-maps instead of parsing.
 - `ime-cli compile-lexicon lexicon.tsv lexicon.bin` writes the fully built lexicon (post-merge, with the character priors already computed) so the daemon loads it directly and skips parsing, sorting and prior computation at startup. Recompile whenever `lexicon.tsv` changes; the daemon prefers `lexicon.bin` when both are present.
 
+## Grammar rules
+
+[`data/zh/grammar.txt`](../data/zh/grammar.txt) lists sentence patterns that help decide between homophones: the objects a verb usually takes (寄 with 信 or 包裹, 記 with 名字 or 密碼), positions usually filled by a verb (誰＿了, 是誰＿的), classifiers and their nouns, sums (一加一, 二乘三) and words such as 在 and 事 at the end of a sentence. The file is compiled into the program, so changing it needs a rebuild.
+
+Each pattern gives a weight and a sequence of required words, word classes (`@人`, `@衣物`…) or gaps; a verb line such as `動詞 甲丙丁 寄 信 包裹 …` expands into several patterns at once: `V 了/過… O`, `V 的 O`, `把 O V 了/好`, `幫 @人 V …` and the object-before-verb order (信已經寄了). The syntax is documented at the top of the file.
+
+A matching pattern earns a bonus, so a strong enough word frequency or word pair can still win. The language model’s candidates are ranked with the same bonus. A character the user has picked is never changed. The rules only choose between words that are in the lexicon, and an object that is in none of the lists or noun classes gets no help from the verb patterns. `DecodeConfig::grammar` turns the rules off for comparison.
+
 ## Ministry of Education word choices
 
-The package and the online lexicon installer use the Ministry of Education’s Concised Mandarin Chinese Dictionary (version `2014_20260929`) as the primary reference for current word forms and readings. The Revised Mandarin Chinese Dictionary supplies references for specialist entries such as 鉋刀. Corpus frequencies still rank contextual choices. The lexicon retains alternative spellings and users can select characters by syllable. The same table lists common misspellings found in the source lexicons, such as 按步就班 and 家俱: they rank below the dictionary form, share its word-pair statistics, and the language model never switches to them. [Concised dictionary](https://dict.concised.moe.edu.tw/) · [Revised dictionary](https://dict.revised.moe.edu.tw/) · [Spelling sources](../data/zh/moe-preferred.tsv)
+The package and the online lexicon installer use the Ministry of Education’s Concised Mandarin Chinese Dictionary (version `2014_20260929`) as the primary reference for current word forms and readings. The Revised Mandarin Chinese Dictionary supplies references for specialist entries such as 鉋刀. Corpus frequencies still rank contextual choices. The lexicon retains alternative spellings and users can select characters by syllable. The same table lists common misspellings found in the source lexicons, such as 按步就班 and 家俱: they rank below the dictionary form, share its word-pair statistics, and the language model never switches to them. The text before the cursor can override the word form for accepted variants only: after 台灣 the decoder writes 台南, and after 身份 it writes 身份 again, but a misspelling before the cursor is not repeated. The dictionary lists only the standard readings, so `scripts/add_spoken.py` adds the ones people in Taiwan also say, from [`data/zh/spoken-readings.tsv`](../data/zh/spoken-readings.tsv): 播放 ㄅㄛ ㄈㄤˋ, 暫時 ㄗㄢˋ ㄕˊ, 記得 ㄐㄧˋ ㄉㄜ˙. Unless marked as equally standard, a spoken reading never outranks a common word that is normally read that way, so 報到 still comes before 報導 for ㄅㄠˋ ㄉㄠˋ. `scripts/add_names.py` adds about 570 common given names from [`data/zh/names.tsv`](../data/zh/names.tsv) at low frequencies, and word pairs that link each of them to the most common surnames, so 莊志明 is not written 裝置名. Less common names still need to be picked once. [Concised dictionary](https://dict.concised.moe.edu.tw/) · [Revised dictionary](https://dict.revised.moe.edu.tw/) · [Spelling sources](../data/zh/moe-preferred.tsv)
 
 The original workbook archive and its usage notice are retained in the installed `moe/` directory. `scripts/apply_moe.py` reads the workbook’s headwords and readings for the lookup table. To apply the same preferences to an existing lexicon, run it with the base TSV, the official ZIP and `--version 2014_20260929` and save its output to a separate TSV. [Official download](https://language.moe.gov.tw/001/Upload/Files/site_content/M0001/respub/dict_concised_download.html)
 
@@ -44,7 +52,7 @@ IME_CLI=$PWD/target/release/ime-cli scripts/build_stats.sh --base /tmp/chengyi-b
   --ptt ~/.local/share/chengyi-ime
 ```
 
-Use the two output files together. The corpus frequencies are already in the lexicon. Apply `scripts/apply_moe.py` to the resulting lexicon to add the same word choices as the package.
+Use the two output files together. The corpus frequencies are already in the lexicon. Apply `scripts/apply_moe.py`, `scripts/add_spoken.py` and `scripts/add_names.py lexicon` to the resulting lexicon, and `scripts/add_names.py pairs` to `bigram.tsv`, to add the same word choices, readings and names as the package.
 
 The last lexicon step corrects single characters:
 

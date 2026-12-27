@@ -30,7 +30,10 @@ No mode switch. Nothing leaves your computer.</p>
 
 - **No mode switch.** Type `hello su3cl3` and get "hello 你好". English and Dachen Zhuyin are told apart key by key.
 - **Whole-sentence conversion** from word frequencies, word pairs and the text around the cursor.
+- **Sentence patterns.** Built-in rules look at what a verb acts on and where it stands, so 幫我寄一下明信片 is not written with 記, and 你載了小孩沒有 is not written with 在.
 - **On-device language model** (optional, llama.cpp). It refines character choices, can fix English word choices in context and shows likely continuations as gray ghost text.
+- **Type it the way you say it.** 播放 works as ㄅㄛ or ㄅㄛˋ, 暫時 as ㄗㄢˋ or ㄓㄢˋ, 氣氛 as ㄈㄣ or ㄈㄣˋ.
+- **Follows the text before the cursor.** It prefers the names, 她 or 他, and 台 or 臺 you have just used.
 - **Forgiving.** Wrong tones, adjacent-key slips and one extra or missing key are recovered.
 - **Learns from you.** Chosen words, word pairs and new words such as names. History is encrypted, kept 180 days, and never recorded in password fields or terminals.
 - **Sliding preedit.** Long sentences flow into the text instead of being cut off.
@@ -228,6 +231,7 @@ The code is [MIT](LICENSE). Data is downloaded at install or packaging time, nev
 - Chinese lexicon: [libchewing-data](https://github.com/chewing/libchewing-data), LGPL-2.1-or-later, libchewing Core Team.
 - Standard word forms and readings: Ministry of Education, R.O.C., [Concised Mandarin Chinese Dictionary](https://dict.concised.moe.edu.tw/) version `2014_20260929`, CC BY-ND 3.0 Taiwan.
 - Word frequencies and pairs: [McBopomofo](https://github.com/openvanilla/McBopomofo) word counts (MIT, Mengjuei Hsieh et al.), libchewing-data chewing_v4 word pairs (CC BY 4.0, libchewing Core Team) and counts from the [Gossiping-Chinese-Corpus](https://github.com/zake7749/Gossiping-Chinese-Corpus) (repository Apache-2.0, Kai-Chou Yang; text by PTT users; DOI 10.34740/DVS/676336). Only numbers are shipped, never corpus text.
+- Common names: Taiwan name statistics as listed in [Faker](https://github.com/joke2k/faker) (MIT), plus names added by hand.
 - English word list: [FrequencyWords](https://github.com/hermitdave/FrequencyWords), CC-BY-SA-4.0, Hermit Dave.
 - Language models: [chengyi-di](https://huggingface.co/baihufox/chengyi-di) and [chengyi-lan](https://huggingface.co/baihufox/chengyi-lan), CC-BY-NC-SA-4.0, **non-commercial use only**. Trained from scratch, not derived from Qwen weights.
 

@@ -876,6 +876,29 @@ fn llm_jobs_carry_rising_decoder_costs() {
     assert!(costs.windows(2).all(|w| w[0] <= w[1]));
 }
 
+#[test]
+fn llm_costs_count_the_sentence_pattern() {
+    let words =
+        "我\tㄨㄛˇ\t900\n幫\tㄅㄤ\t500\n撥\tㄅㄛ\t90\n剝\tㄅㄛ\t60\n蒜頭\tㄙㄨㄢˋ ㄊㄡˊ\t50\n";
+    let cost = |grammar: bool| {
+        let base = EngineConfig::default();
+        let decode = DecodeConfig {
+            grammar,
+            ..base.decode.clone()
+        };
+        let mut e = engine_with(words, EngineConfig { decode, ..base });
+        type_str(&mut e, "1; ji31i nj04w.6");
+        let job = last_job(&mut e);
+        let of = |text: &str| {
+            let i = job.candidates.iter().position(|c| c == text);
+            job.costs[i.unwrap_or_else(|| panic!("{text}: {:?}", job.candidates))].unwrap()
+        };
+        of("幫我撥蒜頭") - of("幫我剝蒜頭")
+    };
+    assert!(cost(false) < 0.0);
+    assert!(cost(true) > 5.0);
+}
+
 const LEX_CROWD: &str = "舊址\tㄐㄧㄡˋ ㄓˇ\t50\n就\tㄐㄧㄡˋ\t10\n舊\tㄐㄧㄡˋ\t5\n只\tㄓˇ\t10\n址\tㄓˇ\t1\n計\tㄐㄧˋ\t10\n技\tㄐㄧˋ\t10\n際\tㄐㄧˋ\t10\n記\tㄐㄧˋ\t10\n紀\tㄐㄧˋ\t10\n季\tㄐㄧˋ\t10\n寄\tㄐㄧˋ\t10\n劑\tㄐㄧˋ\t10\n";
 
 #[test]
@@ -1319,7 +1342,13 @@ fn bigram_engine(pairs: &[(&str, &str)]) -> Engine {
         Box::new(Dachen),
         Arc::new(lex),
         Arc::new(EnglishLexicon::default()),
-        EngineConfig::default(),
+        EngineConfig {
+            decode: DecodeConfig {
+                grammar: false,
+                ..EngineConfig::default().decode
+            },
+            ..EngineConfig::default()
+        },
     );
     focus(&mut e, 0);
     e
@@ -1345,6 +1374,37 @@ fn candidates_follow_the_word_after_them() {
     named(&mut e, NamedKey::Home);
     let r = named(&mut e, NamedKey::Down);
     assert_eq!(candidate_items(&r)[..2], ["建", "見"]);
+}
+
+const LEX_NAMES: &str = "揚\tㄧㄤˊ\t90\n楊\tㄧㄤˊ\t60\n洋\tㄧㄤˊ\t50\n他\tㄊㄚ\t90\n她\tㄊㄚ\t30\n";
+
+#[test]
+fn a_name_in_the_text_before_the_composition_is_typed_the_same_way() {
+    let mut e = engine_with(LEX_NAMES, EngineConfig::default());
+    type_str(&mut e, "u;6u;6");
+    assert_eq!(e.composition(CTX), "揚揚");
+
+    let mut e = engine_with(LEX_NAMES, EngineConfig::default());
+    surrounding(&mut e, "導演是楊洋，");
+    type_str(&mut e, "u;6u;6");
+    assert_eq!(e.composition(CTX), "楊洋");
+    assert_eq!(last_job(&mut e).candidates[0], "楊洋");
+}
+
+#[test]
+fn changed_text_before_the_composition_is_noticed() {
+    let mut e = engine_with(LEX_NAMES, EngineConfig::default());
+    surrounding(&mut e, "她來了。");
+    type_str(&mut e, "w8 ");
+    assert_eq!(e.composition(CTX), "她");
+    let r = named(&mut e, NamedKey::Down);
+    assert_eq!(candidate_items(&r)[..2], ["她", "他"]);
+    named(&mut e, NamedKey::Escape);
+    named(&mut e, NamedKey::Escape);
+
+    surrounding(&mut e, "他來了。");
+    type_str(&mut e, "w8 ");
+    assert!(e.composition(CTX).ends_with('他'));
 }
 
 #[test]
@@ -1446,6 +1506,7 @@ fn a_committed_correction_remembers_the_phrase_and_its_exact_reading() {
     assert_eq!(last_job(&mut e).candidates, ["加具"]);
     assert_eq!(commits(&named(&mut e, NamedKey::Enter)), ["加具"]);
     assert!(learned(&mut e).is_empty());
+    surrounding(&mut e, "");
     type_str(&mut e, "ru8 ");
     assert_eq!(e.composition(CTX), "家");
 }

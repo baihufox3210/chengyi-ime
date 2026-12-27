@@ -1,3 +1,4 @@
+use crate::grammar::{self, Agreement, Grammar, WordCache};
 use crate::lexicon::{BOUNDARY, Entry, Lexicon, bigram_after};
 use crate::segment::{Span, SpanKind};
 use crate::syllable::Syllable;
@@ -31,6 +32,7 @@ pub struct DecodeConfig {
     pub unknown_syllable_cost: f32,
     pub max_alternatives: usize,
     pub segment_penalty: f32,
+    pub grammar: bool,
 }
 
 impl Default for DecodeConfig {
@@ -39,6 +41,7 @@ impl Default for DecodeConfig {
             unknown_syllable_cost: 30.0,
             max_alternatives: 9,
             segment_penalty: 0.0,
+            grammar: true,
         }
     }
 }
@@ -83,6 +86,14 @@ pub struct Decoder {
     runs: Vec<RunCache>,
     lead: String,
     nbest_cache: NbestCache,
+    revision: Revision,
+    agreements: Vec<Agreement>,
+}
+
+#[derive(Debug, Default)]
+struct Revision {
+    words: WordCache,
+    run: RunCache,
 }
 
 impl Decoder {
@@ -92,6 +103,8 @@ impl Decoder {
             runs: Vec::new(),
             lead: String::new(),
             nbest_cache: NbestCache::default(),
+            revision: Revision::default(),
+            agreements: Vec::new(),
         }
     }
 
@@ -114,8 +127,13 @@ impl Decoder {
         }
     }
 
+    pub fn agreements(&self) -> &[Agreement] {
+        &self.agreements
+    }
+
     pub fn invalidate(&mut self) {
         self.runs.clear();
+        self.revision = Revision::default();
         self.nbest_cache.runs.clear();
     }
 
@@ -131,6 +149,7 @@ impl Decoder {
     ) -> Vec<Segment> {
         let mut out = Vec::new();
         let mut run_idx = 0;
+        self.agreements.clear();
         for (gi, group) in spans.chunk_by(|a, b| is_zh(a) == is_zh(b)).enumerate() {
             if !is_zh(&group[0]) {
                 out.extend(group.iter().filter_map(english_segment));
@@ -140,7 +159,24 @@ impl Decoder {
                 self.runs.push(RunCache::default());
             }
             let lead = if gi == 0 { self.lead.as_str() } else { "" };
-            out.extend(self.runs[run_idx].decode(group, lex, &self.cfg, constraints, lead));
+            let run = &mut self.runs[run_idx];
+            let words = run.decode(group, lex, &self.cfg, constraints, lead);
+            if self.cfg.grammar {
+                let first = (run.cost, words);
+                let (words, agreements) = revise(
+                    &mut self.revision,
+                    group,
+                    lex,
+                    &self.cfg,
+                    constraints,
+                    lead,
+                    first,
+                );
+                out.extend(words);
+                self.agreements.extend(agreements);
+            } else {
+                out.extend(words);
+            }
             run_idx += 1;
         }
         self.runs.truncate(run_idx);
@@ -805,7 +841,7 @@ impl Lattice {
         lex: &dyn Lexicon,
         before: Before,
         max_alts: usize,
-    ) -> Vec<Segment> {
+    ) -> (f32, Vec<Segment>) {
         let n = syls.len();
         let last = &self.nodes[n];
         let total = |i: usize| last[i].best - self.tail(lex, n, &last[i], Some(BOUNDARY));
@@ -816,8 +852,9 @@ impl Lattice {
                 b
             }
         }) else {
-            return Vec::new();
+            return (f32::INFINITY, Vec::new());
         };
+        let cost = total(i);
         let mut words = Vec::new();
         let mut pos = n;
         while pos > 0 {
@@ -829,7 +866,7 @@ impl Lattice {
             pos = node.from;
         }
         words.reverse();
-        words
+        (cost, words)
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -922,6 +959,7 @@ struct RunCache {
     locks: Vec<RunLock>,
     max_len: usize,
     lattice: Lattice,
+    cost: f32,
 }
 
 impl RunCache {
@@ -954,9 +992,10 @@ impl RunCache {
 
         let before = Before::lead(lead);
         self.lattice.extend(&syls, &run_locks, p, lex, cfg, before);
-        let words = self
-            .lattice
-            .best_path(&items, &syls, lex, before, cfg.max_alternatives);
+        let (cost, words) =
+            self.lattice
+                .best_path(&items, &syls, lex, before, cfg.max_alternatives);
+        self.cost = cost;
 
         self.syls = syls;
         self.lead = lead.to_owned();
@@ -964,6 +1003,117 @@ impl RunCache {
         self.max_len = max_len;
         words
     }
+}
+
+const REVISIONS: usize = 6;
+const SPLIT_WORD_COST: f32 = 3.0;
+
+#[allow(clippy::too_many_arguments)]
+fn revise(
+    scratch: &mut Revision,
+    run: &[Span],
+    lex: &dyn Lexicon,
+    cfg: &DecodeConfig,
+    constraints: Constraints<'_>,
+    lead: &str,
+    first: (f32, Vec<Segment>),
+) -> (Vec<Segment>, Vec<Agreement>) {
+    let (mut cost, mut words) = first;
+    let items = run_items(run);
+    let mut reading = Grammar::builtin().read(&items, lex, &mut scratch.words);
+    let fixed = fixed_characters(&items, constraints);
+    let decided = |p: &Lock| fixed.iter().find(|(raw, _)| *raw == p.raw).map(|(_, c)| *c);
+    let allowed = |a: &Agreement| {
+        let mut picks = a.picks.iter();
+        picks.all(|p| decided(p).is_none_or(|c| c.is_some_and(|c| p.text.starts_with(c))))
+    };
+    let mut found: Vec<Agreement> = Vec::new();
+    let mut tried: Vec<Vec<Lock>> = Vec::new();
+    for round in 0..=REVISIONS {
+        let shown = grammar::characters(&words, run);
+        let (met, unmet): (Vec<_>, Vec<_>) = reading
+            .agreements(&shown, &words)
+            .into_iter()
+            .partition(|(_, met)| *met);
+        let met: Vec<_> = met.into_iter().map(|(a, _)| a).collect();
+        let unmet: Vec<_> = unmet.into_iter().map(|(a, _)| a).collect();
+        let next = unmet
+            .iter()
+            .find(|a| round < REVISIONS && allowed(a) && !tried.contains(&a.picks))
+            .cloned();
+        found = met;
+        let kept = found.len();
+        found.extend(unmet);
+        let Some(next) = next else {
+            break;
+        };
+        let mut picks = constraints.picks.to_vec();
+        let kept = found[..kept]
+            .iter()
+            .filter(|a| allowed(a) && !a.picks.iter().any(|p| conflicts(p, &next.picks)));
+        for a in kept.chain([&next]) {
+            picks.extend(a.picks.iter().filter(|p| decided(p).is_none()).cloned());
+        }
+        picks.sort_by_key(|p| p.raw.start);
+        picks.dedup();
+        let revised = scratch.run.decode(
+            run,
+            lex,
+            cfg,
+            Constraints {
+                locks: constraints.locks,
+                picks: &picks,
+            },
+            lead,
+        );
+        let gain = grammar::preference(&found, &shown, &grammar::characters(&revised, run));
+        let split = SPLIT_WORD_COST * split_words(&words, &next) as f32;
+        if scratch.run.cost + split - gain < cost {
+            cost = scratch.run.cost;
+            words = revised;
+        }
+        tried.push(next.picks);
+    }
+    (words, found)
+}
+
+type FixedCharacter = (Range<usize>, Option<char>);
+
+fn fixed_characters(
+    items: &[(Syllable, usize, usize)],
+    constraints: Constraints<'_>,
+) -> Vec<FixedCharacter> {
+    let mut out = Vec::new();
+    for l in constraints.locks.iter().chain(constraints.picks) {
+        let inside: Vec<_> = items
+            .iter()
+            .filter(|it| it.1 < l.raw.end && l.raw.start < it.2)
+            .collect();
+        let known = inside.len() == l.text.chars().count();
+        let mut chars = l.text.chars();
+        for it in inside {
+            out.push((it.1..it.2, chars.next().filter(|_| known)));
+        }
+    }
+    out
+}
+
+fn split_words(words: &[Segment], change: &Agreement) -> usize {
+    words
+        .iter()
+        .filter(|g| g.syllables.len() > 1 && !change.words.contains(&g.raw))
+        .filter(|g| {
+            change.picks.iter().any(|p| {
+                g.raw.start <= p.raw.start && p.raw.end <= g.raw.end && !g.text.contains(&p.text)
+            })
+        })
+        .count()
+}
+
+fn conflicts(pick: &Lock, others: &[Lock]) -> bool {
+    others
+        .iter()
+        .any(|o| o.raw == pick.raw && o.text != pick.text)
 }
 
 fn run_items(run: &[Span]) -> Vec<(Syllable, usize, usize)> {

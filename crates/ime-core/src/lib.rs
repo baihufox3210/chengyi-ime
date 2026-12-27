@@ -3,6 +3,7 @@ pub mod context;
 pub mod decoder;
 pub mod engine;
 pub mod english;
+pub mod grammar;
 pub mod keymap;
 pub mod lexicon;
 pub mod llm;
@@ -10,6 +11,7 @@ pub mod palette;
 pub mod phrases;
 pub mod privacy;
 pub mod punct;
+pub mod recent;
 pub mod segment;
 pub mod syllable;
 
