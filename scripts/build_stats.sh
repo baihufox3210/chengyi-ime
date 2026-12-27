@@ -5,7 +5,7 @@ MCBOPOMOFO=34fad8208fade9b6f99fe9961baaeb007c1f1bc4
 MCBOPOMOFO_BASE=https://raw.githubusercontent.com/openvanilla/McBopomofo/$MCBOPOMOFO/Source/Data
 CHEWING_V4=e5d726d9c09afd562309b05d9adad29940de5ebb
 CHEWING_V4_URL=https://codeberg.org/chewing/libchewing-data/raw/commit/$CHEWING_V4/dict/chewing_v4/bigram_p50.arpa
-CHEWING_V4_SHA256=${CHEWING_V4_SHA256:-}
+CHEWING_V4_SHA256=${CHEWING_V4_SHA256:-ce25ad7e282cfc710f61eea20ba666b3116ffc37de02f92e2df889fbeb811ee5}
 PTT=65b7e3630a560223a2b4d702d78d120d5ff1e8dd
 PTT_URL=https://raw.githubusercontent.com/zake7749/Gossiping-Chinese-Corpus/$PTT/data/Gossiping-QA-Dataset-2_0.csv
 PTT_SHA256=1f3689826277cf6a34e10ff633c6fec9a2cebb5985daec5a37f8a4f87dc87a88
@@ -28,7 +28,7 @@ usage() {
     echo "         heterophony1.list、heterophony2.list、heterophony3.list、bigram_p50.arpa" >&2
     echo "         （加 --ptt 時還要 Gossiping-QA-Dataset-2_0.csv）" >&2
     echo "  --chewing-v4-sha256 雜湊：檢查 bigram_p50.arpa 的 SHA-256（也可用環境變數 CHEWING_V4_SHA256）；" >&2
-    echo "         腳本裡還沒固定雜湊時，不給就只印出這次下載的雜湊，不檢查" >&2
+    echo "         預設為腳本裡固定的雜湊" >&2
     echo "  IME_CLI：ime-cli 執行檔（預設為 PATH 裡的 ime-cli）" >&2
     echo "  需要的檔案網址：" >&2
     echo "    $MCBOPOMOFO_BASE/phrase.occ" >&2
