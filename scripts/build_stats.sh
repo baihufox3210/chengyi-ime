@@ -123,15 +123,17 @@ lexicon_args=(--base "$base" --mcbopomofo "$tmp" --simplified "$here/../data/zh/
 "${stats[@]}" lexicon "${lexicon_args[@]}" >"$tmp/lexicon.tsv"
 bigram_args=(--arpa "$tmp/bigram_p50.arpa")
 if [[ ${#corpora[@]} -gt 0 ]]; then
+    min_count=2
+    [[ -z $kn ]] || min_count=1
     grep -hv '^#' "${corpora[@]}" |
-        IME_LEXICON="$tmp/lexicon.tsv" "$ime_cli" ngram --counts "$tmp/counts" --min-count 2
-    if [[ -n $kn ]]; then
-        # 接續次數 N1+(·w) 要算到只出現一次的詞對，所以另跑 min-count 1
-        grep -hv '^#' "${corpora[@]}" |
-            IME_LEXICON="$tmp/lexicon.tsv" "$ime_cli" ngram --counts "$tmp/counts-kn" --min-count 1
-    fi
+        IME_LEXICON="$tmp/lexicon.tsv" "$ime_cli" ngram --counts "$tmp/counts" --min-count "$min_count"
     word_counts=(--unigram-counts "$tmp/counts/unigram-counts.tsv")
-    [[ -n $kn ]] && word_counts=(--continuation "$tmp/counts-kn/bigram-counts.tsv")
+    if [[ -n $kn ]]; then
+        # 接續次數需要所有詞對，一般詞對統計仍只採用至少出現兩次的詞對。
+        mv "$tmp/counts/bigram-counts.tsv" "$tmp/all-pairs.tsv"
+        LC_ALL=C awk -F '\t' '!/^#/ && $3 >= 2' "$tmp/all-pairs.tsv" >"$tmp/counts/bigram-counts.tsv"
+        word_counts=(--continuation "$tmp/all-pairs.tsv")
+    fi
     "${stats[@]}" lexicon "${lexicon_args[@]}" "${word_counts[@]}" >"$tmp/lexicon.tsv"
     bigram_args+=(--counts "$tmp/counts/bigram-counts.tsv" --unigram-counts "$tmp/counts/unigram-counts.tsv")
 fi
