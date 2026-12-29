@@ -816,7 +816,13 @@ fn compile_lexicon(input: &Path, output: &Path) -> CliResult<ExitCode> {
 }
 
 fn run() -> CliResult<ExitCode> {
-    let args: Vec<String> = std::env::args().skip(1).collect();
+    let args: Vec<String> = std::env::args_os()
+        .skip(1)
+        .map(|a| {
+            a.into_string()
+                .map_err(|a| format!("參數不是有效的 UTF-8：{a:?}"))
+        })
+        .collect::<Result<_, _>>()?;
     let Some((cmd, rest)) = args.split_first() else {
         eprintln!("{USAGE}");
         return Ok(ExitCode::from(2));
@@ -948,10 +954,19 @@ fn run() -> CliResult<ExitCode> {
                 ngram::NgramOpts {
                     out,
                     counts,
-                    min_count: num("--min-count", 5.0)? as u32,
+                    min_count: match flag_value(rest, "--min-count")? {
+                        None => 5,
+                        Some(v) => v.parse::<u32>().map_err(|_| "--min-count 需要非負整數")?,
+                    },
                     weight: num("--weight", 0.8)?,
                     unigram_weight: num("--unigram-weight", 0.8)?,
-                    unigram_cap: num("--unigram-cap", 4.0)?,
+                    unigram_cap: {
+                        let c = num("--unigram-cap", 4.0)?;
+                        if !c.is_finite() || c < 0.0 {
+                            return Err("--unigram-cap 需要有限且不小於 0 的數".into());
+                        }
+                        c
+                    },
                     min_bonus: num("--min-bonus", 0.5)?,
                 },
             )?;

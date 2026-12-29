@@ -74,12 +74,20 @@ pub(super) struct ReplayOpts {
 }
 
 pub(super) fn flag_value<'a>(args: &'a [String], name: &str) -> CliResult<Option<&'a str>> {
-    match args.iter().position(|a| a == name) {
-        None => Ok(None),
-        Some(i) => args
-            .get(i + 1)
-            .map(|v| Some(v.as_str()))
-            .ok_or_else(|| format!("{name} 需要一個值").into()),
+    let mut hits = args
+        .iter()
+        .enumerate()
+        .filter(|(_, a)| *a == name)
+        .map(|(i, _)| i);
+    let Some(i) = hits.next() else {
+        return Ok(None);
+    };
+    if hits.next().is_some() {
+        return Err(format!("{name} 重複指定").into());
+    }
+    match args.get(i + 1) {
+        Some(v) if !v.starts_with("--") => Ok(Some(v.as_str())),
+        _ => Err(format!("{name} 需要一個值").into()),
     }
 }
 
@@ -175,4 +183,22 @@ pub(super) fn replay(ime: &Ime, opts: ReplayOpts) -> CliResult<ExitCode> {
         std::fs::write(path, outcomes)?;
     }
     Ok(ExitCode::SUCCESS)
+}
+
+#[cfg(test)]
+mod flag_tests {
+    use super::flag_value;
+
+    fn v(a: &[&str]) -> Vec<String> {
+        a.iter().map(|s| s.to_string()).collect()
+    }
+
+    #[test]
+    fn flag_value_rules() {
+        assert_eq!(flag_value(&v(&["--out", "x"]), "--out").unwrap(), Some("x"));
+        assert_eq!(flag_value(&v(&["--show"]), "--out").unwrap(), None);
+        assert!(flag_value(&v(&["--out", "--show"]), "--out").is_err());
+        assert!(flag_value(&v(&["--out"]), "--out").is_err());
+        assert!(flag_value(&v(&["--out", "a", "--out", "b"]), "--out").is_err());
+    }
 }
