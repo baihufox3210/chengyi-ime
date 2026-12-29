@@ -410,6 +410,8 @@ fn structured_ascii(word: &str, toned: bool) -> bool {
     // The decimal point is also a Zhuyin rime. Keep a complete toned reading.
     let decimal = !toned
         && word
+            .strip_prefix(['-', '+'])
+            .unwrap_or(word)
             .split_once('.')
             .is_some_and(|(left, right)| digits(left) && digits(right));
     version || acronym_code || hyphenated || wifi || clock_or_ratio || decimal

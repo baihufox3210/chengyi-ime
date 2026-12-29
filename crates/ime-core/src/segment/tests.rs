@@ -65,7 +65,7 @@ fn prerelease_versions_and_wifi_names_stay_in_one_span() {
 
 #[test]
 fn structured_numbers_stay_in_one_span_at_token_boundaries() {
-    for token in ["9:03", "24/7", "10.4", "12.7"] {
+    for token in ["9:03", "24/7", "10.4", "12.7", "-12.7", "+12.7"] {
         let raw = keys(&format!("su3，{token}。"), LangHint::Auto);
         let spans = seg(&raw, &none());
         assert_eq!(texts(&spans), ["ㄋㄧˇ", "，", token, "。"]);
