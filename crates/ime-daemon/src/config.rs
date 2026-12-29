@@ -67,6 +67,15 @@ pub fn parse(src: &str) -> (Settings, Vec<String>) {
     (settings, problems)
 }
 
+/// Reads a file; `Ok(None)` means it does not exist.
+pub fn read_optional(path: &Path) -> std::io::Result<Option<String>> {
+    match std::fs::read_to_string(path) {
+        Ok(src) => Ok(Some(src)),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(e),
+    }
+}
+
 pub fn load(path: &Path) -> (Settings, Vec<String>) {
     match std::fs::read_to_string(path) {
         Ok(src) => parse(&src),

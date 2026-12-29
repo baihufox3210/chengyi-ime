@@ -43,6 +43,7 @@ const BIGRAM_SCALE: f32 = 1.0;
 const WRITE_TIMEOUT: Duration = Duration::from_secs(2);
 const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(8);
 const ACCEPT_BACKOFF: Duration = Duration::from_millis(200);
+const RELOAD_CHECK_EVERY: Duration = Duration::from_secs(1);
 const REFRESH_EVERY: u32 = 20;
 const MAX_CONNECTIONS: usize = 32;
 const LLM_IDLE_SECS: u64 = 300;
@@ -357,6 +358,7 @@ struct ConfigWatch {
     base: Mutex<MemLexicon>,
     plugin_roots: Vec<PathBuf>,
     plugins_stamp: Mutex<Option<SystemTime>>,
+    last_check: Mutex<Option<Instant>>,
     state: Mutex<(config::Settings, Option<SystemTime>)>,
     weights: Mutex<(Arc<config::Weights>, Option<SystemTime>)>,
 }
@@ -386,9 +388,20 @@ impl ConfigWatch {
             base: Mutex::new(base),
             plugin_roots,
             plugins_stamp: Mutex::new(plugins_stamp),
+            last_check: Mutex::new(None),
             state: Mutex::new((settings, stamp)),
         };
         (watch, settings, problems)
+    }
+
+    /// Rate-limits the stat-based reload checks, shared by all connections.
+    fn check_due(&self, now: Instant, min: Duration) -> bool {
+        let mut last = lock(&self.last_check);
+        if last.is_some_and(|t| now.saturating_duration_since(t) < min) {
+            return false;
+        }
+        *last = Some(now);
+        true
     }
 
     fn tuned(&self) -> MemLexicon {
@@ -425,28 +438,54 @@ fn reload_settings(shared: &Shared) {
     let Some(watch) = &shared.config else {
         return;
     };
-    let mut state = lock(&watch.state);
-    let old = state.0;
+    let old = lock(&watch.state).0;
     let mut lex_changed = false;
 
+    // Files are read outside the locks. A transient read error keeps the
+    // previous value and leaves the mtime watermark alone so it is retried.
     let stamp = modified(&watch.weights_path);
-    let mut weights = lock(&watch.weights);
-    if weights.1 != stamp {
-        weights.1 = stamp;
-        let (new, problems) = config::load_weights(&watch.weights_path);
-        for p in &problems {
-            log!("{WEIGHTS_FILE}：{p}");
+    if lock(&watch.weights).1 != stamp {
+        match config::read_optional(&watch.weights_path) {
+            Ok(src) => {
+                let (new, problems) = match src {
+                    Some(src) => config::parse_weights(&src),
+                    None => (config::Weights::new(), Vec::new()),
+                };
+                for p in &problems {
+                    log!("{WEIGHTS_FILE}：{p}");
+                }
+                log!("套用新的詞頻加權：{} 個詞", new.len());
+                let mut weights = lock(&watch.weights);
+                weights.1 = stamp;
+                weights.0 = Arc::new(new);
+                lex_changed = true;
+            }
+            Err(e) => log!(
+                "無法讀取 {}：{e}（保留原設定）",
+                watch.weights_path.display()
+            ),
         }
-        log!("套用新的詞頻加權：{} 個詞", new.len());
-        weights.0 = Arc::new(new);
-        lex_changed = true;
     }
-    drop(weights);
 
     let stamp = modified(&watch.path);
-    if state.1 != stamp {
+    let changed = lock(&watch.state).1 != stamp;
+    let loaded = if changed {
+        match config::read_optional(&watch.path) {
+            Ok(src) => Some(match src {
+                Some(src) => config::parse(&src),
+                None => (config::Settings::default(), Vec::new()),
+            }),
+            Err(e) => {
+                log!("讀取 {} 失敗：{e}（保留原設定）", watch.path.display());
+                None
+            }
+        }
+    } else {
+        None
+    };
+    let mut state = lock(&watch.state);
+    if let Some((new, problems)) = loaded {
         state.1 = stamp;
-        let (new, problems) = config::load(&watch.path);
         for p in &problems {
             log!("設定檔：{p}");
         }
@@ -752,8 +791,14 @@ fn serve(shared: &Arc<Shared>, stream: transport::Stream) -> io::Result<()> {
             if matches!(msg, ShellMsg::FocusIn { .. }) {
                 // Capability changes can reuse an active context without FocusOut.
                 shared.predictor.cancel(ctx);
-                reload_settings(shared);
-                reload_plugins(shared);
+                if shared
+                    .config
+                    .as_ref()
+                    .is_none_or(|w| w.check_due(Instant::now(), RELOAD_CHECK_EVERY))
+                {
+                    reload_settings(shared);
+                    reload_plugins(shared);
+                }
                 sync_llm(shared);
             }
             let mut out = lock(&writer);

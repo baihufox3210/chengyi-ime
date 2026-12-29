@@ -1103,3 +1103,58 @@ fn private_events_are_discarded_before_queueing() {
     ));
     assert!(rx.try_recv().is_err());
 }
+
+#[test]
+fn transient_config_read_errors_keep_settings_and_watermark() {
+    let dir = TempDir::new();
+    std::fs::create_dir_all(&dir.0).unwrap();
+    // A directory exists but cannot be read as a file: not NotFound.
+    let path = dir.0.join("config");
+    std::fs::create_dir_all(&path).unwrap();
+    let lexicon = MemLexicon::from_tsv(SAMPLE_LEX).unwrap();
+    let (watch, _, _) = ConfigWatch::new(path, lexicon.clone(), lexicon, Vec::new(), None);
+    let (worker_shared, _worker) = shared();
+    let shared = Shared {
+        engine: Mutex::new(Engine::new(
+            Box::new(Dachen),
+            Arc::new(watch.tuned()),
+            english(),
+            EngineConfig::default(),
+        )),
+        routes: Mutex::new(HashMap::new()),
+        next_ctx: AtomicU64::new(1),
+        predictor: worker_shared.predictor.clone(),
+        history: None,
+        notices: Mutex::new(Vec::new()),
+        config: Some(watch),
+        model: None,
+        plugin_catalog: Mutex::new(AdminReply::Plugins(vec![])),
+    };
+    let (before_settings, before_stamp) = *lock(&shared.config.as_ref().unwrap().state);
+    {
+        let mut st = lock(&shared.config.as_ref().unwrap().state);
+        st.0.typo_fixing = true;
+    }
+    reload_settings(&shared);
+    let st = lock(&shared.config.as_ref().unwrap().state);
+    assert!(st.0.typo_fixing, "previous settings must be kept");
+    assert_eq!(st.1, before_stamp, "watermark must not advance");
+    assert!(!before_settings.typo_fixing);
+}
+
+#[test]
+fn reload_check_is_throttled_across_callers() {
+    let (watch, _, _) = ConfigWatch::new(
+        PathBuf::from("/nonexistent/config"),
+        MemLexicon::default(),
+        MemLexicon::default(),
+        Vec::new(),
+        None,
+    );
+    let min = Duration::from_secs(1);
+    let t0 = Instant::now();
+    assert!(watch.check_due(t0, min));
+    assert!(!watch.check_due(t0 + Duration::from_millis(999), min));
+    assert!(watch.check_due(t0 + min, min));
+    assert!(!watch.check_due(t0 + min + Duration::from_millis(1), min));
+}
