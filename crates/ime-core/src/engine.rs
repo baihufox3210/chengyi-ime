@@ -112,6 +112,12 @@ pub struct LlmRequest {
     completion: bool,
 }
 
+impl LlmRequest {
+    pub fn is_completed_input(self) -> bool {
+        self.prediction && self.completion
+    }
+}
+
 pub struct LlmPreparation {
     request: LlmRequest,
     state: CtxState,

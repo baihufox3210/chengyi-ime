@@ -551,6 +551,7 @@ enum JobInput {
     Deferred {
         ctx: CtxId,
         generation: u64,
+        completed: bool,
         prepare: Box<dyn FnOnce() -> Option<LlmJob> + Send>,
     },
 }
@@ -757,9 +758,20 @@ impl PredictorHandle {
         generation: u64,
         prepare: impl FnOnce() -> Option<LlmJob> + Send + 'static,
     ) {
+        self.submit_with_completion(ctx, generation, false, prepare);
+    }
+
+    pub fn submit_with_completion(
+        &self,
+        ctx: CtxId,
+        generation: u64,
+        completed: bool,
+        prepare: impl FnOnce() -> Option<LlmJob> + Send + 'static,
+    ) {
         self.shared.submit(JobInput::Deferred {
             ctx,
             generation,
+            completed,
             prepare: Box::new(prepare),
         });
     }
@@ -844,10 +856,23 @@ impl Shared {
                 }
             }
             let due = q.order.iter().position(|c| {
-                let Some((_, at)) = q.pending.get(c) else {
+                let Some((input, at)) = q.pending.get(c) else {
                     return false;
                 };
-                let left = (*at + debounce).saturating_duration_since(now);
+                // A completed Chinese syllable can be scored sooner. Partial
+                // syllables still coalesce for the full debounce interval.
+                let delay = if matches!(
+                    input,
+                    JobInput::Deferred {
+                        completed: true,
+                        ..
+                    }
+                ) {
+                    debounce.min(Duration::from_millis(6))
+                } else {
+                    debounce
+                };
+                let left = (*at + delay).saturating_duration_since(now);
                 if left.is_zero() {
                     return true;
                 }
