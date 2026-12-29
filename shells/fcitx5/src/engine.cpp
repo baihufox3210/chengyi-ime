@@ -147,14 +147,26 @@ bool isPrivate(fcitx::InputContext *ic) {
            || f.test(fcitx::CapabilityFlag::Terminal);
 }
 
-uint32_t charsToBytes(const std::string &s, unsigned chars) {
-    size_t i = 0;
-    while (i < s.size() && chars > 0) {
-        ++i;
-        while (i < s.size() && (static_cast<unsigned char>(s[i]) & 0xC0) == 0x80) ++i;
-        --chars;
+size_t charsToBytes(std::string_view text, size_t chars) {
+    if (chars == 0 || chars >= text.size()) return std::min(chars, text.size());
+
+    auto isLeadByte = [](unsigned char c) { return (c & 0xC0) != 0x80; };
+    // Fcitx provides a character offset into valid UTF-8. Skip full byte
+    // blocks while every character start in the block is before the cursor.
+    constexpr size_t kBlockBytes = 256;
+    size_t offset = 0;
+    while (chars >= kBlockBytes && text.size() - offset >= kBlockBytes) {
+        const char *block = text.data() + offset;
+        chars -= std::count_if(block, block + kBlockBytes, isLeadByte);
+        offset += kBlockBytes;
     }
-    return static_cast<uint32_t>(i);
+    for (; offset < text.size(); ++offset) {
+        if (isLeadByte(text[offset])) {
+            if (chars == 0) break;
+            --chars;
+        }
+    }
+    return offset;
 }
 
 fcitx::TextFormatFlags formatOf(uint32_t style) {
@@ -309,7 +321,8 @@ void ChengyiImeEngine::sendSurrounding(fcitx::InputContext *ic, uint64_t id) {
     if (!activeCaps_.contains(id) || isPrivate(ic) || !ic->capabilityFlags().test(fcitx::CapabilityFlag::SurroundingText)) return;
     const auto &st = ic->surroundingText();
     if (!st.isValid()) return;
-    ime_surrounding(client_, id, st.text().c_str(), charsToBytes(st.text(), st.cursor()));
+    const auto &text = st.text();
+    ime_surrounding_n(client_, id, text.data(), text.size(), charsToBytes(text, st.cursor()));
     apply();
 }
 

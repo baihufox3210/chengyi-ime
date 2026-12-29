@@ -1,4 +1,5 @@
 use crate::lexicon::{Completion, Entry, Lexicon, is_han};
+use crate::segment::{Span, SpanKind};
 use crate::syllable::Syllable;
 use rustc_hash::{FxHashMap, FxHashSet};
 
@@ -11,6 +12,7 @@ const PAIR_BONUS: f32 = 2.0;
 const OTHER_PRONOUN_COST: f32 = 1.0;
 const TOPIC_BONUS: f32 = 3.0;
 const PRONOUNS: [&str; 2] = ["他她牠祂它", "你妳"];
+const REFERENT_PRONOUNS: [&str; 4] = ["他", "她", "牠", "它"];
 const TAI: (char, char) = ('台', '臺');
 const ACCEPTED_VARIANTS: [(char, char); 6] = [
     TAI,
@@ -29,6 +31,7 @@ pub struct Recent {
     variants: FxHashMap<String, String>,
     writes_tai: bool,
     singular_it: bool,
+    referent_pronoun: Option<&'static str>,
     reservation_context: bool,
     mail_context: bool,
     // Only the current field supplies these short exact-tone spellings.
@@ -39,6 +42,42 @@ fn han_runs(text: &str) -> impl Iterator<Item = Vec<char>> {
     text.split(|c| !is_han(c))
         .filter(|run| !run.is_empty())
         .map(|run| run.chars().collect())
+}
+
+pub(crate) fn is_referent_pronoun(word: &str) -> bool {
+    REFERENT_PRONOUNS.contains(&word)
+}
+
+fn referent_pronoun(text: &str) -> Option<&'static str> {
+    let breaks = [
+        '，', '、', '。', '！', '？', '；', ',', '.', '!', '?', ';', '\n',
+    ];
+    let clause = text
+        .trim()
+        .trim_end_matches(breaks)
+        .rsplit(breaks)
+        .next()
+        .unwrap_or_default()
+        .trim();
+    let mentions = |words: &str| {
+        words
+            .split_ascii_whitespace()
+            .any(|word| clause.contains(word))
+    };
+    // Abstain when the nearest clause supplies competing antecedents.
+    if mentions(
+        "他 她 牠 它 媽媽 爸爸 弟弟 妹妹 哥哥 姊姊 姐姐 朋友 同學 同事 小孩 主人 老師 男生 女生 那個人",
+    ) {
+        return None;
+    }
+    let animal =
+        mentions("隻貓 隻狗 家的貓 家的狗 養貓 養狗 貓咪 狗狗 小貓 小狗 兔子 倉鼠 小鳥 烏龜 鸚鵡");
+    let object = mentions("手機 鑰匙 錢包 遙控器 眼鏡 雨傘 筆電");
+    match (animal, object) {
+        (true, false) => Some("牠"),
+        (false, true) => Some("它"),
+        _ => None,
+    }
 }
 
 fn accepted(variant: &str, standard: &str) -> bool {
@@ -61,6 +100,7 @@ impl Recent {
             text: text.to_owned(),
             // A plural reference alone ("它們") is weak evidence for a new singular subject.
             singular_it: text.split('它').skip(1).any(|rest| !rest.starts_with('們')),
+            referent_pronoun: referent_pronoun(text),
             reservation_context: ["餐廳", "餐館", "吃晚餐", "吃午餐", "幾人用餐"]
                 .iter()
                 .any(|word| recent_clause.contains(word))
@@ -135,7 +175,67 @@ impl Recent {
     }
 
     pub fn over<'a>(&'a self, base: &'a dyn Lexicon) -> RecentLexicon<'a> {
-        RecentLexicon { base, recent: self }
+        self.over_with_pronoun(base, None)
+    }
+
+    pub(crate) fn over_with_pronoun<'a>(
+        &'a self,
+        base: &'a dyn Lexicon,
+        pronoun: Option<&'static str>,
+    ) -> RecentLexicon<'a> {
+        RecentLexicon {
+            base,
+            recent: self,
+            pronoun,
+        }
+    }
+
+    pub(crate) fn pronoun_hint(&self, spans: &[Span], lex: &dyn Lexicon) -> Option<&'static str> {
+        let pronoun = self.referent_pronoun?;
+        let (subject, after) = spans.split_first()?;
+        let SpanKind::Zhuyin(subject) = subject.kind else {
+            return None;
+        };
+        if subject.is_pending() || !lex.reads_as_typed(pronoun, &[subject]) {
+            return None;
+        }
+        // The hint applies to a single subject in the composition.
+        if after
+            .iter()
+            .any(|span| span.kind == SpanKind::Zhuyin(subject))
+        {
+            return None;
+        }
+        let mut predicate = [Syllable::default(); 3];
+        let mut len = 0;
+        for span in after.iter().take(predicate.len()) {
+            let SpanKind::Zhuyin(syl) = span.kind else {
+                break;
+            };
+            if syl.is_pending() {
+                break;
+            }
+            predicate[len] = syl;
+            len += 1;
+        }
+        let compatible: &[&str] = if pronoun == "牠" {
+            &["不見", "走丟", "跑掉", "很可愛", "好可愛", "真可愛", "在叫"]
+        } else {
+            &["不見", "壞了", "沒電", "不能用"]
+        };
+        compatible
+            .iter()
+            .any(|word| {
+                predicate[..len]
+                    .get(..word.chars().count())
+                    .is_some_and(|typed| {
+                        lex.reads_as_typed(word, typed)
+                            || word.chars().zip(typed).all(|(ch, syl)| {
+                                lex.reads_as_typed(ch.encode_utf8(&mut [0; 4]), &[*syl])
+                            })
+                    })
+            })
+            .then_some(pronoun)
     }
 
     fn unused_siblings(&self, pronoun: char) -> impl Iterator<Item = char> {
@@ -162,6 +262,7 @@ impl Recent {
 pub struct RecentLexicon<'a> {
     base: &'a dyn Lexicon,
     recent: &'a Recent,
+    pronoun: Option<&'static str>,
 }
 
 impl RecentLexicon<'_> {
@@ -201,6 +302,37 @@ impl RecentLexicon<'_> {
         }
     }
 
+    fn prefer_referent_pronoun(&self, entries: &mut [Entry], syls: &[Syllable]) {
+        let Some(pronoun) = self.pronoun else {
+            return;
+        };
+        if syls.len() != 1 || syls[0].is_pending() || !self.base.reads_as_typed(pronoun, syls) {
+            return;
+        }
+        let Some(best) = entries
+            .iter()
+            .filter(|e| is_referent_pronoun(&e.text))
+            .map(|e| e.cost)
+            .reduce(f32::min)
+        else {
+            return;
+        };
+        if let Some(entry) = entries.iter_mut().find(|e| e.text == pronoun) {
+            entry.cost = entry.cost.min((best - OTHER_PRONOUN_COST).max(0.0));
+        }
+    }
+
+    fn bigram_siblings(&self, word: &str) -> Vec<String> {
+        if self.pronoun == Some(word) {
+            return REFERENT_PRONOUNS
+                .into_iter()
+                .filter(|p| *p != word)
+                .map(str::to_owned)
+                .collect();
+        }
+        self.recent.sibling_words(word)
+    }
+
     fn pair_bonus(&self, prev: &str, next: &str) -> f32 {
         match (prev.chars().next_back(), next.chars().next()) {
             (Some(a), Some(b)) if self.recent.pairs.contains(&(a, b)) => PAIR_BONUS,
@@ -234,6 +366,7 @@ impl Lexicon for RecentLexicon<'_> {
         }
         self.keep_spelling(&mut entries);
         self.prefer_used_pronouns(&mut entries);
+        self.prefer_referent_pronoun(&mut entries, syls);
         for (use_topic, preferred, rival) in [
             (self.recent.reservation_context, "訂位", "定位"),
             (self.recent.mail_context, "寄", "記"),
@@ -275,15 +408,15 @@ impl Lexicon for RecentLexicon<'_> {
     fn bigram(&self, prev: &str, next: &str) -> f32 {
         let next_twins = self.recent.standard_of(next).into_iter();
         let shared = next_twins
-            .chain(self.recent.sibling_words(next))
+            .chain(self.bigram_siblings(next))
             .map(|twin| self.base.bigram(prev, &twin));
-        let prev_twins = self.recent.sibling_words(prev).into_iter();
+        let prev_twins = self.bigram_siblings(prev).into_iter();
         let shared = shared.chain(prev_twins.map(|twin| self.base.bigram(&twin, next)));
         shared.fold(self.base.bigram(prev, next), f32::max) + self.pair_bonus(prev, next)
     }
 
     fn bigram_cap(&self, prev: &str) -> Option<f32> {
-        let twins = self.recent.sibling_words(prev).into_iter();
+        let twins = self.bigram_siblings(prev).into_iter();
         let cap = twins
             .filter_map(|twin| self.base.bigram_cap(&twin))
             .chain(self.base.bigram_cap(prev))

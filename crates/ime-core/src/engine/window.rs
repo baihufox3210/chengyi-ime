@@ -1,5 +1,6 @@
 use super::*;
 use crate::lexicon::BOUNDARY;
+use crate::recent::is_referent_pronoun;
 use std::collections::HashSet;
 
 const REPEAT_COST: f32 = 4.0;
@@ -157,6 +158,12 @@ pub(super) fn window_edits(s: &CtxState, lex: &dyn Lexicon, parts: &[String]) ->
                 if retoned {
                     continue;
                 }
+                // Distinguish references to people, animals and things without
+                // counting those spellings against the segmentation quota.
+                let pronoun = i == j
+                    && syllables == 1
+                    && is_referent_pronoun(&shown)
+                    && is_referent_pronoun(&alt);
                 if !inner.is_empty()
                     && inner
                         .iter()
@@ -188,10 +195,10 @@ pub(super) fn window_edits(s: &CtxState, lex: &dyn Lexicon, parts: &[String]) ->
                     }
                 };
                 let tied = delta - lead <= NEAR_TIE;
-                if !tied && seen >= WINDOW_PER_SHAPE {
+                if !pronoun && !tied && seen >= WINDOW_PER_SHAPE {
                     continue;
                 }
-                let repeat = if tied { 0 } else { seen };
+                let repeat = if pronoun || tied { 0 } else { seen };
                 out.push(WindowEdit {
                     key: delta.max(0.0) + repeat as f32 * REPEAT_COST,
                     delta,

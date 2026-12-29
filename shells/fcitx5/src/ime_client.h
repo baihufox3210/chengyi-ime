@@ -91,6 +91,8 @@ int ime_reset(ImeClient *c, uint64_t ctx);
 int ime_destroy(ImeClient *c, uint64_t ctx);
 size_t ime_surrounding_chars(void);
 int ime_surrounding(ImeClient *c, uint64_t ctx, const char *text, uint32_t cursor_bytes);
+/* text points to len readable bytes and may contain embedded NULs. */
+int ime_surrounding_n(ImeClient *c, uint64_t ctx, const char *text, size_t len, size_t cursor_bytes);
 int ime_key(ImeClient *c, uint64_t ctx, uint32_t unicode, uint32_t named, uint32_t mods);
 
 int ime_admin_list(ImeClient *c, ImeWordFn f, void *user, uint32_t *total);

@@ -772,3 +772,34 @@ fn surrounding_sends_only_bounded_utf8_before_cursor() {
         );
     }
 }
+
+#[test]
+fn sized_surrounding_handles_nonterminated_utf8_and_embedded_nuls() {
+    let d = Dir::new();
+    let ep = d.endpoint();
+    let rx = server(&ep, 1, Box::new(|s, id, _| reply(s, id, true, vec![])));
+    let mut c = client_for(&ep);
+    let text = "左\0😀右";
+    let tail = "😀".repeat(ime_protocol::SURROUNDING_CHARS);
+    let prefix = "字".repeat(90_000) + &tail;
+    let doc = format!("{prefix}{}", "右".repeat(90_000));
+    for (input, cursor, expected) in [
+        (text, 0, ""),
+        (text, "左\0".len() + 1, "左\0"),
+        (text, usize::MAX, text),
+        (doc.as_str(), prefix.len(), tail.as_str()),
+    ] {
+        assert_eq!(
+            unsafe { ime_surrounding_n(&mut c, 2, input.as_ptr().cast(), input.len(), cursor) },
+            1
+        );
+        assert_eq!(
+            rx.recv().unwrap().1,
+            ShellMsg::Surrounding {
+                ctx: 2,
+                text: expected.to_owned(),
+                cursor: expected.len() as u32,
+            }
+        );
+    }
+}

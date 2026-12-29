@@ -129,10 +129,11 @@ pub struct PreparedLlm {
 impl LlmPreparation {
     pub fn prepare(mut self) -> PreparedLlm {
         let recent = Arc::clone(&self.state.recent);
+        let lex = recent.over_with_pronoun(&*self.lex, self.state.pronoun_hint);
         let mut job = Engine::make_job(
             self.request.ctx,
             &mut self.state,
-            &recent.over(&*self.lex),
+            &lex,
             &self.en,
             self.max_candidates,
         );
@@ -349,6 +350,7 @@ impl Engine {
                 agreements: s.agreements.clone(),
                 generation: s.generation,
                 context: s.context.clone(),
+                pronoun_hint: s.pronoun_hint,
                 recent: Arc::clone(&s.recent),
                 decoder,
                 ..CtxState::default()
@@ -878,7 +880,8 @@ impl Engine {
 
     fn open_cands(&mut self, ctx: CtxId) -> Vec<Action> {
         let s = self.ctxs.get_mut(&ctx).unwrap();
-        let mut items = Self::cands_at_cursor(s, &s.recent.over(&*self.lex), &self.en);
+        let lex = s.recent.over_with_pronoun(&*self.lex, s.pronoun_hint);
+        let mut items = Self::cands_at_cursor(s, &lex, &self.en);
         if let Some(c) = Self::abbrev_cand(s, &self.abbrevs) {
             items.retain(|x| x.text != c.text || x.raw != c.raw);
             items.insert(0, c);
@@ -1300,7 +1303,12 @@ impl Engine {
             s.decoder.invalidate();
         }
         let recent = Arc::clone(&s.recent);
-        let lex: &dyn Lexicon = &recent.over(lex);
+        let pronoun_hint = recent.pronoun_hint(&spans, lex);
+        if s.pronoun_hint != pronoun_hint {
+            s.pronoun_hint = pronoun_hint;
+            s.decoder.invalidate();
+        }
+        let lex: &dyn Lexicon = &recent.over_with_pronoun(lex, pronoun_hint);
         let picks = s.character_picks();
         Self::drop_absorbed_auto(s, &spans, lex, &picks);
         let locks = s.locks();

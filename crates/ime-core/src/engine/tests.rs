@@ -948,6 +948,59 @@ fn llm_candidates_include_single_and_joint_word_changes() {
     );
 }
 
+const LEX_PRONOUNS: &str = "他	ㄊㄚ	1000
+她	ㄊㄚ	150
+它	ㄊㄚ	90
+牠	ㄊㄚ	7
+不	ㄅㄨˋ	100
+不	ㄅㄨˊ	100
+見	ㄐㄧㄢˋ	100
+了	ㄌㄜ˙	100
+很	ㄏㄣˇ	100
+可	ㄎㄜˇ	100
+愛	ㄞˋ	100
+可愛	ㄎㄜˇ ㄞˋ	100
+說	ㄕㄨㄛ	100
+";
+
+#[test]
+fn llm_candidates_include_animal_and_object_pronouns_without_context() {
+    for (keys, predicate) in [("w8 1j6ru04xk7", "不見了"), ("w8 cp3dk394", "很可愛")] {
+        let mut e = engine_with(LEX_PRONOUNS, EngineConfig::default());
+        type_str(&mut e, keys);
+        let job = last_job(&mut e);
+        assert_eq!(job.candidates[0], format!("他{predicate}"));
+        for pronoun in ["她", "它", "牠"] {
+            let text = format!("{pronoun}{predicate}");
+            let i = job
+                .candidates
+                .iter()
+                .position(|s| s == &text)
+                .unwrap_or_else(|| panic!("missing candidate {text}"));
+            assert!(job.costs[i].unwrap() > 0.0);
+        }
+    }
+}
+
+#[test]
+fn a_recent_referent_and_compatible_predicate_together_guide_pronouns() {
+    for (context, keys, expected) in [
+        ("我的手機放在桌上，", "w8 1j6ru04xk7", "它不見了"),
+        ("我養了一隻貓，", "w8 cp3dk394", "牠很可愛"),
+        ("弟弟抱著一隻小貓，", "w8 cp3dk394", "他很可愛"),
+        ("我看見一隻小貓，他也看到了，", "w8 cp3dk394", "他很可愛"),
+        ("她抱著一隻小貓，", "w8 cp3dk394", "她很可愛"),
+        ("手機響了，", "w8 gji ", "他說"),
+        ("我養了一隻貓，", "w8 gji ", "他說"),
+    ] {
+        let mut e = engine_with(LEX_PRONOUNS, EngineConfig::default());
+        surrounding(&mut e, context);
+        type_str(&mut e, keys);
+        assert_eq!(e.composition(CTX), expected, "{context}");
+        assert_eq!(last_job(&mut e).candidates[0], expected);
+    }
+}
+
 #[test]
 fn llm_jobs_carry_rising_decoder_costs() {
     let mut e = engine_with(LEX_SPLIT, EngineConfig::default());

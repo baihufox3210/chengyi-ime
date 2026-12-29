@@ -59,6 +59,7 @@ pub(super) struct CtxState {
     pub(super) cand: Option<CandMode>,
     pub(super) context: ContextBuffer,
     pub(super) recent: Arc<Recent>,
+    pub(super) pronoun_hint: Option<&'static str>,
     pub(super) last_auto: Option<AutoEdit>,
     pub(super) job_alts: Vec<Option<Vec<WordEdit>>>,
     pub(super) refined: u8,
