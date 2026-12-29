@@ -364,6 +364,15 @@ fn set_lexicon_invalidates_decoder_cache() {
 }
 
 #[test]
+fn set_lexicon_refreshes_mid_composition_immediately() {
+    let mut e = engine();
+    type_str(&mut e, "su3");
+    assert_eq!(e.composition(CTX), "你");
+    e.set_lexicon(lex("妳\tㄋㄧˇ\t1\n"));
+    assert_eq!(e.composition(CTX), "妳");
+}
+
+#[test]
 fn left_moves_by_syllable_and_preedit_cursor_follows() {
     let mut e = engine();
     type_str(&mut e, "su3cl3");

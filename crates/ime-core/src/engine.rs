@@ -285,6 +285,15 @@ impl Engine {
             s.recent = Arc::default();
             s.decoder.invalidate();
         }
+        let composing: Vec<CtxId> = self
+            .ctxs
+            .iter()
+            .filter(|(_, s)| !s.raw.is_empty())
+            .map(|(id, _)| *id)
+            .collect();
+        for ctx in composing {
+            self.refresh(ctx, true);
+        }
     }
 
     pub fn set_typo_fix(&mut self, on: bool) {
