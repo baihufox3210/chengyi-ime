@@ -503,7 +503,7 @@ impl Engine {
                     page_size: if grid {
                         GRID_PAGE_SIZE
                     } else {
-                        self.cfg.page_size.max(1)
+                        self.cfg.page_size.clamp(1, ime_protocol::MAX_ITEMS)
                     },
                     grid,
                 }),
@@ -851,7 +851,7 @@ impl Engine {
     }
 
     fn cand_key(&mut self, ctx: CtxId, key: KeyEvent) -> Response {
-        let page = self.cfg.page_size.max(1);
+        let page = self.cfg.page_size.clamp(1, ime_protocol::MAX_ITEMS);
         let s = self.ctxs.get_mut(&ctx).unwrap();
         let Some(cm) = s.cand.as_mut() else {
             return eat(vec![]);
@@ -918,19 +918,11 @@ impl Engine {
                 cm.selected = last;
                 return eat(self.render(ctx));
             }
-            (NamedKey::PageDown, _) => {
-                cm.selected = ((cm.selected / page + 1) * page).min(last);
-                return eat(self.render(ctx));
-            }
-            (NamedKey::PageUp, _) => {
+            (NamedKey::PageUp | NamedKey::Left, _) => {
                 cm.selected = (cm.selected / page).saturating_sub(1) * page;
                 return eat(self.render(ctx));
             }
-            (NamedKey::Left, _) => {
-                cm.selected = (cm.selected / page).saturating_sub(1) * page;
-                return eat(self.render(ctx));
-            }
-            (NamedKey::Right, _) => {
+            (NamedKey::PageDown | NamedKey::Right, _) => {
                 let next = (cm.selected / page + 1) * page;
                 if next <= last {
                     cm.selected = next;
@@ -948,8 +940,11 @@ impl Engine {
                     .cloned()
             }
             (NamedKey::None, Some(c @ '1'..='9')) => {
-                let base = cm.selected / page * page;
-                cm.items.get(base + (c as usize - '1' as usize)).cloned()
+                let offset = c as usize - '1' as usize;
+                cm.items
+                    .get(cm.selected / page * page + offset)
+                    .filter(|_| offset < page)
+                    .cloned()
             }
             _ => None,
         };
@@ -1650,14 +1645,15 @@ impl Engine {
         }
         let cands = match &s.cand {
             Some(c) => {
-                let (start, end) = if let Some(palette) = &c.palette {
-                    let page = palette.page_size.min(ime_protocol::MAX_ITEMS);
-                    let window = ime_protocol::MAX_ITEMS / page * page;
-                    let start = c.selected / window * window;
-                    (start, (start + window).min(c.items.len()))
-                } else {
-                    (0, c.items.len())
-                };
+                let page = c
+                    .palette
+                    .as_ref()
+                    .map_or(self.cfg.page_size.clamp(1, ime_protocol::MAX_ITEMS), |p| {
+                        p.page_size
+                    });
+                let window = ime_protocol::MAX_ITEMS / page * page;
+                let start = c.selected / window * window;
+                let end = (start + window).min(c.items.len());
                 Action::Candidates {
                     items: c.items[start..end].iter().map(|x| x.text.clone()).collect(),
                     selected: (c.selected - start) as u32,

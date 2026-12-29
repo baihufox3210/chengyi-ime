@@ -1572,7 +1572,47 @@ fn candidate_selected(r: &Response) -> u32 {
 }
 
 #[test]
-fn left_and_right_switch_candidate_pages() {
+fn large_word_candidate_lists_cross_the_protocol_window() {
+    let cfg = EngineConfig::default();
+    let window = ime_protocol::MAX_ITEMS / cfg.page_size * cfg.page_size;
+    let mut e = engine_with(LEX_WORD, cfg);
+    type_str(&mut e, "wu0 ");
+    e.ctxs.get_mut(&CTX).unwrap().cand = Some(CandMode {
+        palette: None,
+        items: (0..window + 2)
+            .map(|i| Candidate {
+                text: format!("字{i}"),
+                raw: 0..4,
+                syllables: 1,
+                cost: 0.0,
+            })
+            .collect(),
+        selected: window - 2,
+    });
+    let before = named(&mut e, NamedKey::Down);
+    assert_eq!(candidate_items(&before).len(), window);
+    assert_eq!(candidate_selected(&before) as usize, window - 1);
+    assert!(
+        ime_protocol::Frame::Response {
+            id: 0,
+            resp: before
+        }
+        .encode()
+        .is_ok()
+    );
+
+    let after = named(&mut e, NamedKey::PageDown);
+    assert_eq!(
+        candidate_items(&after),
+        [format!("字{window}"), format!("字{}", window + 1)]
+    );
+    assert_eq!(candidate_selected(&after), 0);
+    press(&mut e, KeyEvent::char('2'));
+    assert_eq!(e.composition(CTX), format!("字{}", window + 1));
+}
+
+#[test]
+fn candidate_navigation_stays_on_the_last_partial_page() {
     let mut e = engine_with(LEX_WORD, EngineConfig::default());
     type_str(&mut e, "wu0 fu4");
     named(&mut e, NamedKey::Down);
@@ -1595,6 +1635,12 @@ fn left_and_right_switch_candidate_pages() {
     assert_eq!(candidate_selected(&r), 18);
     let r = named(&mut e, NamedKey::Right);
     assert_eq!(candidate_selected(&r), 18);
+    let r = named(&mut e, NamedKey::PageDown);
+    assert_eq!(candidate_selected(&r), 18);
+    let r = named(&mut e, NamedKey::PageUp);
+    assert_eq!(candidate_selected(&r), 9);
+    let r = named(&mut e, NamedKey::PageDown);
+    assert_eq!(candidate_selected(&r), 18);
     let r = named(&mut e, NamedKey::Left);
     assert_eq!(candidate_selected(&r), 9);
     let r = named(&mut e, NamedKey::Left);
@@ -1602,6 +1648,40 @@ fn left_and_right_switch_candidate_pages() {
     let r = named(&mut e, NamedKey::Left);
     assert_eq!(candidate_selected(&r), 0);
     assert_eq!(e.ctxs[&CTX].cursor, e.ctxs[&CTX].raw.len());
+}
+
+#[test]
+fn candidate_number_keys_only_select_visible_items() {
+    let mut e = engine_with(
+        LEX_WORD,
+        EngineConfig {
+            page_size: 2,
+            ..EngineConfig::default()
+        },
+    );
+    type_str(&mut e, "wu0 ");
+    named(&mut e, NamedKey::Down);
+    e.ctxs.get_mut(&CTX).unwrap().cand = Some(CandMode {
+        palette: None,
+        items: ["天", "添", "吞"]
+            .into_iter()
+            .map(|text| Candidate {
+                text: text.into(),
+                raw: 0..4,
+                syllables: 1,
+                cost: 0.0,
+            })
+            .collect(),
+        selected: 0,
+    });
+    press(&mut e, KeyEvent::char('3'));
+    assert!(e.ctxs[&CTX].cand.is_some());
+    named(&mut e, NamedKey::PageDown);
+    press(&mut e, KeyEvent::char('2'));
+    assert!(e.ctxs[&CTX].cand.is_some());
+    press(&mut e, KeyEvent::char('1'));
+    assert!(e.ctxs[&CTX].cand.is_none());
+    assert_eq!(commits(&named(&mut e, NamedKey::Enter)), ["吞"]);
 }
 
 #[test]
