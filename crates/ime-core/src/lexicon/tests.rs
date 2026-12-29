@@ -236,7 +236,7 @@ fn english_list_is_case_insensitive_and_keeps_max_freq() {
     assert!(lex.contains("HELLO"));
     assert!(lex.contains("world"));
     assert!(!lex.contains("nope"));
-    assert_eq!(lex.words["hello"], 5.0);
+    assert_eq!(lex.freq("hello"), Some(5.0));
 }
 
 #[test]
@@ -262,7 +262,7 @@ fn english_list_rejects_bad_rows() {
 fn english_add_trims_and_keeps_existing_frequency() {
     let mut lex = EnglishLexicon::from_list("rust\t9\n").unwrap();
     lex.add("  Rust  ");
-    assert_eq!(lex.words["rust"], 9.0);
+    assert_eq!(lex.freq("rust"), Some(9.0));
     lex.add("Tokio");
     assert!(lex.contains("tokio"));
     lex.add("   ");

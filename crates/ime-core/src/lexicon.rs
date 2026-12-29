@@ -830,14 +830,13 @@ const EDIT_ALPHABET: &str = "abcdefghijklmnopqrstuvwxyz'";
 
 #[derive(Debug, Default)]
 pub struct EnglishLexicon {
-    words: HashMap<String, f32>,
-    sorted: Vec<String>,
+    words: Vec<(Box<str>, f32)>,
     common: f32,
 }
 
 impl EnglishLexicon {
     pub fn from_list(src: &str) -> Result<Self, LexiconError> {
-        let mut words: HashMap<String, f32> = HashMap::new();
+        let mut words = Vec::new();
         for (line_no, line) in data_lines(src) {
             let mut cols = line.split('\t');
             let word = cols
@@ -853,37 +852,51 @@ impl EnglishLexicon {
             if cols.next().is_some() {
                 return Err(bad(line_no, "欄位過多"));
             }
-            words
-                .entry(word)
-                .and_modify(|f| *f = f.max(freq))
-                .or_insert(freq);
+            words.push((word.into_boxed_str(), freq));
         }
+        words.sort_unstable_by(|a, b| a.0.cmp(&b.0));
+        words.dedup_by(|later, earlier| {
+            if later.0 != earlier.0 {
+                return false;
+            }
+            earlier.1 = earlier.1.max(later.1);
+            true
+        });
+        words.shrink_to_fit();
         let mut lex = EnglishLexicon {
             words,
             ..Default::default()
         };
-        lex.reindex();
+        lex.update_common();
         Ok(lex)
     }
 
-    fn reindex(&mut self) {
-        self.sorted = self.words.keys().cloned().collect();
-        self.sorted.sort_unstable();
+    fn update_common(&mut self) {
         self.common = if self.words.len() <= COMMON_RANK {
             0.0
         } else {
-            let mut f: Vec<f32> = self.words.values().copied().collect();
+            let mut f: Vec<f32> = self.words.iter().map(|(_, freq)| *freq).collect();
             let (_, nth, _) = f.select_nth_unstable_by(COMMON_RANK - 1, |a, b| b.total_cmp(a));
             *nth
         };
     }
 
+    fn position(&self, w: &str) -> Result<usize, usize> {
+        self.words
+            .binary_search_by(|(word, _)| word.as_ref().cmp(w))
+    }
+
+    fn find(&self, w: &str) -> Option<&(Box<str>, f32)> {
+        self.position(w).ok().map(|i| &self.words[i])
+    }
+
     pub fn freq(&self, w: &str) -> Option<f32> {
-        if w.chars().any(char::is_uppercase) {
-            self.words.get(&w.to_lowercase()).copied()
+        let found = if w.chars().any(char::is_uppercase) {
+            self.find(&w.to_lowercase())
         } else {
-            self.words.get(w).copied()
-        }
+            self.find(w)
+        };
+        found.map(|(_, freq)| *freq)
     }
 
     pub fn contains(&self, w: &str) -> bool {
@@ -898,15 +911,13 @@ impl EnglishLexicon {
         self.freq(w).map(|f| f >= self.common)
     }
 
-    fn by_freq(&self, mut words: Vec<String>, n: usize) -> Vec<String> {
-        words.sort_by(|a, b| {
-            let fa = self.words.get(a).copied().unwrap_or(0.0);
-            let fb = self.words.get(b).copied().unwrap_or(0.0);
-            fb.total_cmp(&fa).then_with(|| a.cmp(b))
-        });
-        words.dedup();
-        words.truncate(n);
-        words
+    fn by_freq(mut hits: Vec<&(Box<str>, f32)>, n: usize) -> Vec<String> {
+        hits.sort_unstable_by(|a, b| b.1.total_cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+        hits.dedup();
+        hits.into_iter()
+            .take(n)
+            .map(|(w, _)| w.to_string())
+            .collect()
     }
 
     pub fn completions(&self, prefix: &str, n: usize) -> Vec<String> {
@@ -914,16 +925,15 @@ impl EnglishLexicon {
         if prefix.is_empty() {
             return Vec::new();
         }
-        let from = self
-            .sorted
-            .partition_point(|w| w.as_str() < prefix.as_str());
-        let hits = self.sorted[from..]
+        let from = match self.position(&prefix) {
+            Ok(i) => i + 1,
+            Err(i) => i,
+        };
+        let hits = self.words[from..]
             .iter()
-            .take_while(|w| w.starts_with(&prefix))
-            .filter(|w| **w != prefix)
-            .cloned()
+            .take_while(|(w, _)| w.starts_with(&prefix))
             .collect();
-        self.by_freq(hits, n)
+        Self::by_freq(hits, n)
     }
 
     pub fn corrections(&self, word: &str, n: usize) -> Vec<String> {
@@ -931,8 +941,10 @@ impl EnglishLexicon {
         let chars: Vec<char> = word.chars().collect();
         let mut hits = Vec::new();
         let mut keep = |cand: String| {
-            if cand != word && self.words.contains_key(&cand) {
-                hits.push(cand);
+            if cand != word
+                && let Some(found) = self.find(&cand)
+            {
+                hits.push(found);
             }
         };
         for i in 0..=chars.len() {
@@ -954,7 +966,7 @@ impl EnglishLexicon {
                 keep(format!("{l}{c}{r}"));
             }
         }
-        self.by_freq(hits, n)
+        Self::by_freq(hits, n)
     }
 
     pub fn add(&mut self, w: &str) {
@@ -962,8 +974,11 @@ impl EnglishLexicon {
         if w.is_empty() {
             return;
         }
-        self.words.entry(w.to_lowercase()).or_insert(1.0);
-        self.reindex();
+        let w = w.to_lowercase();
+        if let Err(i) = self.position(&w) {
+            self.words.insert(i, (w.into_boxed_str(), 1.0));
+            self.update_common();
+        }
     }
 }
 
