@@ -1316,7 +1316,7 @@ impl Engine {
         let picks = s.character_picks();
         Self::drop_absorbed_auto(s, &spans, lex, &picks);
         let locks = s.locks();
-        let mut segs = s.decoder.decode_constrained(
+        let mut segs = s.decoder.decode_without_alternatives(
             &spans,
             lex,
             Constraints {
@@ -1490,7 +1490,7 @@ impl Engine {
             costs[0] = Some(0.0);
             let shown: Vec<char> = candidates[0].chars().collect();
             let mut spent = 0;
-            for e in window_edits(s, lex, &parts) {
+            for e in window_edits(s, lex, &candidates[0], &parts) {
                 if candidates.len() >= max {
                     break;
                 }

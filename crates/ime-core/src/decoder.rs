@@ -109,7 +109,7 @@ impl Decoder {
     }
 
     pub fn set_lead(&mut self, lead: &str) {
-        self.lead = lead.to_owned();
+        lead.clone_into(&mut self.lead);
     }
 
     pub fn lead(&self) -> &str {
@@ -138,14 +138,29 @@ impl Decoder {
     }
 
     pub fn decode(&mut self, spans: &[Span], lex: &dyn Lexicon, locks: &[Lock]) -> Vec<Segment> {
-        self.decode_constrained(spans, lex, Constraints::words(locks))
+        self.decode_inner(
+            spans,
+            lex,
+            Constraints::words(locks),
+            self.cfg.max_alternatives,
+        )
     }
 
-    pub(crate) fn decode_constrained(
+    pub(crate) fn decode_without_alternatives(
         &mut self,
         spans: &[Span],
         lex: &dyn Lexicon,
         constraints: Constraints<'_>,
+    ) -> Vec<Segment> {
+        self.decode_inner(spans, lex, constraints, 0)
+    }
+
+    fn decode_inner(
+        &mut self,
+        spans: &[Span],
+        lex: &dyn Lexicon,
+        constraints: Constraints<'_>,
+        max_alts: usize,
     ) -> Vec<Segment> {
         let mut out = Vec::new();
         let mut run_idx = 0;
@@ -168,7 +183,7 @@ impl Decoder {
             let alone = !before.ends_with(char::is_alphanumeric)
                 && !after.starts_with(char::is_alphanumeric);
             let run = &mut self.runs[run_idx];
-            let words = run.decode(group, lex, &self.cfg, constraints, lead);
+            let words = run.decode(group, lex, &self.cfg, constraints, lead, max_alts);
             if self.cfg.grammar {
                 let first = (run.cost, words);
                 let (words, agreements) = revise(
@@ -180,6 +195,7 @@ impl Decoder {
                     lead,
                     alone,
                     first,
+                    max_alts,
                 );
                 out.extend(words);
                 self.agreements.extend(agreements);
@@ -1027,6 +1043,7 @@ impl RunCache {
         cfg: &DecodeConfig,
         constraints: Constraints<'_>,
         lead: &str,
+        max_alts: usize,
     ) -> Vec<Segment> {
         let items = run_items(run);
         let syls: Vec<Syllable> = items.iter().map(|x| x.0).collect();
@@ -1049,13 +1066,11 @@ impl RunCache {
 
         let before = Before::lead(lead);
         self.lattice.extend(&syls, &run_locks, p, lex, cfg, before);
-        let (cost, words) =
-            self.lattice
-                .best_path(&items, &syls, lex, before, cfg.max_alternatives);
+        let (cost, words) = self.lattice.best_path(&items, &syls, lex, before, max_alts);
         self.cost = cost;
 
         self.syls = syls;
-        self.lead = lead.to_owned();
+        lead.clone_into(&mut self.lead);
         self.locks = run_locks;
         self.max_len = max_len;
         words
@@ -1075,6 +1090,7 @@ fn revise(
     lead: &str,
     alone: bool,
     first: (f32, Vec<Segment>),
+    max_alts: usize,
 ) -> (Vec<Segment>, Vec<Agreement>) {
     let (mut cost, mut words) = first;
     let items = run_items(run);
@@ -1123,6 +1139,7 @@ fn revise(
                 picks: &picks,
             },
             lead,
+            max_alts,
         );
         let gain = grammar::preference(&found, &shown, &grammar::characters(&revised, run));
         let split = SPLIT_WORD_COST * split_words(&words, &next) as f32;
