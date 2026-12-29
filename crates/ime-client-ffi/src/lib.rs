@@ -578,12 +578,15 @@ pub unsafe extern "C" fn ime_admin_error(c: *mut ImeClient) -> *const c_char {
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn ime_admin_list(
     c: *mut ImeClient,
-    f: ImeWordFn,
+    f: Option<ImeWordFn>,
     user: *mut c_void,
     total: *mut u32,
 ) -> c_int {
     guard(0, || {
         let Some(c) = (unsafe { client(c) }) else {
+            return 0;
+        };
+        let Some(f) = f else {
             return 0;
         };
         let msg = match c.list_words() {
@@ -614,11 +617,14 @@ pub unsafe extern "C" fn ime_admin_list(
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn ime_admin_list_plugins(
     c: *mut ImeClient,
-    f: ImePluginFn,
+    f: Option<ImePluginFn>,
     user: *mut c_void,
 ) -> c_int {
     guard(0, || {
         let Some(c) = (unsafe { client(c) }) else {
+            return 0;
+        };
+        let Some(f) = f else {
             return 0;
         };
         let msg = match c.admin(AdminReq::ListPlugins) {
@@ -680,11 +686,14 @@ pub unsafe extern "C" fn ime_admin_clear_history(c: *mut ImeClient) -> c_int {
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn ime_admin_model_status(
     c: *mut ImeClient,
-    f: ImeModelFn,
+    f: Option<ImeModelFn>,
     user: *mut c_void,
 ) -> c_int {
     guard(0, || {
         let Some(c) = (unsafe { client(c) }) else {
+            return 0;
+        };
+        let Some(f) = f else {
             return 0;
         };
         let msg = match c.admin(AdminReq::ModelStatus) {
@@ -733,11 +742,14 @@ pub unsafe extern "C" fn ime_admin_set_model(c: *mut ImeClient, path: *const c_c
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn ime_client_drain(
     c: *mut ImeClient,
-    f: ImeActionFn,
+    f: Option<ImeActionFn>,
     user: *mut c_void,
 ) -> usize {
     guard(0, || {
         let Some(c) = (unsafe { client(c) }) else {
+            return 0;
+        };
+        let Some(f) = f else {
             return 0;
         };
         let actions = c.take_actions();

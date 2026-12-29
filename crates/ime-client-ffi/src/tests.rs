@@ -297,7 +297,7 @@ fn drain_emits_flat_action_sequences() {
         (2, Action::Notice("提示".into())),
     ]);
     let mut out: Vec<(u32, u64, String, u32)> = Vec::new();
-    let n = unsafe { ime_client_drain(&mut c, collect, (&raw mut out).cast()) };
+    let n = unsafe { ime_client_drain(&mut c, Some(collect), (&raw mut out).cast()) };
     assert_eq!(n, 3);
     let kinds: Vec<u32> = out.iter().map(|a| a.0).collect();
     assert_eq!(
@@ -531,7 +531,7 @@ fn c_api_lists_words_and_exposes_the_last_error() {
         assert_eq!(
             ime_admin_list(
                 c,
-                collect_word,
+                Some(collect_word),
                 (&mut got as *mut Vec<_>).cast(),
                 &mut total
             ),
@@ -604,7 +604,7 @@ fn c_api_reports_and_switches_the_model() {
         let c = ime_client_new(ep_c.as_ptr());
         let mut got = ModelSeen::new();
         assert_eq!(
-            ime_admin_model_status(c, collect_model, (&mut got as *mut ModelSeen).cast()),
+            ime_admin_model_status(c, Some(collect_model), (&mut got as *mut ModelSeen).cast()),
             1
         );
         assert_eq!(
@@ -713,6 +713,19 @@ fn changing_fields_drops_in_flight_preedit_for_that_context_only() {
     assert_eq!(actions.len(), 2);
     assert_eq!(actions[0].0, 2);
     assert!(matches!(&actions[1], (3, Action::Candidates {items, ..}) if items.is_empty()));
+}
+
+#[test]
+fn null_callbacks_are_rejected_without_ub() {
+    unsafe {
+        let c = ime_client_new(c"/nonexistent/x.sock".as_ptr());
+        let u = std::ptr::null_mut();
+        assert_eq!(ime_client_drain(c, None, u), 0);
+        assert_eq!(ime_admin_list(c, None, u, std::ptr::null_mut()), 0);
+        assert_eq!(ime_admin_list_plugins(c, None, u), 0);
+        assert_eq!(ime_admin_model_status(c, None, u), 0);
+        ime_client_free(c);
+    }
 }
 
 #[test]
