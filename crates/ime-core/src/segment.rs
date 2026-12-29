@@ -362,12 +362,15 @@ fn missing_first_tone(
     None
 }
 
-fn structured_ascii(word: &str, toned: bool) -> bool {
-    let digits = |part: &str| !part.is_empty() && part.bytes().all(|b| b.is_ascii_digit());
+fn digits(part: &str) -> bool {
+    !part.is_empty() && part.bytes().all(|byte| byte.is_ascii_digit())
+}
+
+fn version_token(word: &str) -> bool {
     let alpha_prefix = word.bytes().take_while(u8::is_ascii_alphabetic).count();
     let body = &word[alpha_prefix..];
     let numeric = body.split(['-', '+']).next().unwrap_or_default();
-    let version = alpha_prefix > 0
+    alpha_prefix > 0
         && numeric.contains('.')
         && numeric.split('.').all(digits)
         && body[numeric.len()..]
@@ -377,15 +380,14 @@ fn structured_ascii(word: &str, toned: bool) -> bool {
                 suffix
                     .split('.')
                     .all(|part| !part.is_empty() && part.bytes().all(|b| b.is_ascii_alphanumeric()))
-            });
-    let acronym_code = word.bytes().any(|b| b.is_ascii_uppercase())
-        && word.bytes().any(|b| b.is_ascii_digit())
-        && word
-            .bytes()
-            .all(|b| b.is_ascii_uppercase() || b.is_ascii_digit());
-    let hyphenated = word.rsplit_once('-').is_some_and(|(name, suffix)| {
-        let name = name.replace('-', "");
-        let named = name.len() >= 2 && name.bytes().all(|b| b.is_ascii_alphabetic())
+            })
+}
+
+fn hyphenated_model(word: &str) -> bool {
+    word.rsplit_once('-').is_some_and(|(name, suffix)| {
+        let letters = name.bytes().filter(|&b| b != b'-');
+        let named = letters.clone().count() >= 2
+            && letters.clone().all(|b| b.is_ascii_alphabetic())
             || name.eq_ignore_ascii_case("x86");
         let digits = suffix.bytes().take_while(u8::is_ascii_digit).count();
         named
@@ -396,25 +398,58 @@ fn structured_ascii(word: &str, toned: bool) -> bool {
                 || suffix[digits..].strip_prefix('.').is_some_and(|tail| {
                     !tail.is_empty() && tail.bytes().all(|b| b.is_ascii_digit())
                 }))
-    });
+    })
+}
+
+fn numeric_token(word: &str, toned: bool) -> bool {
+    if let Some((hours, tail)) = word.split_once(':') {
+        return (1..=2).contains(&hours.len())
+            && digits(hours)
+            && match tail.split_once(':') {
+                Some((minutes, seconds)) => {
+                    minutes.len() == 2 && seconds.len() == 2 && digits(minutes) && digits(seconds)
+                }
+                None => (1..=2).contains(&tail.len()) && digits(tail),
+            };
+    }
+    if let Some((left, right)) = word.split_once('/') {
+        return left.len() == 2 && (1..=2).contains(&right.len()) && digits(left) && digits(right);
+    }
+    let unsigned = word.strip_prefix(['-', '+']).unwrap_or(word);
+    let decimal = |value: &str| {
+        value
+            .split_once('.')
+            .is_some_and(|(left, right)| digits(left) && digits(right))
+    };
+    if let Some((mantissa, exponent)) = unsigned.split_once(['e', 'E']) {
+        return (decimal(mantissa) || digits(mantissa))
+            && exponent.starts_with(['+', '-'])
+            && digits(&exponent[1..]);
+    }
+    // The decimal point is also a Zhuyin rime. Keep a complete toned reading.
+    !toned && decimal(unsigned)
+}
+
+fn structured_ascii(word: &str, toned: bool) -> bool {
+    if word
+        .as_bytes()
+        .first()
+        .is_some_and(|b| b.is_ascii_digit() || matches!(*b, b'+' | b'-'))
+    {
+        if numeric_token(word, toned) {
+            return true;
+        }
+    }
+    let acronym_code = word.bytes().any(|b| b.is_ascii_uppercase())
+        && word.bytes().any(|b| b.is_ascii_digit())
+        && word
+            .bytes()
+            .all(|b| b.is_ascii_uppercase() || b.is_ascii_digit());
     let wifi = word
         .get(..5)
         .is_some_and(|prefix| prefix.eq_ignore_ascii_case("wi-fi"))
         && word[5..].bytes().all(|b| b.is_ascii_digit());
-    let clock_or_ratio = word.split_once([':', '/']).is_some_and(|(left, right)| {
-        (left.len() == 2 || left.len() == 1 && word.contains(':'))
-            && (1..=2).contains(&right.len())
-            && digits(left)
-            && digits(right)
-    });
-    // The decimal point is also a Zhuyin rime. Keep a complete toned reading.
-    let decimal = !toned
-        && word
-            .strip_prefix(['-', '+'])
-            .unwrap_or(word)
-            .split_once('.')
-            .is_some_and(|(left, right)| digits(left) && digits(right));
-    version || acronym_code || hyphenated || wifi || clock_or_ratio || decimal
+    acronym_code || wifi || version_token(word) || hyphenated_model(word)
 }
 
 pub fn segment(
