@@ -235,6 +235,9 @@ impl Index {
     }
 
     pub(super) fn sounding(&self, base: &[u32]) -> Range<usize> {
+        if self.groups.is_empty() {
+            return 0..0;
+        }
         let lo = self.lower_bound(base);
         let hi = lo
             + self.groups[lo..]
@@ -264,6 +267,9 @@ impl Index {
     }
 
     pub(super) fn has_prefix(&self, base: &[u32]) -> bool {
+        if self.groups.is_empty() {
+            return false;
+        }
         self.groups
             .get(self.lower_bound(base))
             .is_some_and(|g| starts_with_toneless(self.group_key(g), base))
@@ -312,12 +318,109 @@ impl Index {
         let text = r.string()?;
         let max_len =
             usize::try_from(r.u64()?).map_err(|_| "詞庫編譯檔的長度欄過大".to_string())?;
-        Ok(Index {
+        let index = Index {
             keys,
             groups,
             slots,
             text,
             max_len,
-        })
+        };
+        index.validate()?;
+        Ok(index)
+    }
+
+    fn validate(&self) -> Result<(), String> {
+        let bad = |what: &str| format!("詞庫編譯檔索引損壞：{what}");
+        let mut next_slot = 0usize;
+        let mut longest = 0usize;
+        for (i, g) in self.groups.iter().enumerate() {
+            let key_end = (g.key as usize)
+                .checked_add(g.len as usize)
+                .ok_or_else(|| bad("鍵範圍"))?;
+            if key_end > self.keys.len() {
+                return Err(bad("鍵範圍超出"));
+            }
+            let slot = g.slot as usize;
+            let slot_end = self
+                .groups
+                .get(i + 1)
+                .map_or(self.slots.len(), |n| n.slot as usize);
+            if slot != next_slot || slot_end <= slot || slot_end > self.slots.len() {
+                return Err(bad("slot 區間"));
+            }
+            next_slot = slot_end;
+            longest = longest.max(g.len as usize);
+        }
+        if next_slot != self.slots.len() {
+            return Err(bad("slot 未被涵蓋"));
+        }
+        if longest != self.max_len {
+            return Err(bad("max_len"));
+        }
+        for s in &self.slots {
+            let end = (s.off as usize)
+                .checked_add(s.len as usize)
+                .ok_or_else(|| bad("文字範圍"))?;
+            if end > self.text.len()
+                || !self.text.is_char_boundary(s.off as usize)
+                || !self.text.is_char_boundary(end)
+            {
+                return Err(bad("文字範圍超出"));
+            }
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn roundtrip(i: &Index) -> Result<Index, String> {
+        let mut w = Writer::new();
+        i.write(&mut w);
+        let b = w.into_bytes();
+        Index::read(&mut Reader::new(&b))
+    }
+
+    #[test]
+    fn empty_index_queries_do_not_panic() {
+        let i = Index::default();
+        assert_eq!(i.sounding(&[1]), 0..0);
+        assert!(i.get(&[1]).is_none());
+        assert_eq!(i.longer(&[1]).count(), 0);
+        assert!(!i.has_prefix(&[1]));
+        assert!(roundtrip(&i).is_ok());
+    }
+
+    fn sample() -> Index {
+        let mut i = Index::default();
+        i.push_group(&[0x100], &[("你", 1.0), ("尼", 2.0)]);
+        i.push_group(&[0x200], &[("好", 1.0)]);
+        i
+    }
+
+    #[test]
+    fn valid_index_roundtrips() {
+        assert_eq!(roundtrip(&sample()).unwrap().len(), 3);
+    }
+
+    #[test]
+    fn corrupt_indexes_are_rejected() {
+        let mut a = sample();
+        a.groups[0].key = 99;
+        assert!(roundtrip(&a).is_err());
+        let mut b = sample();
+        b.groups[1].slot = 9;
+        assert!(roundtrip(&b).is_err());
+        let mut c = sample();
+        c.slots[0].len = 200;
+        assert!(roundtrip(&c).is_err());
+        let mut d = sample();
+        d.slots[0].len = 1; // splits a 3-byte char
+        assert!(roundtrip(&d).is_err());
+        let mut e = sample();
+        e.groups[1].slot = 0; // non-increasing
+        assert!(roundtrip(&e).is_err());
     }
 }

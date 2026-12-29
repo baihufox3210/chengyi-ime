@@ -105,3 +105,19 @@ fn large_vocabularies_keep_every_pair_exact() {
         assert_eq!(t.get(a, b).to_bits(), w.to_bits(), "{a} {b}");
     }
 }
+
+#[test]
+fn corrupt_binary_is_rejected_not_panicking() {
+    let bin = PairTable::compile("甲\t乙\t1.5\n乙\t丙\t0.5\n").unwrap();
+    assert!(PairTable::from_bytes(std::sync::Arc::new(bin.clone())).is_ok());
+    for n in 0..bin.len() {
+        let _ = PairTable::from_bytes(std::sync::Arc::new(bin[..n].to_vec()));
+    }
+    let mut bad = bin.clone();
+    let last = bad.len() - 5;
+    bad[last] |= 0b11; // entry id 3 >= 3 words
+    assert!(PairTable::from_bytes(std::sync::Arc::new(bad)).is_err());
+    let mut huge = bin;
+    huge[8..12].copy_from_slice(&u32::MAX.to_le_bytes());
+    assert!(PairTable::from_bytes(std::sync::Arc::new(huge)).is_err());
+}

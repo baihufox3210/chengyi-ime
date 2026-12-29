@@ -40,7 +40,10 @@ impl Layout {
         let caps = starts.checked_add(table)?;
         let after_caps = caps.checked_add(words.checked_mul(4)?)?;
         let (backoff, blob) = if has_backoff {
-            (Some(after_caps), after_caps.checked_add(words * 4)?)
+            (
+                Some(after_caps),
+                after_caps.checked_add(words.checked_mul(4)?)?,
+            )
         } else {
             (None, after_caps)
         };
@@ -290,6 +293,15 @@ impl PairTable {
         }
         if !sorted(layout.starts, pairs) {
             return Err(bad("詞組起點"));
+        }
+        let max_id = (1u64 << id_bits) - 1;
+        for i in 0..pairs {
+            let at = layout.entries + ENTRY * i;
+            let mut raw = [0u8; 8];
+            raw[..ENTRY].copy_from_slice(&b[at..at + ENTRY]);
+            if (u64::from_le_bytes(raw) & max_id) as usize >= words {
+                return Err(bad("詞編號"));
+            }
         }
         let mut table = PairTable {
             data: data.clone(),
