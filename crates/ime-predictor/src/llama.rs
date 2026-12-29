@@ -90,19 +90,23 @@ fn log_prob_set(logits: &[f32], lse: f32, set: &[LlamaToken]) -> Option<f32> {
 }
 
 struct TokenPieces {
-    pieces: Vec<Vec<u8>>,
+    bytes: Vec<u8>,
+    offsets: Vec<usize>,
     ascii_heads: [Vec<LlamaToken>; 128],
     byte_pairs: HashMap<[u8; 2], Vec<LlamaToken>>,
 }
 
 impl TokenPieces {
-    fn new(pieces: Vec<Vec<u8>>) -> Self {
+    fn new(pieces: impl IntoIterator<Item = Vec<u8>>) -> Self {
         let mut index = Self {
-            pieces,
+            bytes: Vec::new(),
+            offsets: vec![0],
             ascii_heads: std::array::from_fn(|_| Vec::new()),
             byte_pairs: HashMap::new(),
         };
-        for (id, piece) in (0..).zip(&index.pieces) {
+        for (id, piece) in (0..).zip(pieces) {
+            index.bytes.extend_from_slice(&piece);
+            index.offsets.push(index.bytes.len());
             let token = LlamaToken(id);
             if let [first @ 0..=127, ..] = piece.as_slice() {
                 index.ascii_heads[usize::from(*first)].push(token);
@@ -118,11 +122,17 @@ impl TokenPieces {
         index
     }
 
+    fn piece(&self, id: usize) -> &[u8] {
+        match self.offsets.get(id..) {
+            Some([start, end, ..]) => &self.bytes[*start..*end],
+            _ => &[],
+        }
+    }
+
     fn matching(&self, token: LlamaToken) -> Arc<[LlamaToken]> {
         let piece = usize::try_from(token.0)
             .ok()
-            .and_then(|id| self.pieces.get(id))
-            .map_or(&[][..], Vec::as_slice);
+            .map_or(&[][..], |id| self.piece(id));
         if std::str::from_utf8(piece).is_err() {
             return Arc::new([token]);
         }
@@ -131,7 +141,7 @@ impl TokenPieces {
             [first, second, ..] => self.byte_pairs[&[*first, *second]]
                 .iter()
                 .copied()
-                .filter(|t| self.pieces[t.0 as usize].starts_with(piece))
+                .filter(|t| self.piece(t.0 as usize).starts_with(piece))
                 .collect(),
             [] => Arc::new([token]),
         }
@@ -253,23 +263,29 @@ impl LlamaModel {
     fn last_set(&mut self, tok: LlamaToken) -> Arc<[LlamaToken]> {
         let pieces = self.pieces.get_or_insert_with(|| {
             let vocab = self.model.vocab();
-            let tokens = (0..vocab.n_tokens())
-                .map(|i| {
-                    let t = LlamaToken(i);
-                    if vocab.is_control(t) || vocab.is_eog(t) {
-                        Vec::new()
-                    } else {
-                        vocab.token_to_piece(t, false, None)
-                    }
-                })
-                .collect();
+            let tokens = (0..vocab.n_tokens()).map(|i| {
+                let t = LlamaToken(i);
+                if vocab.is_control(t) || vocab.is_eog(t) {
+                    Vec::new()
+                } else {
+                    vocab.token_to_piece(t, false, None)
+                }
+            });
             TokenPieces::new(tokens)
         });
-        Arc::clone(
-            self.prefix_sets
-                .entry(tok)
-                .or_insert_with(|| pieces.matching(tok)),
-        )
+        if let Some(set) = self.prefix_sets.get(&tok) {
+            return Arc::clone(set);
+        }
+        let set = pieces.matching(tok);
+        // Bound retained prefix sets independently of vocabulary size.
+        // Oversized sets are cheap slices of the ASCII index.
+        if set.len() <= 128 {
+            if self.prefix_sets.len() >= 1024 {
+                self.prefix_sets.clear();
+            }
+            self.prefix_sets.insert(tok, Arc::clone(&set));
+        }
+        set
     }
 
     fn reset(&mut self) {

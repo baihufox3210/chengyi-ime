@@ -195,7 +195,9 @@ fn with_corpus_bigrams(lex: MemLexicon, explicit: Option<&Path>) -> io::Result<M
     };
     let file = MappedFile::open(&path)
         .map_err(|e| io::Error::new(e.kind(), format!("讀取 {} 失敗：{e}", path.display())))?;
-    let table = PairTable::load(Arc::new(file)).map_err(|e| invalid("語料詞組搭配", e))?;
+    let file = Arc::new(file);
+    let table = PairTable::load(file.clone()).map_err(|e| invalid("語料詞組搭配", e))?;
+    file.release_pages();
     Ok(lex.with_corpus_bigrams(table))
 }
 
