@@ -64,6 +64,22 @@ fn prerelease_versions_and_wifi_names_stay_in_one_span() {
 }
 
 #[test]
+fn structured_numbers_stay_in_one_span_at_token_boundaries() {
+    for token in ["9:03", "24/7", "10.4", "12.7"] {
+        let raw = keys(&format!("su3，{token}。"), LangHint::Auto);
+        let spans = seg(&raw, &none());
+        assert_eq!(texts(&spans), ["ㄋㄧˇ", "，", token, "。"]);
+        assert_covers(&spans, raw.len());
+    }
+}
+
+#[test]
+fn decimal_shaped_toned_syllables_stay_zhuyin() {
+    let raw = keys("2.4。", LangHint::Auto);
+    assert_eq!(texts(&seg(&raw, &none())), ["ㄉㄡˋ", "。"]);
+}
+
+#[test]
 fn apostrophe_inside_a_known_word_stays_english() {
     let en = EnglishLexicon::from_list("don't\nknow\n").unwrap();
     let raw = keys("don't know", LangHint::Auto);

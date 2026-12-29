@@ -362,15 +362,14 @@ fn missing_first_tone(
     None
 }
 
-fn structured_ascii(word: &str) -> bool {
+fn structured_ascii(word: &str, toned: bool) -> bool {
+    let digits = |part: &str| !part.is_empty() && part.bytes().all(|b| b.is_ascii_digit());
     let alpha_prefix = word.bytes().take_while(u8::is_ascii_alphabetic).count();
     let body = &word[alpha_prefix..];
     let numeric = body.split(['-', '+']).next().unwrap_or_default();
     let version = alpha_prefix > 0
         && numeric.contains('.')
-        && numeric
-            .split('.')
-            .all(|part| !part.is_empty() && part.bytes().all(|b| b.is_ascii_digit()))
+        && numeric.split('.').all(digits)
         && body[numeric.len()..]
             .split(['-', '+'])
             .skip(1)
@@ -403,14 +402,17 @@ fn structured_ascii(word: &str) -> bool {
         .is_some_and(|prefix| prefix.eq_ignore_ascii_case("wi-fi"))
         && word[5..].bytes().all(|b| b.is_ascii_digit());
     let clock_or_ratio = word.split_once([':', '/']).is_some_and(|(left, right)| {
-        left.len() == 2
+        (left.len() == 2 || left.len() == 1 && word.contains(':'))
             && (1..=2).contains(&right.len())
-            && left
-                .bytes()
-                .chain(right.bytes())
-                .all(|b| b.is_ascii_digit())
+            && digits(left)
+            && digits(right)
     });
-    version || acronym_code || hyphenated || wifi || clock_or_ratio
+    // The decimal point is also a Zhuyin rime. Keep a complete toned reading.
+    let decimal = !toned
+        && word
+            .split_once('.')
+            .is_some_and(|(left, right)| digits(left) && digits(right));
+    version || acronym_code || hyphenated || wifi || clock_or_ratio || decimal
 }
 
 pub fn segment(
@@ -516,6 +518,10 @@ pub(crate) fn segment_with_pins<'a>(
                 .min(raw.len());
             toned_reach(raw, i, limit, km, &mut toned);
         }
+        let whole_token = i == 0
+            || raw[i - 1].ch == ' '
+            || !raw[i - 1].ch.is_ascii()
+            || raw[i - 1].hint == LangHint::Zh;
         let mut word = String::new();
         let mut chars = 0usize;
         let mut all_digit = true;
@@ -554,9 +560,14 @@ pub(crate) fn segment_with_pins<'a>(
             } else {
                 0.0
             };
-            let whole_token = i == 0 || raw[i - 1].ch == ' ' || raw[i - 1].hint == LangHint::Zh;
-            let at_boundary = j + 1 == raw.len() || space_next;
-            let cost = if whole_token && at_boundary && structured_ascii(&word) {
+            let at_boundary = space_next
+                || raw
+                    .get(j + 1)
+                    .is_none_or(|next| !next.ch.is_ascii() || next.hint == LangHint::Zh);
+            let cost = if whole_token
+                && at_boundary
+                && structured_ascii(&word, k.ch.is_ascii_digit() && toned[j + 1 - i])
+            {
                 costs.en_number_base
             } else {
                 costs.english(&word, chars, all_digit, en) + glue + zhuyin + cut
