@@ -667,14 +667,20 @@ impl LanguageModel for LlamaModel {
                 [] => top(&self.last_logits),
                 rest => {
                     let last = rest.len() - 1;
-                    self.decode(SCRATCH, common, rest, |i| i == last)?;
+                    if self.decode(SCRATCH, common, rest, |i| i == last).is_none() {
+                        self.clear_seq(SCRATCH);
+                        return None;
+                    }
                     top(self.ctx.get_logits_ith(i32::try_from(last).ok()?))
                 }
             }
         } else {
             self.clear_seq(SCRATCH);
             let last = tokens.len() - 1;
-            self.decode(SCRATCH, 0, &tokens, |i| i == last)?;
+            if self.decode(SCRATCH, 0, &tokens, |i| i == last).is_none() {
+                self.clear_seq(SCRATCH);
+                return None;
+            }
             top(self.ctx.get_logits_ith(i32::try_from(last).ok()?))
         };
 
