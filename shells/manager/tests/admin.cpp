@@ -29,6 +29,11 @@ int main(int argc, char **argv) {
     if (status.removeLocal(path, dir.path()).isEmpty() || !model.exists()) return 4;
     status.path = dir.filePath("other.gguf");
     if (!status.removeLocal(path, dir.path()).isEmpty() || model.exists()) return 5;
+    if (!model.open(QIODevice::WriteOnly)) return 11;
+    model.close();
+    status.state = IME_MODEL_FAILED;
+    status.path = path;
+    if (status.isActive(path) || !status.removeLocal(path, dir.path()).isEmpty() || model.exists()) return 12;
 
     AdminChannel channel(nullptr);
     QSemaphore gate;

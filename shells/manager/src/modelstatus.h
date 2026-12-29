@@ -32,6 +32,17 @@ struct ModelStatus {
     QString error;
     bool locked = false;
 
+    bool isActive(const QString &file) const {
+        return (state == IME_MODEL_READY || state == IME_MODEL_IDLE || state == IME_MODEL_LOADING) &&
+               !path.isEmpty() && canonical(file) == canonical(path);
+    }
+
+    bool knowsActiveModel() const {
+        // Loading reports the target, while the previous model may still be live.
+        return connected && state != IME_MODEL_LOADING &&
+               ((state != IME_MODEL_READY && state != IME_MODEL_IDLE) || !path.isEmpty());
+    }
+
     static ModelStatus read(ImeClient *client) {
         ModelStatus status;
         status.connected = ime_admin_model_status(client, [](void *user, const char *path, uint32_t state,
@@ -50,11 +61,9 @@ struct ModelStatus {
         const QFileInfo info(file);
         if (canonical(info.absolutePath()) != canonical(dir) || info.suffix() != "gguf")
             return QStringLiteral("只能刪除個人資料夾裡的模型");
-        // While loading, the daemon reports the new target, not the previous live model.
-        if (!connected || state == IME_MODEL_LOADING ||
-            ((state == IME_MODEL_READY || state == IME_MODEL_IDLE) && path.isEmpty()))
+        if (!knowsActiveModel())
             return QStringLiteral("無法確認使用中的模型，請稍後再試");
-        if (!path.isEmpty() && canonical(file) == canonical(path))
+        if (isActive(file))
             return QStringLiteral("正在使用的模型不能刪除，請先切換到其他模型");
         if (!QFile::remove(file))
             return QStringLiteral("無法刪除 %1").arg(info.fileName());

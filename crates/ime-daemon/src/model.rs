@@ -154,10 +154,19 @@ impl ModelCtl {
     }
 
     pub fn load(&self) -> Option<Box<dyn LanguageModel>> {
-        let pending = lock(&self.status).pending.take();
-        let Some(path) = self.target(pending.as_ref()) else {
-            let mut s = lock(&self.status);
-            s.loading = None;
+        // Claim the target before releasing the status lock, including on idle
+        // wake-up. A manager must never see an unreserved load in progress.
+        let mut s = lock(&self.status);
+        let pending = s.pending.take();
+        let target = if pending.is_some() {
+            s.loading.clone()
+        } else if s.state == ModelState::Idle && s.path.as_ref().is_some_and(|p| p.is_file()) {
+            // Keep a successful session-only switch across idle unloads.
+            s.path.clone()
+        } else {
+            self.target(None)
+        };
+        let Some(path) = target else {
             s.state = ModelState::Failed;
             s.error = "找不到語言模型檔".to_string();
             drop(s);
@@ -165,22 +174,31 @@ impl ModelCtl {
             log!("找不到語言模型檔，停用語言模型");
             return None;
         };
-        lock(&self.status).loading = Some(path.clone());
+        s.loading = Some(path.clone());
+        drop(s);
         let result = (self.loader)(&path, &self.options);
+        let save_error = if result.is_ok() {
+            pending
+                .as_ref()
+                .and_then(|choice| self.persist(choice).err())
+        } else {
+            None
+        };
         let mut s = lock(&self.status);
         s.loading = None;
         match result {
             Ok((model, device)) => {
-                if let Some(choice) = &pending
-                    && let Err(e) = self.persist(choice)
-                {
-                    log!("記住模型選擇失敗：{e}");
-                }
+                s.error = match save_error {
+                    Some(e) => {
+                        log!("記住模型選擇失敗：{e}");
+                        format!("已切換模型，但無法儲存設定，重新啟動後可能還原：{e}")
+                    }
+                    None => String::new(),
+                };
                 log!("語言模型：{}（{device}）", path.display());
                 s.path = Some(path);
                 s.state = ModelState::Ready;
                 s.device = device;
-                s.error.clear();
                 self.available.store(true, Ordering::SeqCst);
                 *lock(&self.retry) = Retry::default();
                 Some(model)
@@ -228,9 +246,12 @@ impl ModelCtl {
             }
             Choice::File(p)
         };
-        let target = self.target(Some(&choice));
+        let target = self.target(Some(&choice)).ok_or("找不到預設語言模型檔")?;
         let mut s = lock(&self.status);
-        s.loading = target;
+        if s.loading.is_some() {
+            return Err("模型載入中，請稍後再試".to_string());
+        }
+        s.loading = Some(target);
         s.error.clear();
         s.pending = Some(choice);
         Ok(())

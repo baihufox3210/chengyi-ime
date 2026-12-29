@@ -206,3 +206,64 @@ fn reloader_retries_only_when_due() {
     c.retry.lock().unwrap().not_before = None;
     assert!(r.reload().is_some());
 }
+
+#[test]
+fn overlapping_switches_are_rejected_until_load_finishes() {
+    let dir = Scratch::new();
+    let a = dir.model("a.gguf", "ok");
+    let b = dir.model("b.gguf", "ok");
+    let gate = Arc::new(std::sync::Barrier::new(2));
+    let worker = gate.clone();
+    let c = ModelCtl::with_defaults(
+        None,
+        dir.choice(),
+        LoadOptions::default(),
+        Box::new(move |path, opts| {
+            worker.wait();
+            worker.wait();
+            fake_loader()(path, opts)
+        }),
+        Box::new(|| None),
+    );
+    c.request(a.to_str().unwrap()).unwrap();
+    assert!(c.request(b.to_str().unwrap()).is_err());
+    std::thread::scope(|scope| {
+        scope.spawn(|| {
+            c.load().unwrap();
+        });
+        gate.wait();
+        let second = c.request(b.to_str().unwrap());
+        let info = c.info();
+        gate.wait();
+        assert!(second.is_err());
+        assert_eq!(info.state, ModelState::Loading);
+        assert_eq!(info.path, a.to_str().unwrap());
+    });
+    assert_eq!(c.info().state, ModelState::Ready);
+    assert!(!c.has_pending());
+    assert!(c.request("").is_err());
+    assert_eq!(c.info().state, ModelState::Ready);
+    c.request(b.to_str().unwrap()).unwrap();
+}
+
+#[test]
+fn unsaved_switch_warns_and_survives_idle() {
+    let dir = Scratch::new();
+    let a = dir.model("a.gguf", "ok");
+    let b = dir.model("b.gguf", "ok");
+    let c = ctl(&dir, None, Some(a));
+    let parent = dir.choice().parent().unwrap().to_owned();
+    std::fs::write(&parent, "not a directory").unwrap();
+    c.request(b.to_str().unwrap()).unwrap();
+    c.load().unwrap();
+    assert_eq!(c.info().state, ModelState::Ready);
+    assert!(c.info().error.contains("無法儲存"));
+    assert!(c.unloaded());
+    c.load().unwrap();
+    assert_eq!(path_of(&c), b.to_str().unwrap());
+    std::fs::remove_file(parent).unwrap();
+    c.request(b.to_str().unwrap()).unwrap();
+    c.load().unwrap();
+    assert!(c.info().error.is_empty());
+    assert_eq!(c.chosen(), Some(b));
+}

@@ -30,7 +30,8 @@ add_custom_target(ime_client_ffi_manager ALL
   USES_TERMINAL
   COMMENT "Building ime-client-ffi")
 
-qt_add_executable(chengyi-ime-manager src/main.cpp src/backend.cpp src/backend.h src/session.cpp src/session.h src/models.cpp src/models.h)
+qt_add_executable(chengyi-ime-manager src/main.cpp src/backend.cpp src/backend.h src/session.cpp src/session.h
+  src/models.cpp src/models.h src/modeldownloadtask.cpp src/modeldownloadtask.h)
 add_dependencies(chengyi-ime-manager ime_client_ffi_manager)
 target_include_directories(chengyi-ime-manager PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src" "${REPO_ROOT}/shells/fcitx5/src")
 target_compile_options(chengyi-ime-manager PRIVATE -Wall -Wextra)
@@ -86,4 +87,9 @@ if(BUILD_TESTING)
   target_include_directories(test-modeldownload PRIVATE src)
   target_link_libraries(test-modeldownload PRIVATE Qt6::Core)
   add_test(NAME modeldownload COMMAND test-modeldownload)
+  add_executable(test-modeldownloadtask tests/modeldownloadtask.cpp src/modeldownloadtask.cpp src/modeldownloadtask.h)
+  add_dependencies(test-modeldownloadtask ime_client_ffi_manager)
+  target_include_directories(test-modeldownloadtask PRIVATE src "${REPO_ROOT}/shells/fcitx5/src")
+  target_link_libraries(test-modeldownloadtask PRIVATE Qt6::Core Qt6::Network "${FFI_LIB}" pthread dl m)
+  add_test(NAME modeldownloadtask COMMAND test-modeldownloadtask)
 endif()

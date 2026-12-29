@@ -24,6 +24,19 @@ Item {
         return Math.round(bytes / 1000000) + " MB"
     }
 
+    function transferRate(bytesPerSecond) {
+        if (bytesPerSecond >= 1000000)
+            return (bytesPerSecond / 1000000).toFixed(1) + " MB/s"
+        return Math.round(bytesPerSecond / 1000) + " KB/s"
+    }
+
+    function transferText() {
+        if (models.progress >= 1) return "驗證及儲存中…"
+        const percent = Math.floor(models.progress * 100) + "%"
+        const progress = models.downloadAttempt > 1 ? "重試中 " + percent : percent
+        return models.downloadSpeed > 0 ? progress + " · " + transferRate(models.downloadSpeed) : progress
+    }
+
     function stateText() {
         if (!models.connected) return "無法連線到輸入法服務"
         switch (models.state) {
@@ -199,7 +212,7 @@ Item {
                             id: localRow
                             required property var modelData
                             required property int index
-                            readonly property bool pickable: root.canSwitch && !modelData.active
+                            readonly property bool pickable: root.canSwitch && !modelData.active && !modelData.wrongSize
                             Layout.fillWidth: true
                             implicitHeight: 62
 
@@ -247,13 +260,18 @@ Item {
                                     }
                                 }
                                 Pill {
+                                    visible: localRow.modelData.wrongSize
+                                    text: "大小不符"
+                                    tint: Theme.danger
+                                }
+                                Pill {
                                     text: localRow.modelData.system ? "系統內建" : "個人"
                                 }
                                 Btn {
                                     visible: !localRow.modelData.active
                                     text: "使用"
                                     implicitHeight: 30
-                                    enabled: root.canSwitch
+                                    enabled: localRow.pickable
                                     onClicked: root.models.use(localRow.modelData.path)
                                 }
                                 Btn {
@@ -441,6 +459,7 @@ Item {
                             required property var modelData
                             required property int index
                             readonly property bool active: root.models.downloading === modelData.file
+                            readonly property bool failed: root.models.retryFile === modelData.file
                             Layout.fillWidth: true
                             implicitHeight: remoteColumn.implicitHeight + 26
 
@@ -476,13 +495,6 @@ Item {
                                             elide: Text.ElideRight
                                         }
                                     }
-                                    Text {
-                                        visible: remoteRow.active
-                                        text: Math.floor(root.models.progress * 100) + "%"
-                                        color: Theme.textDim
-                                        font.pixelSize: Theme.sizeCaption
-                                        font.features: { "tnum": 1 }
-                                    }
                                     Btn {
                                         visible: remoteRow.active
                                         text: "取消"
@@ -490,7 +502,8 @@ Item {
                                         onClicked: root.models.cancelDownload()
                                     }
                                     RowLayout {
-                                        visible: !remoteRow.active && remoteRow.modelData.installed
+                                        visible: !remoteRow.active && remoteRow.modelData.installed &&
+                                                 !remoteRow.modelData.wrongSize
                                         spacing: 4
                                         Icon {
                                             name: "check"
@@ -505,18 +518,46 @@ Item {
                                         }
                                     }
                                     Btn {
-                                        visible: !remoteRow.active && !remoteRow.modelData.installed
-                                        text: "下載"
+                                        visible: !remoteRow.active && (!remoteRow.modelData.installed ||
+                                                                      remoteRow.modelData.replaceable)
+                                        text: remoteRow.failed ? "重試" :
+                                              remoteRow.modelData.wrongSize ? "修復" :
+                                              remoteRow.modelData.personal ? "重新下載" : "下載"
                                         iconName: "download"
                                         implicitHeight: 30
-                                        enabled: !root.downloading
-                                        onClicked: root.models.download(remoteRow.modelData.file)
+                                        enabled: !root.downloading && (!remoteRow.modelData.personal ||
+                                                 (remoteRow.modelData.replaceable && root.models.connected && !root.busy))
+                                        onClicked: {
+                                            if (remoteRow.modelData.personal) {
+                                                replaceDialog.file = remoteRow.modelData.file
+                                                replaceDialog.name = remoteRow.modelData.title
+                                                replaceDialog.open()
+                                            } else {
+                                                root.models.download(remoteRow.modelData.file)
+                                            }
+                                        }
                                     }
+                                }
+                                Text {
+                                    Layout.fillWidth: true
+                                    visible: remoteRow.active
+                                    text: root.transferText()
+                                    color: Theme.textDim
+                                    font.pixelSize: Theme.sizeCaption
+                                    font.features: { "tnum": 1 }
                                 }
                                 Track {
                                     Layout.fillWidth: true
                                     visible: remoteRow.active
                                     value: root.models.progress
+                                }
+                                Text {
+                                    Layout.fillWidth: true
+                                    visible: remoteRow.failed
+                                    text: visible ? root.models.downloadError : ""
+                                    color: Theme.danger
+                                    font.pixelSize: Theme.sizeCaption
+                                    wrapMode: Text.Wrap
                                 }
                             }
 
@@ -534,6 +575,16 @@ Item {
                 }
             }
         }
+    }
+
+    ConfirmDialog {
+        id: replaceDialog
+        property string file: ""
+        property string name: ""
+        title: "重新下載「" + name + "」？"
+        message: "下載並驗證完成後，會取代個人資料夾中同名的模型檔。"
+        confirmText: "重新下載"
+        onConfirmed: root.models.download(replaceDialog.file, true)
     }
 
     ConfirmDialog {

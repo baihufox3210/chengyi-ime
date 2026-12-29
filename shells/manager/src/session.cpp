@@ -151,7 +151,8 @@ void ImeSession::setSurrounding(const QString &text, int cursorChars) {
     const auto cursor = std::clamp<qsizetype>(cursorChars, 0, text.size());
     const auto prefix = QStringView(text).left(cursor);
     const QByteArray utf8 = prefix.right(std::min<qsizetype>(cursor, 2 * ime_surrounding_chars())).toUtf8();
-    ime_surrounding(client_, kCtx, utf8.constData(), static_cast<uint32_t>(utf8.size()));
+    const auto bytes = static_cast<size_t>(utf8.size());
+    ime_surrounding_n(client_, kCtx, utf8.constData(), bytes, bytes);
     apply();
 }
 
