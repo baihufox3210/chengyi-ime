@@ -313,6 +313,7 @@ fn model_admin(shared: &Shared, req: AdminReq) -> AdminReply {
         AdminReq::SetModel { path } => match ctl.request(&path) {
             Ok(()) => {
                 shared.predictor.reload();
+                sync_llm(shared);
                 AdminReply::Done
             }
             Err(e) => AdminReply::Error(e),
@@ -322,12 +323,15 @@ fn model_admin(shared: &Shared, req: AdminReq) -> AdminReply {
 }
 
 fn sync_llm(shared: &Shared) {
-    if let Some(ctl) = &shared.model
-        && ctl.available()
-    {
-        let mut engine = lock(&shared.engine);
-        if !engine.llm_enabled() {
-            engine.set_llm(true);
+    if let Some(ctl) = &shared.model {
+        if ctl.available() {
+            let mut engine = lock(&shared.engine);
+            if !engine.llm_enabled() {
+                engine.set_llm(true);
+            }
+        } else if ctl.wants_retry() {
+            // A failed load (e.g. at startup) is retried with backoff.
+            shared.predictor.reload();
         }
     }
 }

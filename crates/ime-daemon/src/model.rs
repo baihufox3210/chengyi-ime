@@ -5,6 +5,7 @@ use ime_protocol::{ModelInfo, ModelState};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Duration, Instant};
 
 pub const MODEL_FILE: &str = "models/model.gguf";
 pub const CHOICE_FILE: &str = "model";
@@ -42,7 +43,18 @@ pub struct ModelCtl {
     loader: Loader,
     status: Mutex<Status>,
     available: AtomicBool,
+    retry: Mutex<Retry>,
 }
+
+/// Backoff for loads that failed without a user request (e.g. at startup).
+#[derive(Default)]
+struct Retry {
+    fails: u32,
+    not_before: Option<Instant>,
+}
+
+const RETRY_BASE: Duration = Duration::from_secs(15);
+const RETRY_MAX: Duration = Duration::from_secs(600);
 
 impl ModelCtl {
     pub fn new(
@@ -82,11 +94,29 @@ impl ModelCtl {
                 pending: None,
             }),
             available: AtomicBool::new(false),
+            retry: Mutex::new(Retry::default()),
         }
     }
 
     pub fn available(&self) -> bool {
         self.available.load(Ordering::SeqCst)
+    }
+
+    /// True when no model is loaded and the retry backoff has elapsed.
+    pub fn wants_retry(&self) -> bool {
+        !self.available()
+            && lock(&self.retry)
+                .not_before
+                .is_none_or(|t| Instant::now() >= t)
+    }
+
+    fn note_failure(&self) {
+        let mut r = lock(&self.retry);
+        let wait = RETRY_BASE
+            .saturating_mul(1u32 << r.fails.min(10))
+            .min(RETRY_MAX);
+        r.fails = r.fails.saturating_add(1);
+        r.not_before = Some(Instant::now() + wait);
     }
 
     fn chosen(&self) -> Option<PathBuf> {
@@ -130,6 +160,8 @@ impl ModelCtl {
             s.loading = None;
             s.state = ModelState::Failed;
             s.error = "找不到語言模型檔".to_string();
+            drop(s);
+            self.note_failure();
             log!("找不到語言模型檔，停用語言模型");
             return None;
         };
@@ -150,6 +182,7 @@ impl ModelCtl {
                 s.device = device;
                 s.error.clear();
                 self.available.store(true, Ordering::SeqCst);
+                *lock(&self.retry) = Retry::default();
                 Some(model)
             }
             Err(e) => {
@@ -159,6 +192,8 @@ impl ModelCtl {
                     s.state = ModelState::Failed;
                     s.path = Some(path);
                 }
+                drop(s);
+                self.note_failure();
                 None
             }
         }
@@ -247,7 +282,7 @@ impl ModelSource for Reloader {
     }
 
     fn reload(&mut self) -> Option<Box<dyn LanguageModel>> {
-        if !self.0.has_pending() {
+        if !self.0.has_pending() && !self.0.wants_retry() {
             return None;
         }
         log!("切換語言模型");

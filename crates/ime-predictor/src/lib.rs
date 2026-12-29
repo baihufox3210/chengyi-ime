@@ -474,6 +474,9 @@ impl JobInput {
     }
 }
 
+const LOAD_RETRY_BASE: Duration = Duration::from_secs(15);
+const LOAD_RETRY_MAX: Duration = Duration::from_secs(600);
+
 enum Next {
     Job(JobInput, Instant),
     Idle,
@@ -537,10 +540,16 @@ impl PredictorWorker {
                 timed("startup-warmup", || predictor.model.warm_up());
                 let mut debounce = predictor.debounce();
                 let mut loaded = true;
+                let mut fails = 0u32;
+                let mut retry_at: Option<Instant> = None;
                 let idle_after = || idle.map(|idle| Instant::now() + idle);
                 let mut idle_at = idle_after();
                 loop {
-                    match worker.next(debounce, idle_at.filter(|_| loaded), !loaded) {
+                    match worker.next(
+                        debounce,
+                        idle_at.filter(|_| loaded),
+                        !loaded && retry_at.is_none_or(|t| Instant::now() >= t),
+                    ) {
                         None => break,
                         Some(Next::Idle) => {
                             predictor.model = Box::new(NullModel);
@@ -555,9 +564,18 @@ impl PredictorWorker {
                                 timed("idle-warmup", || model.wake_up());
                                 predictor.model = model;
                                 debounce = predictor.debounce();
+                                loaded = true;
+                                fails = 0;
+                                retry_at = None;
+                                idle_at = idle_after();
+                            } else {
+                                // 載入失敗：維持未載入，退避後再試（與 daemon 端重試退避一致）
+                                let wait = LOAD_RETRY_BASE
+                                    .saturating_mul(1u32 << fails.min(10))
+                                    .min(LOAD_RETRY_MAX);
+                                fails = fails.saturating_add(1);
+                                retry_at = Some(Instant::now() + wait);
                             }
-                            loaded = true;
-                            idle_at = idle_after();
                         }
                         Some(Next::Reload) => {
                             if let Some(source) = source.as_mut()
@@ -567,6 +585,8 @@ impl PredictorWorker {
                                 predictor.model = model;
                                 debounce = predictor.debounce();
                                 loaded = true;
+                                fails = 0;
+                                retry_at = None;
                                 idle_at = idle_after();
                             }
                         }

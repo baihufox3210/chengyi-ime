@@ -175,3 +175,34 @@ fn only_a_loaded_model_goes_idle() {
     assert_eq!(c.info().state, ModelState::Idle);
     assert!(!c.unloaded());
 }
+
+#[test]
+fn a_failed_load_is_retried_after_backoff_and_succeeds_later() {
+    let dir = Scratch::new();
+    let bad = dir.model("model.gguf", "bad");
+    let c = ctl(&dir, None, Some(bad.clone()));
+    assert!(c.wants_retry());
+    assert!(c.load().is_none());
+    assert!(!c.wants_retry(), "backoff must hold off the next attempt");
+    // Backoff elapsed and the file is fixed.
+    c.retry.lock().unwrap().not_before = Some(Instant::now());
+    dir.model("model.gguf", "ok");
+    assert!(c.wants_retry());
+    assert!(c.load().is_some());
+    assert!(c.available());
+    assert!(!c.wants_retry());
+}
+
+#[test]
+fn reloader_retries_only_when_due() {
+    let dir = Scratch::new();
+    let good = dir.model("model.gguf", "bad");
+    let c = Arc::new(ctl(&dir, None, Some(good)));
+    let mut r = Reloader(Arc::clone(&c));
+    assert!(r.reload().is_none());
+    assert!(r.reload().is_none(), "within backoff: no second attempt");
+    dir.model("model.gguf", "ok");
+    assert!(r.reload().is_none(), "still backing off");
+    c.retry.lock().unwrap().not_before = None;
+    assert!(r.reload().is_some());
+}

@@ -961,3 +961,33 @@ fn the_word_margin_can_be_turned_off() {
     assert_eq!(r.best, Some(1));
     assert!(r.keep.is_empty());
 }
+
+#[test]
+fn failed_load_stays_unloaded_and_does_not_spin() {
+    struct Source(Arc<Mutex<u32>>);
+    impl ModelSource for Source {
+        fn load(&mut self) -> Option<Box<dyn LanguageModel>> {
+            *self.0.lock().unwrap() += 1;
+            None
+        }
+    }
+    let loads = Arc::new(Mutex::new(0));
+    let worker = PredictorWorker::spawn_unloading(
+        Predictor::new(
+            Box::new(NullModel),
+            PredictorConfig {
+                debounce: Duration::ZERO,
+                ..PredictorConfig::default()
+            },
+        ),
+        Duration::from_millis(30),
+        Box::new(Source(Arc::clone(&loads))),
+    );
+    std::thread::sleep(Duration::from_millis(150));
+    worker.submit(job(&["a", "b"]));
+    std::thread::sleep(Duration::from_millis(150));
+    worker.submit(job(&["a", "b"]));
+    std::thread::sleep(Duration::from_millis(150));
+    // 失敗後退避：不會每個工作都重試
+    assert_eq!(*loads.lock().unwrap(), 1);
+}
