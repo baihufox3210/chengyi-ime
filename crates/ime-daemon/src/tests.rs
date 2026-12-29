@@ -89,8 +89,11 @@ fn refuses_to_steal_a_live_endpoint() {
         .join("d.sock")
         .to_string_lossy()
         .into_owned();
-    let _live = bind(&ep).unwrap();
-    assert_eq!(bind(&ep).unwrap_err().kind(), io::ErrorKind::AddrInUse);
+    let _live = transport::bind_exclusive(&ep).unwrap();
+    assert_eq!(
+        transport::bind_exclusive(&ep).unwrap_err().kind(),
+        io::ErrorKind::AddrInUse
+    );
     std::fs::remove_dir_all(&dir).ok();
 }
 

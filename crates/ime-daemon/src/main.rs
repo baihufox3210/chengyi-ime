@@ -329,16 +329,6 @@ fn sync_llm(shared: &Shared) {
     }
 }
 
-fn bind(endpoint: &str) -> io::Result<transport::Listener> {
-    if transport::connect(endpoint).is_ok() {
-        return Err(io::Error::new(
-            io::ErrorKind::AddrInUse,
-            format!("{endpoint} 已有 daemon 在執行"),
-        ));
-    }
-    transport::bind(endpoint)
-}
-
 type Writer = Arc<Mutex<transport::Stream>>;
 
 struct Route {
@@ -1059,7 +1049,7 @@ fn run(args: Args) -> io::Result<()> {
     }
 
     let endpoint = args.endpoint.unwrap_or_else(paths::ipc_endpoint);
-    let listener = bind(&endpoint)?;
+    let (listener, _instance_lock) = transport::bind_exclusive(&endpoint)?;
     log!("監聽 {endpoint}");
     let active = Arc::new(AtomicUsize::new(0));
     for conn in listener.incoming() {

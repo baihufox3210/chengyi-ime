@@ -236,6 +236,51 @@ pub mod transport {
         Ok(listener)
     }
 
+    /// Exclusive `flock` on `<endpoint>.lock`, held until dropped (process
+    /// lifetime in the daemon). The lock file is never unlinked.
+    #[cfg(unix)]
+    #[derive(Debug)]
+    #[allow(dead_code)] // held only for its flock
+    pub struct InstanceLock(std::fs::File);
+
+    #[cfg(unix)]
+    pub fn bind_exclusive(endpoint: &str) -> io::Result<(Listener, InstanceLock)> {
+        use std::os::fd::AsRawFd;
+        use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
+        let path = Path::new(endpoint);
+        let dir = parent(path);
+        if !dir.exists() {
+            std::fs::DirBuilder::new()
+                .recursive(true)
+                .mode(0o700)
+                .create(dir)?;
+        }
+        check_private_dir(dir)?;
+        let mut lock_path = path.as_os_str().to_owned();
+        lock_path.push(".lock");
+        let file = std::fs::OpenOptions::new()
+            .create(true)
+            .truncate(false)
+            .write(true)
+            .mode(0o600)
+            .open(&lock_path)?;
+        if unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } != 0 {
+            let e = io::Error::last_os_error();
+            return Err(if e.kind() == io::ErrorKind::WouldBlock {
+                io::Error::new(
+                    io::ErrorKind::AddrInUse,
+                    format!("{endpoint} 已有 daemon 在執行（lock 已被持有）"),
+                )
+            } else {
+                e
+            });
+        }
+        let lock = InstanceLock(file);
+        // Lock held: any socket still present is stale, safe to unlink.
+        let listener = bind(endpoint)?;
+        Ok((listener, lock))
+    }
+
     #[cfg(unix)]
     pub fn connect(endpoint: &str) -> io::Result<Stream> {
         check_private_dir(parent(Path::new(endpoint)))?;
@@ -288,6 +333,25 @@ pub mod transport {
             assert_eq!(mode(Path::new(&ep).parent().unwrap()), 0o700);
             assert_eq!(mode(Path::new(&ep)), 0o600);
             connect(&ep).unwrap();
+        }
+
+        #[test]
+        fn second_instance_cannot_steal_while_lock_held() {
+            let d = Dir::new();
+            let ep = d.sock();
+            let (_l, _lock) = bind_exclusive(&ep).unwrap();
+            // Even a listener whose backlog is unreachable must not be unlinked.
+            let err = bind_exclusive(&ep).unwrap_err();
+            assert_eq!(err.kind(), io::ErrorKind::AddrInUse);
+            assert!(connect(&ep).is_ok());
+        }
+
+        #[test]
+        fn lock_is_released_on_drop() {
+            let d = Dir::new();
+            let ep = d.sock();
+            drop(bind_exclusive(&ep).unwrap());
+            bind_exclusive(&ep).unwrap();
         }
 
         #[test]
