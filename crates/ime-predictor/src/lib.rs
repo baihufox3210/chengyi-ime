@@ -94,6 +94,8 @@ pub struct PredictorConfig {
     pub switch_bias: f32,
     pub word_margin: f32,
     pub cost_weight: f32,
+    /// Minimum decoder cost gap against all alternatives combined. Zero disables the gate.
+    pub rerank_min_gap: f64,
     pub ghost_max_chars: usize,
     pub ghost_min_prob: f32,
     pub completion_weight: f32,
@@ -109,6 +111,7 @@ impl Default for PredictorConfig {
             switch_bias: 1.0,
             word_margin: 1.0,
             cost_weight: 0.75,
+            rerank_min_gap: 6.0,
             ghost_max_chars: 8,
             ghost_min_prob: 0.5,
             completion_weight: 0.45,
@@ -433,8 +436,56 @@ impl Predictor {
         self.model.score(scoring, &job.candidates)
     }
 
+    /// Whether a multi-candidate job can keep the decoder choice without model scoring.
+    pub fn skips_rerank(&self, job: &LlmJob) -> bool {
+        let gap = self.cfg.rerank_min_gap;
+        let defaults = PredictorConfig::default();
+        if !gap.is_finite()
+            || gap <= 0.0
+            || self.calibration.is_some()
+            || self.cfg.cost_weight != defaults.cost_weight
+            || self.cfg.switch_bias != defaults.switch_bias
+            || !job.context.trim().is_empty()
+            || job.candidates.len() < 2
+        {
+            return false;
+        }
+        let Some(base_cost) = job.cost(0).filter(|cost| cost.is_finite()) else {
+            return false;
+        };
+        // Every challenger adds relative weight, so several plausible alternatives
+        // can trigger scoring even when each one is individually well behind.
+        let mut weight = 0.0;
+        for i in 1..job.candidates.len() {
+            let Some(cost) = job.cost(i).filter(|cost| cost.is_finite()) else {
+                return false;
+            };
+            let cost_gap = f64::from(cost) - f64::from(base_cost);
+            weight += (gap - cost_gap).exp();
+            if weight > 1.0 {
+                return false;
+            }
+        }
+        // The gate was measured on same-length Han candidates with no context.
+        // The Han ranges used by the decoder occupy three bytes per character.
+        let len = job.candidates[0].len();
+        len > 0
+            && job.candidates.iter().all(|candidate| {
+                candidate.len() == len
+                    && candidate.chars().all(|c| {
+                        matches!(c, '\u{3400}'..='\u{4dbf}' | '\u{4e00}'..='\u{9fff}' | '\u{f900}'..='\u{faff}')
+                    })
+            })
+    }
+
     fn rerank(&mut self, job: &LlmJob, stale: &dyn Fn() -> bool) -> Option<Pick> {
         let scoring = self.scoring_context(&job.context);
+        if self.skips_rerank(job) {
+            if timing_enabled() {
+                eprintln!("[ime-llm] rerank skipped");
+            }
+            return None;
+        }
         self.pick(scoring, job, stale)
     }
 

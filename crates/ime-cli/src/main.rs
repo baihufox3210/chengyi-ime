@@ -43,8 +43,9 @@ const USAGE: &str = "\
                                  --llm 透過完整輸入引擎與語言模型轉換（需 llama 功能）
   ime-cli eval --candidates <cases.tsv>
                                  統計解碼錯的句子有幾句可由首輪語言模型候選修正
-  ime-cli jobs [--llm]            從 stdin 讀按鍵<TAB>前文，逐句輸出首輪候選 JSON；
+  ime-cli jobs [--llm | --gate]   從 stdin 讀按鍵<TAB>前文，逐句輸出首輪候選 JSON；
                                  --llm 先輸出融合設定，再附上原始模型分數（需 llama 功能）
+                                 --gate 標記哪些首輪會略過模型重排（需 llama 功能，無須載入模型）
   ime-cli keys [N]               從 stdin 的文字取出 4–24 字的純漢字片段，轉成大千按鍵，
                                  每 N 個輸出一個（預設 1）：按鍵<TAB>文字，可直接給 eval 當評估集
   ime-cli replay [--llm] [--show]
@@ -86,6 +87,7 @@ const USAGE: &str = "\
   IME_WORD_MARGIN     覆寫一次改多個詞時，每個詞至少要讓模型分數提高多少（nats，0 = 不逐詞檢查）
   IME_COST_WEIGHT     覆寫融合時解碼成本差的權重
   IME_SWITCH_MARGIN   覆寫沒有解碼成本時的語言模型切換門檻
+  IME_RERANK_MIN_GAP  覆寫略過模型重排所需的綜合解碼分差（預設 6，0 = 每次評分）
   IME_CALIBRATION     --llm 使用的離線機率校準（逗號分隔的機率門檻、截距、ΔLM、Δcost、模型分差）
   IME_GHOST_MIN_PROB  覆寫幽靈文字的機率門檻
   IME_PREEDIT_CHARS   覆寫預選最多保留的字數（超過就送出最前面的詞；0 = 不滑動）";
@@ -405,8 +407,11 @@ fn load_model() -> CliResult<ime_predictor::llama::LlamaModel> {
 }
 
 #[cfg(feature = "llama")]
-fn load_predictor() -> CliResult<ime_predictor::Predictor> {
-    use ime_predictor::{Predictor, PredictorConfig};
+fn predictor_settings() -> CliResult<(
+    ime_predictor::PredictorConfig,
+    Option<ime_predictor::RerankCalibration>,
+)> {
+    use ime_predictor::PredictorConfig;
     let mut cfg = PredictorConfig::default();
     for (var, field) in [
         ("IME_SWITCH_MARGIN", &mut cfg.switch_margin),
@@ -424,6 +429,13 @@ fn load_predictor() -> CliResult<ime_predictor::Predictor> {
     {
         cfg.ghost_min_prob = p;
     }
+    if let Some(value) = std::env::var_os("IME_RERANK_MIN_GAP") {
+        cfg.rerank_min_gap = value
+            .to_str()
+            .and_then(|value| value.parse::<f64>().ok())
+            .filter(|value| value.is_finite() && *value >= 0.0)
+            .ok_or("IME_RERANK_MIN_GAP 必須是非負有限數字")?;
+    }
     let calibration = std::env::var_os("IME_CALIBRATION")
         .map(|value| -> CliResult<_> {
             let value = value.to_str().ok_or("IME_CALIBRATION 必須是有效的 UTF-8")?;
@@ -432,11 +444,24 @@ fn load_predictor() -> CliResult<ime_predictor::Predictor> {
                 .map_err(|err| format!("IME_CALIBRATION：{err}").into())
         })
         .transpose()?;
-    let predictor = Predictor::new(Box::new(load_model()?), cfg);
+    Ok((cfg, calibration))
+}
+
+#[cfg(feature = "llama")]
+fn configure_predictor(
+    model: impl FnOnce() -> CliResult<Box<dyn ime_predictor::LanguageModel>>,
+) -> CliResult<ime_predictor::Predictor> {
+    let (cfg, calibration) = predictor_settings()?;
+    let predictor = ime_predictor::Predictor::new(model()?, cfg);
     Ok(match calibration {
         Some(calibration) => predictor.with_calibration(calibration),
         None => predictor,
     })
+}
+
+#[cfg(feature = "llama")]
+fn load_predictor() -> CliResult<ime_predictor::Predictor> {
+    configure_predictor(|| Ok(Box::new(load_model()?)))
 }
 
 fn text(segs: &[Segment]) -> String {
@@ -517,16 +542,30 @@ fn json_str(s: &str) -> String {
     o
 }
 
-fn jobs(ime: &Ime, score: bool) -> CliResult<ExitCode> {
-    if score && !cfg!(feature = "llama") {
-        return Err("jobs --llm 需要以 llama 功能編譯".into());
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum JobsMode {
+    Candidates,
+    Scores,
+    Gate,
+}
+
+fn jobs(ime: &Ime, mode: JobsMode) -> CliResult<ExitCode> {
+    if mode != JobsMode::Candidates && !cfg!(feature = "llama") {
+        return Err("jobs --llm 和 --gate 需要以 llama 功能編譯".into());
     }
+    let score = mode == JobsMode::Scores;
     let mut typist = Typist::without_model(ime, true);
     let mut out = BufWriter::new(io::stdout().lock());
     #[cfg(feature = "llama")]
-    let mut predictor = score.then(load_predictor).transpose()?;
+    let mut predictor = match mode {
+        JobsMode::Candidates => None,
+        JobsMode::Scores => Some(load_predictor()?),
+        JobsMode::Gate => Some(configure_predictor(|| {
+            Ok(Box::new(ime_predictor::NullModel))
+        })?),
+    };
     #[cfg(feature = "llama")]
-    if let Some(predictor) = &predictor {
+    if score && let Some(predictor) = &predictor {
         let cfg = predictor.config();
         if [cfg.cost_weight, cfg.switch_bias, cfg.switch_margin]
             .iter()
@@ -547,11 +586,15 @@ fn jobs(ime: &Ime, score: bool) -> CliResult<ExitCode> {
         let context = f.next().unwrap_or("");
         let (default, committed_bytes, job) = typist.job(keys, context);
         #[cfg(feature = "llama")]
-        let scores = job
-            .as_ref()
-            .and_then(|job| predictor.as_mut()?.score_candidates(job));
+        let (scores, skip_rerank) = match (job.as_ref(), predictor.as_mut(), mode) {
+            (Some(job), Some(predictor), JobsMode::Scores) => {
+                (predictor.score_candidates(job), false)
+            }
+            (Some(job), Some(predictor), JobsMode::Gate) => (None, predictor.skips_rerank(job)),
+            _ => (None, false),
+        };
         #[cfg(not(feature = "llama"))]
-        let scores: Option<Vec<f32>> = None;
+        let (scores, skip_rerank): (Option<Vec<f32>>, bool) = (None, false);
         let (cands, costs) = match job {
             Some(j) => (j.candidates, j.costs),
             None => (vec![default.clone()], vec![None]),
@@ -593,6 +636,9 @@ fn jobs(ime: &Ime, score: bool) -> CliResult<ExitCode> {
                 out,
                 ",\"committed_bytes\":{committed_bytes},\"scores\":{scores}"
             )?;
+        }
+        if mode == JobsMode::Gate {
+            write!(out, ",\"skip_rerank\":{skip_rerank}")?;
         }
         writeln!(out, "}}")?;
     }
@@ -955,9 +1001,10 @@ fn run() -> CliResult<ExitCode> {
             nbest(&Ime::load()?, k, &rest[1..])
         }
         "jobs" => match rest {
-            [] => jobs(&Ime::load()?, false),
-            [flag] if flag == "--llm" => jobs(&Ime::load()?, true),
-            _ => Err("用法：ime-cli jobs [--llm]".into()),
+            [] => jobs(&Ime::load()?, JobsMode::Candidates),
+            [flag] if flag == "--llm" => jobs(&Ime::load()?, JobsMode::Scores),
+            [flag] if flag == "--gate" => jobs(&Ime::load()?, JobsMode::Gate),
+            _ => Err("用法：ime-cli jobs [--llm | --gate]".into()),
         },
         "keys" => {
             let every = match rest {

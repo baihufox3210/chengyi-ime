@@ -211,6 +211,53 @@ fn fuses_model_score_with_decoder_cost() {
 }
 
 #[test]
+fn decisive_decoder_job_skips_reranking_but_still_predicts_ghost() {
+    let (mut p, seen) = scripted(Some(vec![-20.0, -8.0]), Some("今天"));
+    let mut j = job(&["你好", "擬好"]);
+    j.costs = vec![Some(1.0), Some(8.0)];
+    j.want_prediction = true;
+
+    let result = p.run(&j);
+    assert_eq!(result.best, None);
+    assert_eq!(result.ghost.as_deref(), Some("今天"));
+    assert_eq!(*seen.lock().unwrap(), ["predict:你好", "breaks:今天"]);
+    assert_eq!(p.score_candidates(&j), Some(vec![-20.0, -8.0]));
+
+    p.cfg.rerank_min_gap = 0.0;
+    assert_eq!(p.run(&j).best, Some(1));
+}
+
+#[test]
+fn combined_decoder_weight_keeps_competitive_jobs_in_model_reranking() {
+    let (mut p, seen) = scripted(Some(vec![-20.0, -20.0, -8.0]), None);
+    let mut j = job(&["你好", "擬好", "你郝"]);
+    j.costs = vec![Some(10.0), Some(16.6), Some(16.1)];
+
+    assert_eq!(p.run(&j).best, Some(2));
+    assert_eq!(seen.lock().unwrap().len(), 1);
+}
+
+#[test]
+fn decoder_gate_requires_in_domain_text_and_finite_costs() {
+    let p = fake(&[], None);
+    for (candidates, context, cost) in [
+        (["你好", "擬好"], "回信說", Some(9.0)),
+        (["there", "their"], "", Some(9.0)),
+        (["用IME", "永IME"], "", Some(9.0)),
+        (["你好", "安您好"], "", Some(9.0)),
+        (["你好", "擬好"], "", None),
+        (["你好", "擬好"], "", Some(f32::NAN)),
+        (["你好", "擬好"], "", Some(f32::INFINITY)),
+        (["你好", "擬好"], "", Some(-9.0)),
+    ] {
+        let mut j = job(&candidates);
+        j.context = context.into();
+        j.costs = vec![Some(0.0), cost];
+        assert!(!p.skips_rerank(&j), "{j:?}");
+    }
+}
+
+#[test]
 fn calibrated_job_still_checks_independent_word_changes() {
     let profile = "0.5,-1,1,-0.1,0".parse().unwrap();
     let mut p = fake(&[("好", 3.0), ("人", 0.5)], None).with_calibration(profile);
