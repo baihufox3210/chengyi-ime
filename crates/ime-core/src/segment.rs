@@ -364,11 +364,21 @@ fn missing_first_tone(
 
 fn structured_ascii(word: &str) -> bool {
     let alpha_prefix = word.bytes().take_while(u8::is_ascii_alphabetic).count();
+    let body = &word[alpha_prefix..];
+    let numeric = body.split(['-', '+']).next().unwrap_or_default();
     let version = alpha_prefix > 0
-        && word.contains('.')
-        && word[alpha_prefix..]
+        && numeric.contains('.')
+        && numeric
             .split('.')
-            .all(|part| !part.is_empty() && part.bytes().all(|b| b.is_ascii_digit()));
+            .all(|part| !part.is_empty() && part.bytes().all(|b| b.is_ascii_digit()))
+        && body[numeric.len()..]
+            .split(['-', '+'])
+            .skip(1)
+            .all(|suffix| {
+                suffix
+                    .split('.')
+                    .all(|part| !part.is_empty() && part.bytes().all(|b| b.is_ascii_alphanumeric()))
+            });
     let acronym_code = word.bytes().any(|b| b.is_ascii_uppercase())
         && word.bytes().any(|b| b.is_ascii_digit())
         && word
@@ -391,7 +401,6 @@ fn structured_ascii(word: &str) -> bool {
     let wifi = word
         .get(..5)
         .is_some_and(|prefix| prefix.eq_ignore_ascii_case("wi-fi"))
-        && word.len() > 5
         && word[5..].bytes().all(|b| b.is_ascii_digit());
     let clock_or_ratio = word.split_once([':', '/']).is_some_and(|(left, right)| {
         left.len() == 2

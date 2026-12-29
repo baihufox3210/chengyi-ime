@@ -55,6 +55,15 @@ fn punctuation_splits_english_words() {
 }
 
 #[test]
+fn prerelease_versions_and_wifi_names_stay_in_one_span() {
+    let en = EnglishLexicon::from_list("alpha\nbeta\nwi\nfi\n").unwrap();
+    for token in ["v2.10.0-beta", "v1.2.3-rc.1", "v1.2.3+build.4", "Wi-Fi"] {
+        let raw = keys(&format!("283d9 {token}"), LangHint::Auto);
+        assert_eq!(texts(&seg(&raw, &en)), ["ㄉㄚˇ", "ㄎㄞ", token]);
+    }
+}
+
+#[test]
 fn apostrophe_inside_a_known_word_stays_english() {
     let en = EnglishLexicon::from_list("don't\nknow\n").unwrap();
     let raw = keys("don't know", LangHint::Auto);
