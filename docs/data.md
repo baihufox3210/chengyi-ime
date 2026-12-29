@@ -75,7 +75,7 @@ IME_CLI=$PWD/target/release/ime-cli scripts/build_stats.sh --base /tmp/chengyi-b
   --corpus $O/zhwiki.txt --corpus $O/c4.txt --corpus $O/mdn.txt --corpus $O/python-docs.txt /tmp/stats
 ```
 
-Each source also writes `<name>.heldout.txt` (1 article in 50, never counted). `ime-cli keys [N] < heldout.txt > cases.tsv` turns it into keystrokes for `ime-cli eval`. Whole-sentence accuracy, decoder only, 4 to 24 Han characters without punctuation:
+Each source also writes `<name>.heldout.txt` (about 1 in 50 articles or text samples). Within each source, held-out paragraphs are excluded from training even when another worker processes a duplicate first. `ime-cli keys [N] < heldout.txt > cases.tsv` turns it into keystrokes for `ime-cli eval`. Whole-sentence accuracy, decoder only, 4 to 24 Han characters without punctuation:
 
 | Held-out text | Previous tables | With zhwiki, C4, news, docs |
 |---|---|---|
