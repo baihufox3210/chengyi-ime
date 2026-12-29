@@ -150,7 +150,8 @@ impl Decoder {
         let mut out = Vec::new();
         let mut run_idx = 0;
         self.agreements.clear();
-        for (gi, group) in spans.chunk_by(|a, b| is_zh(a) == is_zh(b)).enumerate() {
+        let groups: Vec<&[Span]> = spans.chunk_by(|a, b| is_zh(a) == is_zh(b)).collect();
+        for (gi, &group) in groups.iter().enumerate() {
             if !is_zh(&group[0]) {
                 out.extend(group.iter().filter_map(english_segment));
                 continue;
@@ -159,6 +160,13 @@ impl Decoder {
                 self.runs.push(RunCache::default());
             }
             let lead = if gi == 0 { self.lead.as_str() } else { "" };
+            let before = match gi {
+                0 => self.lead.as_str(),
+                _ => groups[gi - 1].last().map_or("", typed_text),
+            };
+            let after = groups.get(gi + 1).map_or("", |next| typed_text(&next[0]));
+            let alone = !before.ends_with(char::is_alphanumeric)
+                && !after.starts_with(char::is_alphanumeric);
             let run = &mut self.runs[run_idx];
             let words = run.decode(group, lex, &self.cfg, constraints, lead);
             if self.cfg.grammar {
@@ -170,6 +178,7 @@ impl Decoder {
                     &self.cfg,
                     constraints,
                     lead,
+                    alone,
                     first,
                 );
                 out.extend(words);
@@ -1016,11 +1025,12 @@ fn revise(
     cfg: &DecodeConfig,
     constraints: Constraints<'_>,
     lead: &str,
+    alone: bool,
     first: (f32, Vec<Segment>),
 ) -> (Vec<Segment>, Vec<Agreement>) {
     let (mut cost, mut words) = first;
     let items = run_items(run);
-    let mut reading = Grammar::builtin().read(&items, lex, &mut scratch.words);
+    let mut reading = Grammar::builtin().read(&items, lex, alone, &mut scratch.words);
     let fixed = fixed_characters(&items, constraints);
     let decided = |p: &Lock| fixed.iter().find(|(raw, _)| *raw == p.raw).map(|(_, c)| *c);
     let allowed = |a: &Agreement| {
@@ -1366,6 +1376,13 @@ fn zh_syllable(s: &Span) -> Option<Syllable> {
     match s.kind {
         SpanKind::Zhuyin(y) => Some(y),
         SpanKind::English(_) => None,
+    }
+}
+
+fn typed_text(s: &Span) -> &str {
+    match &s.kind {
+        SpanKind::English(w) => w,
+        SpanKind::Zhuyin(_) => "",
     }
 }
 

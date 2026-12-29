@@ -39,6 +39,7 @@ struct Rule {
     parts: Vec<Part>,
     not_after: WordSet,
     from_start: bool,
+    alone: bool,
     to_end: bool,
 }
 
@@ -108,6 +109,7 @@ pub(crate) struct Reading<'a> {
     word_starts: Vec<usize>,
     word_ends: Vec<usize>,
     starts: Vec<Vec<Found>>,
+    alone: bool,
     grammar: &'a Grammar,
 }
 
@@ -237,6 +239,10 @@ impl Grammar {
         for token in columns {
             match token {
                 "^" => rule.from_start = true,
+                "^^" => {
+                    rule.from_start = true;
+                    rule.alone = true;
+                }
                 "$" => rule.to_end = true,
                 _ => {
                     if let Some(gap) = token.strip_prefix('~') {
@@ -295,6 +301,7 @@ impl Grammar {
         &'a self,
         items: &[(Syllable, usize, usize)],
         lex: &dyn Lexicon,
+        alone: bool,
         cache: &mut WordCache,
     ) -> Reading<'a> {
         let syls: Vec<Syllable> = items.iter().map(|x| x.0).collect();
@@ -344,6 +351,7 @@ impl Grammar {
             word_starts: Vec::new(),
             word_ends: Vec::new(),
             starts,
+            alone,
             grammar: self,
         }
     }
@@ -510,7 +518,7 @@ impl Reading<'_> {
             heads.dedup();
             for index in heads {
                 let rule = &self.grammar.rules[index];
-                if rule.from_start && at > 0 {
+                if (rule.from_start && at > 0) || (rule.alone && !self.alone) {
                     continue;
                 }
                 let mut matches = Vec::new();

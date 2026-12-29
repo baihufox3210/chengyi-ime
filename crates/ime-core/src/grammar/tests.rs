@@ -156,3 +156,35 @@ fn preference_weighs_what_both_readings_satisfy() {
     let allied = [agreement("戴", 8.0), agreement("戴", 8.0)];
     assert_eq!(preference(&allied, &shown, &edited), 8.0 + ALLIED_WEIGHT);
 }
+
+#[test]
+fn standalone_rules_need_no_text_on_either_side() {
+    let words = "喝\tㄏㄜ\t900\n呵\tㄏㄜ\t300\n想\tㄒㄧㄤˇ\t900\n水\tㄕㄨㄟˇ\t900\n";
+    let lex = MemLexicon::from_tsv(words).unwrap();
+    let typed = |i: usize, text: &str| Span {
+        start: i,
+        end: i + 1,
+        kind: SpanKind::English(text.into()),
+    };
+    let he = |i: usize| Span {
+        start: i,
+        end: i + 1,
+        kind: SpanKind::Zhuyin(syllable("ㄏㄜ")),
+    };
+    let show = |lead: &str, spans: &[Span]| -> String {
+        let mut decoder = Decoder::new(DecodeConfig::default());
+        decoder.set_lead(lead);
+        let segments = decoder.decode(spans, &lex, &[]);
+        segments.into_iter().map(|g| g.text).collect()
+    };
+    assert_eq!(show("", &[he(0)]), "呵");
+    assert_eq!(show("你好。", &[he(0)]), "呵");
+    assert_eq!(show("你好\n", &[he(0)]), "呵");
+    assert_eq!(show("", &[he(0), typed(1, "，")]), "呵，");
+    assert_eq!(show("", &[typed(0, "，"), he(1)]), "，呵");
+    assert_eq!(show("我想", &[he(0)]), "喝");
+    assert_eq!(show("", &[typed(0, "Tom"), he(1)]), "Tom喝");
+    assert_eq!(show("", &[he(0), typed(1, "cola")]), "喝cola");
+    assert_eq!(show("", &run("ㄏㄜ ㄕㄨㄟˇ")), "喝水");
+    assert_eq!(show("", &run("ㄒㄧㄤˇ ㄏㄜ")), "想喝");
+}

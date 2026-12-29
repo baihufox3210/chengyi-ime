@@ -3003,3 +3003,31 @@ fn expanded_paragraph_skips_spelling_corrections() {
     named(&mut e, NamedKey::Down);
     assert_eq!(e.composition(CTX), paragraph);
 }
+
+#[test]
+fn a_lone_interjection_comes_first_until_the_user_prefers_another_word() {
+    let words = "喝\tㄏㄜ\t5000\n呵\tㄏㄜ\t2000\n我想\tㄨㄛˇ ㄒㄧㄤˇ\t900\n";
+    let typed = |lexicon: MemLexicon, before: &str| {
+        let mut e = Engine::new(
+            Box::new(Dachen),
+            Arc::new(lexicon),
+            Arc::new(EnglishLexicon::default()),
+            EngineConfig::default(),
+        );
+        focus(&mut e, 0);
+        surrounding(&mut e, before);
+        type_str(&mut e, "ck ");
+        e
+    };
+    let plain = || MemLexicon::from_tsv(words).unwrap();
+
+    let mut e = typed(plain(), "");
+    assert_eq!(e.composition(CTX), "呵");
+    let r = named(&mut e, NamedKey::Down);
+    assert!(candidate_items(&r).iter().any(|c| *c == "喝"));
+
+    assert_eq!(typed(plain(), "我想").composition(CTX), "喝");
+
+    let boost = [("喝".to_string(), 3.0)].into_iter().collect();
+    assert_eq!(typed(plain().with_boost(boost), "").composition(CTX), "喝");
+}
