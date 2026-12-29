@@ -68,7 +68,7 @@ IME_LLAMA_MODEL=/usr/share/chengyi-ime/models/model.gguf \
 
 ## Releases
 
-Pushing a tag `v<version>` that matches `pkgver` in `dist/arch/PKGBUILD` builds the package in an Arch container and publishes it with `SHA256SUMS`:
+Pushing a tag `v<version>` that matches `pkgver` in `dist/arch/PKGBUILD` starts the Arch package build and the reusable CI workflow for the same commit. Publication requires both to pass, a valid `SHA256SUMS`, and a tag that still points to the tested commit.
 
 ```sh
 git tag v1.6.6
