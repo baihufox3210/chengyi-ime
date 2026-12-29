@@ -831,6 +831,7 @@ const EDIT_ALPHABET: &str = "abcdefghijklmnopqrstuvwxyz'";
 #[derive(Debug, Default)]
 pub struct EnglishLexicon {
     words: Vec<(Box<str>, f32)>,
+    slots: Vec<u32>,
     common: f32,
 }
 
@@ -867,11 +868,26 @@ impl EnglishLexicon {
             words,
             ..Default::default()
         };
-        lex.update_common();
+        lex.reindex();
         Ok(lex)
     }
 
-    fn update_common(&mut self) {
+    fn reindex(&mut self) {
+        // Exact lookups dominate mixed input and spelling corrections. Index
+        // the sorted spellings by one-based ID without duplicating their bytes.
+        self.slots.clear();
+        if u32::try_from(self.words.len()).is_ok() && !self.words.is_empty() {
+            self.slots
+                .resize((self.words.len() * 2).next_power_of_two(), 0);
+            let mask = self.slots.len() - 1;
+            for (i, (word, _)) in self.words.iter().enumerate() {
+                let mut slot = Self::hash(word) & mask;
+                while self.slots[slot] != 0 {
+                    slot = (slot + 1) & mask;
+                }
+                self.slots[slot] = i as u32 + 1;
+            }
+        }
         self.common = if self.words.len() <= COMMON_RANK {
             0.0
         } else {
@@ -886,8 +902,25 @@ impl EnglishLexicon {
             .binary_search_by(|(word, _)| word.as_ref().cmp(w))
     }
 
+    fn hash(word: &str) -> usize {
+        use std::hash::BuildHasher;
+        rustc_hash::FxBuildHasher.hash_one(word) as usize
+    }
+
     fn find(&self, w: &str) -> Option<&(Box<str>, f32)> {
-        self.position(w).ok().map(|i| &self.words[i])
+        if self.slots.is_empty() {
+            return self.position(w).ok().map(|i| &self.words[i]);
+        }
+        let mask = self.slots.len() - 1;
+        let mut slot = Self::hash(w) & mask;
+        loop {
+            let id = self.slots[slot].checked_sub(1)?;
+            let entry = &self.words[id as usize];
+            if entry.0.as_ref() == w {
+                return Some(entry);
+            }
+            slot = (slot + 1) & mask;
+        }
     }
 
     pub fn freq(&self, w: &str) -> Option<f32> {
@@ -977,7 +1010,7 @@ impl EnglishLexicon {
         let w = w.to_lowercase();
         if let Err(i) = self.position(&w) {
             self.words.insert(i, (w.into_boxed_str(), 1.0));
-            self.update_common();
+            self.reindex();
         }
     }
 }
