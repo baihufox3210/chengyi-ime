@@ -1030,7 +1030,7 @@ fn revise(
 ) -> (Vec<Segment>, Vec<Agreement>) {
     let (mut cost, mut words) = first;
     let items = run_items(run);
-    let mut reading = Grammar::builtin().read(&items, lex, alone, &mut scratch.words);
+    let mut reading = Grammar::builtin().read(&items, lex, lead, alone, &mut scratch.words);
     let fixed = fixed_characters(&items, constraints);
     let decided = |p: &Lock| fixed.iter().find(|(raw, _)| *raw == p.raw).map(|(_, c)| *c);
     let allowed = |a: &Agreement| {

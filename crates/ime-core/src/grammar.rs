@@ -38,6 +38,7 @@ struct Rule {
     weight: f32,
     parts: Vec<Part>,
     not_after: WordSet,
+    after: WordSet,
     from_start: bool,
     alone: bool,
     to_end: bool,
@@ -110,6 +111,7 @@ pub(crate) struct Reading<'a> {
     word_ends: Vec<usize>,
     starts: Vec<Vec<Found>>,
     alone: bool,
+    lead: &'a str,
     grammar: &'a Grammar,
 }
 
@@ -245,6 +247,14 @@ impl Grammar {
                 }
                 "$" => rule.to_end = true,
                 _ => {
+                    if let Some(body) = token.strip_prefix('^') {
+                        if !rule.parts.is_empty() || body.is_empty() {
+                            return Err("前文條件須放在規則開頭".into());
+                        }
+                        rule.from_start = true;
+                        rule.after.extend(self.words(body, classes)?);
+                        continue;
+                    }
                     if let Some(gap) = token.strip_prefix('~') {
                         let gap = gap.parse().map_err(|_| "間隔不是數字")?;
                         rule.parts.push(Part::Gap(gap));
@@ -301,6 +311,7 @@ impl Grammar {
         &'a self,
         items: &[(Syllable, usize, usize)],
         lex: &dyn Lexicon,
+        lead: &'a str,
         alone: bool,
         cache: &mut WordCache,
     ) -> Reading<'a> {
@@ -352,6 +363,7 @@ impl Grammar {
             word_ends: Vec::new(),
             starts,
             alone,
+            lead,
             grammar: self,
         }
     }
@@ -368,6 +380,23 @@ impl Reading<'_> {
     }
 
     fn ends_at(&self, end: usize, set: &WordSet) -> bool {
+        if set.is_empty() {
+            return false;
+        }
+        // At the start of a composition the preceding word is already
+        // committed. Match its literal suffix, without crossing punctuation.
+        if end == 0 {
+            return self
+                .lead
+                .char_indices()
+                .rev()
+                .take(self.grammar.longest)
+                .any(|(start, _)| {
+                    self.grammar
+                        .ids_of(&self.lead[start..])
+                        .any(|(id, _)| set.contains(&id))
+                });
+        }
         (end.saturating_sub(self.grammar.longest)..end).any(|at| {
             self.starts[at]
                 .iter()
@@ -518,7 +547,10 @@ impl Reading<'_> {
             heads.dedup();
             for index in heads {
                 let rule = &self.grammar.rules[index];
-                if (rule.from_start && at > 0) || (rule.alone && !self.alone) {
+                if (rule.from_start && at > 0)
+                    || (rule.alone && !self.alone)
+                    || (!rule.after.is_empty() && !self.ends_at(at, &rule.after))
+                {
                     continue;
                 }
                 let mut matches = Vec::new();

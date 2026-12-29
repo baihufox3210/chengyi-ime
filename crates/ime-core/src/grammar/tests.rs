@@ -85,6 +85,7 @@ fn malformed_rules_are_rejected() {
         "8 載 ~x 我",
         "8 載 @沒有的詞類",
         "8 載 *綠豆湯",
+        "8 載 ^我",
         "樣板 甲",
         "動詞 甲 煮",
     ] {
@@ -187,4 +188,27 @@ fn standalone_rules_need_no_text_on_either_side() {
     assert_eq!(show("", &[he(0), typed(1, "cola")]), "喝cola");
     assert_eq!(show("", &run("ㄏㄜ ㄕㄨㄟˇ")), "喝水");
     assert_eq!(show("", &run("ㄒㄧㄤˇ ㄏㄜ")), "想喝");
+}
+
+#[test]
+fn exclusions_use_the_immediately_preceding_committed_text() {
+    let lex =
+        MemLexicon::from_tsv("衣\tㄧ\t1300\n一\tㄧ\t1000\n依\tㄧ\t100\n功能\tㄍㄨㄥ ㄋㄥˊ\t500\n")
+            .unwrap();
+    let mut decoder = Decoder::new(DecodeConfig::default());
+    let spans = run("ㄧ ㄍㄨㄥ ㄋㄥˊ");
+    for (lead, expected) in [
+        ("我們", "依功能"),
+        ("單", "一功能"),
+        ("這是唯", "一功能"),
+        ("單。", "依功能"),
+    ] {
+        decoder.set_lead(lead);
+        let shown: String = decoder
+            .decode(&spans, &lex, &[])
+            .into_iter()
+            .map(|g| g.text)
+            .collect();
+        assert_eq!(shown, expected, "{lead}");
+    }
 }
