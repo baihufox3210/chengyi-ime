@@ -198,8 +198,26 @@ fn typo_fix(
     zh: &dyn Lexicon,
     en: &EnglishLexicon,
 ) -> Option<(usize, Syllable)> {
-    if i > 0 && raw[i - 1].ch.is_ascii_alphabetic() && raw[i - 1].hint != LangHint::Zh {
-        return None;
+    typo_fixes(raw, i, km, zh, en, false)
+        .into_iter()
+        .min_by(|a, b| a.2.total_cmp(&b.2))
+        .map(|(end, syl, _)| (end, syl))
+}
+
+fn typo_fixes(
+    raw: &[RawKey],
+    i: usize,
+    km: &dyn Keymap,
+    zh: &dyn Lexicon,
+    en: &EnglishLexicon,
+    contextual_only: bool,
+) -> Vec<(usize, Syllable, f32)> {
+    if !contextual_only
+        && i > 0
+        && raw[i - 1].ch.is_ascii_alphabetic()
+        && raw[i - 1].hint != LangHint::Zh
+    {
+        return Vec::new();
     }
     let sound = |c: char| matches!(km.map(c), Some(k) if !matches!(k, ZhuyinKey::Tone(_)));
     let len = raw[i..]
@@ -207,33 +225,37 @@ fn typo_fix(
         .take(MAX_TYPO_KEYS)
         .take_while(|k| k.hint != LangHint::En && sound(k.ch))
         .count();
-    let tone = raw.get(i + len)?;
+    let Some(tone) = raw.get(i + len) else {
+        return Vec::new();
+    };
     if len == 0
-        || tone.ch == ' '
+        || (!contextual_only && tone.ch == ' ')
         || tone.hint == LangHint::En
         || !matches!(km.map(tone.ch), Some(ZhuyinKey::Tone(_)))
     {
-        return None;
+        return Vec::new();
     }
     let end = i + len + 1;
     if parse_syllable(raw, i, km).is_some_and(|(e, _)| e == end) {
-        return None;
+        return Vec::new();
     }
     let typed: Vec<char> = raw[i..i + len].iter().map(|k| k.ch).collect();
-    if en.contains(&typed.iter().collect::<String>()) {
-        return None;
+    if !contextual_only && en.contains(&typed.iter().collect::<String>()) {
+        return Vec::new();
     }
-    let mut edits: Vec<(Vec<char>, f32)> = Vec::new();
+    let mut edits = Vec::new();
     for p in 0..len {
-        for c in km.neighbours(typed[p]).into_iter().filter(|&c| sound(c)) {
-            let mut v = typed.clone();
-            v[p] = c;
-            edits.push((v, 1.0));
-        }
-        if len > 1 {
-            let mut v = typed.clone();
-            v.remove(p);
-            edits.push((v, 1.0));
+        if !contextual_only {
+            for c in km.neighbours(typed[p]).into_iter().filter(|&c| sound(c)) {
+                let mut v = typed.clone();
+                v[p] = c;
+                edits.push((v, 1.0));
+            }
+            if len > 1 {
+                let mut v = typed.clone();
+                v.remove(p);
+                edits.push((v, 1.0));
+            }
         }
         if p + 1 < len {
             let mut v = typed.clone();
@@ -260,9 +282,85 @@ fn typo_fix(
                 return None;
             }
             let best = zh.lookup(&[syl]).first()?.cost;
-            Some((edit + best, syl))
+            Some((end, syl, edit + best))
         })
-        .min_by(|a, b| a.0.total_cmp(&b.0))
+        .collect()
+}
+
+// Only exact, reasonably common readings can support an automatic repair.
+fn context_word_cost(lex: &dyn Lexicon, reading: &[Syllable]) -> Option<f32> {
+    const MAX_CONTEXT_WORD_COST: f32 = 20.0;
+    lex.lookup(reading)
+        .into_iter()
+        .find(|entry| {
+            entry.cost <= MAX_CONTEXT_WORD_COST && lex.reads_as_typed(&entry.text, reading)
+        })
+        .map(|entry| entry.cost)
+}
+
+fn contextual_typo(
+    raw: &[RawKey],
+    i: usize,
+    km: &dyn Keymap,
+    zh: &dyn Lexicon,
+    en: &EnglishLexicon,
+    lat: &Lattice,
+) -> Option<(usize, Syllable)> {
+    let repairs = typo_fixes(raw, i, km, zh, en, true);
+    let &(end, _, _) = repairs.first()?;
+
+    let previous = |pos: usize| match (lat.best.get(pos).copied().flatten(), lat.back.get(pos)) {
+        (Some(state), Some(Some(SpanKind::Zhuyin(syl)))) if !syl.is_pending() => {
+            Some((state.prev, *syl))
+        }
+        _ => None,
+    };
+    let left = previous(i);
+    let far_left = left.and_then(|(pos, _)| previous(pos).map(|(_, syl)| syl));
+    let right = parse_syllable(raw, end, km).filter(|(_, syl)| !syl.is_pending());
+    let far_right = right
+        .and_then(|(pos, _)| parse_syllable(raw, pos, km))
+        .filter(|(_, syl)| !syl.is_pending())
+        .map(|(_, syl)| syl);
+
+    // Do not borrow the last syllable of an existing word as standalone evidence.
+    let left = left.map(|(_, syl)| syl);
+    let right = right.map(|(_, syl)| syl);
+    // A space is also a literal separator in mixed input. Reinterpret it as
+    // first tone only when both neighbouring syllables confirm one exact word.
+    let ambiguous_space = raw[end - 1].ch == ' ';
+    if ambiguous_space && (left.is_none() || right.is_none()) {
+        return None;
+    }
+    let preceding_word = far_left
+        .zip(left)
+        .is_some_and(|(a, b)| context_word_cost(zh, &[a, b]).is_some());
+
+    repairs
+        .into_iter()
+        .filter_map(|(_, fixed, edit_cost)| {
+            let word = |reading: &[Syllable]| context_word_cost(zh, reading);
+            let left_pair = left
+                .filter(|_| !preceding_word)
+                .and_then(|a| word(&[a, fixed]));
+            let middle = left.zip(right).and_then(|(a, b)| word(&[a, fixed, b]));
+            let cost = if ambiguous_space {
+                middle?
+            } else {
+                [
+                    left_pair,
+                    right.and_then(|b| word(&[fixed, b])),
+                    far_left.zip(left).and_then(|(a, b)| word(&[a, b, fixed])),
+                    middle,
+                    right.zip(far_right).and_then(|(a, b)| word(&[fixed, a, b])),
+                ]
+                .into_iter()
+                .flatten()
+                .min_by(f32::total_cmp)?
+            };
+            Some((edit_cost + cost, fixed))
+        })
+        .min_by(|(a, _), (b, _)| a.total_cmp(b))
         .map(|(_, syl)| (end, syl))
 }
 
@@ -510,8 +608,13 @@ pub(crate) fn segment_with_pins<'a>(
             });
         }
 
-        if costs.typo_fix
-            && let Some((end, syl)) = typo_fix(raw, i, km, zh, en)
+        if k.hint != LangHint::En
+            && let Some((end, syl)) = contextual_typo(raw, i, km, zh, en, &lat).or_else(|| {
+                costs
+                    .typo_fix
+                    .then(|| typo_fix(raw, i, km, zh, en))
+                    .flatten()
+            })
         {
             lat.relax(base, i, end, costs.zh_typo, || SpanKind::Zhuyin(syl));
         }

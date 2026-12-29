@@ -246,6 +246,26 @@ fn typo_fixing_is_off_by_default() {
 }
 
 #[test]
+fn contextual_typo_recovery_uses_an_exact_neighbouring_word() {
+    let zh =
+        MemLexicon::from_tsv("你\tㄋㄧˇ\t900\n好\tㄏㄠˇ\t800\n你好\tㄋㄧˇ ㄏㄠˇ\t700\n").unwrap();
+    let en = EnglishLexicon::from_list("hello\nps\n").unwrap();
+    let run = |input: &str| {
+        texts(&segment(
+            &keys(input, LangHint::Auto),
+            &Dachen,
+            &zh,
+            &en,
+            &Costs::default(),
+        ))
+    };
+    assert_eq!(run("hello s3cl3"), vec!["hello", " ", "ㄋㄧˇ", "ㄏㄠˇ"]);
+    assert_eq!(run("hello us3cl3"), vec!["hello", " ", "ㄋㄧˇ", "ㄏㄠˇ"]);
+    assert_eq!(run("hello s3"), vec!["hello", " ", "s3"]);
+    assert_eq!(run("ps4"), vec!["ps4"]);
+}
+
+#[test]
 fn numbers_followed_by_a_space_stay_numbers() {
     let spans = seg(&keys("2024 ", LangHint::Auto), &none());
     assert_eq!(texts(&spans), vec!["2024", " "]);

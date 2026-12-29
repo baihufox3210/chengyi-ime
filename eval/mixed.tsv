@@ -35,3 +35,25 @@ au/6wu0 ul4ep dk4cj4d9 meetingfu/3183pdfru4eo3ji3	明天要跟客戶開meeting�
 5k4ek7bugu3ru/ vu. cl3xk7fu/3283d9 brevod04d04	這個bug已經修好了請打開brevo看看
 fu/3283d9 GitHub	請打開GitHub
 fu/3283d9 VSCode	請打開VSCode
+# 注音漏一鍵或相鄰兩鍵打反，前後相鄰的中文詞可提供線索
+hello s3cl3	hello 你好
+hello us3cl3	hello 你好
+hello su3c3	hello 你好
+hello su3lc3	hello 你好
+# 缺少中文線索或明確為產品型號時保留原鍵
+hello s3	hello s3
+su3cl3 PS4	你好 PS4
+283d9 r3	打開r3
+# 已完成的中文詞、版本號和編碼不能被鄰近注音拆開
+283d9 r4	打開r4
+283d9 x4	打開x4
+283d9 v3	打開v3
+su3cl3h264	你好h264
+cs2su3cl3	cs2你好
+ps5su3cl3	ps5你好
+# 三音節詞可用前兩個音節補足最後一節的線索
+T wj6gj je03	T 圖書館
+# 三音節詞的中段打反時，可由左右兩邊共同確認
+T wj6jg ej03	T 圖書館
+T 104je/ g4	T 辦公室
+T j kd4x06	T 烏克蘭

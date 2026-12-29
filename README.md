@@ -162,7 +162,7 @@ typo_fixing = off
 preedit_chars = 20
 ```
 
-`wrong_tones` accepts a wrong tone, `typo_fixing` covers adjacent-key slips and one extra or missing key, and `preedit_chars` (0–50, 0 = never) is how long the preedit grows before its first word is committed. Changes apply the next time a text field gets focus.
+`wrong_tones` accepts a wrong tone. In mixed input, a nearby syllable can support a correction when the two readings form a word in the dictionary. For example, `hello s3cl3` (a missing key) and `hello us3cl3` (two keys in reverse order) both give "hello 你好". Turn on `typo_fixing` to also consider isolated typos. `preedit_chars` (0–50, 0 = never) is how long the preedit grows before its first word is committed. Changes apply the next time a text field gets focus.
 
 To move a word up or down without touching the lexicon, give it a multiplier in `~/.config/chengyi-ime/weights.tsv`:
 
