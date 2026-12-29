@@ -61,6 +61,7 @@ jobs:
             echo "- $label $(tail -1 "$srcdir/results")" >> "$GITHUB_STEP_SUMMARY"
           }
           measure_accuracy Decoder
+          target/release/ime-cli eval --candidates eval/hard.tsv >> "$GITHUB_STEP_SUMMARY"
           measure_accuracy "$_model" --llm
 
           echo '### Public corpus accuracy and data checksums' >> "$GITHUB_STEP_SUMMARY"

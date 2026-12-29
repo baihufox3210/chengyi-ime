@@ -148,7 +148,7 @@ The mapping is in `data/zh/punctuation.txt`. With an empty composition, punctuat
 `chengyi-ime-manager` works through the daemon:
 
 - **Personal words.** When you change a candidate and commit the Chinese phrase, input history can remember the phrase with its typed Zhuyin. You can forget a word or phrase, add a word with its Zhuyin, or clear learned words or all history. Leave Zhuyin blank to use the most common reading. Words you add stay until you remove them.
-- **Language model.** Switch between the `.gguf` files in `~/.local/share/chengyi-ime/models/` and `/usr/share/chengyi-ime/models/` without a restart, or download the official chengyi-lan builds (pinned and checked). `--model` and `IME_LLAMA_MODEL` override the choice.
+- **Language model.** Switch between the `.gguf` files in `~/.local/share/chengyi-ime/models/` and `/usr/share/chengyi-ime/models/` without a restart, or download the official chengyi-di and chengyi-lan builds. To repair a personal copy, switch away from it and choose **修復** (size mismatch) or **重新下載** in the catalog. A model that failed to load can be removed directly. The manager checks the size and SHA-256 before replacing a file. `--model` and `IME_LLAMA_MODEL` override the choice.
 - **Input test.** A plain text field for trying the input method. Test input stays out of history. The local model can still assist with character selection.
 - **Plugins.** See the plugins loaded by the daemon and open your plugin folder.
 

@@ -23,6 +23,22 @@ compare = load(Path("eval/bench/compare.py"))
 
 
 class PipelineTests(unittest.TestCase):
+    def test_eval_cases_are_unique(self):
+        seen = {}
+        for path in sorted((ROOT / "eval").glob("*.tsv")):
+            for number, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
+                if not line.strip() or line.lstrip().startswith("#"):
+                    continue
+                # Preserve spaces in the keys. Plain and packaged lexicons may
+                # intentionally have different sets of accepted spellings.
+                keys, expected, *rest = line.split("\t")
+                context = rest[0] if rest else ""
+                answers = frozenset([expected, *filter(None, rest[1:])])
+                case = (keys, context, answers)
+                location = f"{path.name}:{number}"
+                first = seen.setdefault(case, location)
+                self.assertEqual(first, location, f"Duplicate eval case: {first}, {location}")
+
     def test_reserved_paragraph_always_wins(self):
         a = (["兩邊都有", "訓練", "訓練"], [])
         b = (["同批"], ["兩邊都有", "同批", "同批"])

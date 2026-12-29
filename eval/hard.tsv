@@ -2,26 +2,6 @@
 # 格式：按鍵<TAB>期望文字[<TAB>前文]；按鍵由詞庫的常用讀音產生（大千鍵盤，完整詞庫）
 # 只用解碼器：ime-cli eval eval/hard.tsv
 # 含語言模型：IME_LLAMA_MODEL=... cargo run --release -p ime-cli --features llama -- eval --llm eval/hard.tsv
-# 修好的案例請移到 eval/homophones.tsv 或 eval/cases.tsv
-qu04su32k7	騙你的
-w8 u 56y94qu04su3	他一直在騙你
-su31j6ul4qu04ji3	你不要騙我
-ji3ao6u.3qu04su3	我沒有騙你
-w8 g4ji3ao4ao4	她是我妹妹	我介紹一下，
-au/6wu0 ru04	明天見
-su3t eji4z04xk7a87	你吃過飯了嗎
-ji3fu/3su3ck d8 zo 	我請你喝咖啡
-5k4ru8 2u04cp3cl3t 	這家店很好吃
+# 無前文的人稱歧義；有明確前文的對照組收在 context.tsv。
 w8 1j6ru04xk7	它不見了
 w8 cp3dk394	牠很可愛
-fm06gp 2. g4c04	全身都是汗
-xu.6xk7cp32ji c04	流了很多汗
-ul4ul404g6t 	藥要按時吃
-5k4vu; gj cl35j/4	這箱書好重
-5k4zj6cj84ej842k7u.32u03vu,6	這幅畫掛得有點斜
-u.3ru,41u4u.3cj06	有借必有還
-# 前文出現過的人名，但另有同音的常用詞
-u;6u;62k7u03ru4rup41j4cp32ji 	楊洋的演技進步很多	導演這次找來楊洋，
-u,4ru8 m6rup wu0 cjo4x96	葉珈妤今天會來	葉珈妤昨天請假，
-h93fu/ au/6wu0 g/ b4	采青明天生日	你有看到采青嗎？
-18 ek rup wu0 1j6y94ru8 	巴戈今天不在家	巴戈是我的老朋友，
