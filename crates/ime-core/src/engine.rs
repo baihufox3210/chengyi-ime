@@ -995,9 +995,18 @@ impl Engine {
         if !s.pick(&c) {
             return eat(vec![]);
         }
+        // A word-sized correction can overlap a pick that only replaces its suffix.
+        let auto_prefixes: Vec<_> = s
+            .overrides
+            .iter()
+            .filter(|&(&(b, e), o)| o.auto && !o.locked && b < c.raw.start && c.raw.start < e)
+            .flat_map(|(&(b, e), o)| s.split_override(b, e, o, c.raw.start, c.raw.end))
+            .filter(|((_, e), _)| *e <= c.raw.start)
+            .collect();
         s.clear_overlapping(&c.raw, false);
         s.overrides
             .retain(|&(b, _), o| !(o.auto && !o.locked && b >= c.raw.end));
+        s.overrides.extend(auto_prefixes);
         s.cursor = c.raw.end;
         s.cand = None;
         s.last_auto = None;
@@ -1194,6 +1203,10 @@ impl Engine {
                     && g.raw.start <= b
                     && e <= g.raw.end
                     && (g.raw.start, g.raw.end) != (b, e)
+                    // Preserve the earlier correction across a manual suffix choice.
+                    && !picks
+                        .iter()
+                        .any(|pick| e <= pick.raw.start && pick.raw.end <= g.raw.end)
             });
             if !absorbed {
                 continue;

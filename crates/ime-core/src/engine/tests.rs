@@ -1873,6 +1873,20 @@ fn llm_edit_survives_when_the_longer_word_is_about_as_likely() {
 }
 
 #[test]
+fn picking_a_suffix_keeps_the_model_corrected_prefix() {
+    let mut e = engine_with(LEX_JIA, EngineConfig::default());
+    type_str(&mut e, "ru8 rm4");
+    pick_auto(&mut e, "加劇");
+
+    choose(&mut e, "具");
+    assert_eq!(e.composition(CTX), "加具");
+
+    pick_auto(&mut e, "家具");
+    named(&mut e, NamedKey::Backspace);
+    assert_eq!(e.composition(CTX), "加具");
+}
+
+#[test]
 fn llm_edit_survives_when_many_homophones_crowd_the_alternatives() {
     let ji: String = "計技際記紀季繼寄祭濟劑既忌覬冀驥績跡寂薊"
         .chars()
