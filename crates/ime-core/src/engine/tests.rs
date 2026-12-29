@@ -364,12 +364,69 @@ fn set_lexicon_invalidates_decoder_cache() {
 }
 
 #[test]
-fn set_lexicon_refreshes_mid_composition_immediately() {
+fn reloading_preserves_the_preedit_until_the_next_edit() {
     let mut e = engine();
     type_str(&mut e, "su3");
     assert_eq!(e.composition(CTX), "你");
     e.set_lexicon(lex("妳\tㄋㄧˇ\t1\n"));
+    assert_eq!(e.composition(CTX), "你");
+    assert_eq!(commits(&named(&mut e, NamedKey::Enter)), ["你"]);
+    type_str(&mut e, "su3");
     assert_eq!(e.composition(CTX), "妳");
+}
+
+#[test]
+fn reloading_preserves_the_visible_candidate_order() {
+    let mut e = engine();
+    type_str(&mut e, "su3");
+    let items = candidate_items(&named(&mut e, NamedKey::Down));
+    assert_eq!(items[0], "你");
+    e.set_lexicon(lex("妳\tㄋㄧˇ\t1\n"));
+    press(&mut e, KeyEvent::char('1'));
+    assert_eq!(commits(&named(&mut e, NamedKey::Enter)), ["你"]);
+}
+
+#[test]
+fn reloading_rejects_earlier_predictions_without_an_intervening_key() {
+    let mut e = engine();
+    type_str(&mut e, "su3");
+    let job = last_job(&mut e);
+    e.set_lexicon(lex(LEX));
+    let stale = LlmResult {
+        ghost: Some("過期".into()),
+        ..LlmResult::empty(&job)
+    };
+    assert!(e.apply_llm(stale).is_none());
+    assert!(e.ghost(CTX).is_none());
+    assert!(e.take_effects().is_empty());
+}
+
+#[test]
+fn reloading_clears_history_suggestions_before_acceptance() {
+    let mut e = engine();
+    e.set_phrases(PhraseBook::new(&["你好嗎朋友"; 3]));
+    type_str(&mut e, "su3cl3");
+    assert_eq!(e.ghost(CTX).as_deref(), Some("嗎朋友"));
+    e.set_phrases(PhraseBook::default());
+    e.set_lexicon(lex(LEX));
+    assert_eq!(e.ghost(CTX), None);
+    let response = named(&mut e, NamedKey::Tab);
+    assert!(commits(&response).is_empty());
+    assert_eq!(preedit_cursor(&response) as usize, "你好".len());
+    assert_eq!(commits(&named(&mut e, NamedKey::Enter)), ["你好"]);
+}
+
+#[test]
+fn reloading_with_a_partial_ghost_clears_the_display_on_a_passed_key() {
+    let mut e = engine();
+    with_ghost(&mut e, "明天去", vec![2]);
+    shift_right(&mut e);
+    assert_eq!(e.ghost(CTX).as_deref(), Some("去"));
+    e.set_lexicon(lex(LEX));
+    let response = named(&mut e, NamedKey::Left);
+    assert_eq!(preedit_cursor(&response), 0);
+    assert!(commits(&response).is_empty());
+    assert_eq!(e.ghost(CTX), None);
 }
 
 #[test]

@@ -54,6 +54,7 @@ pub(super) struct CtxState {
     pub(super) generation: u64,
     pub(super) ghost: Option<String>,
     pub(super) local_ghost: bool,
+    pub(super) ghost_withdrawn: bool,
     pub(super) ghost_breaks: Vec<usize>,
     pub(super) cand: Option<CandMode>,
     pub(super) context: ContextBuffer,
@@ -66,6 +67,15 @@ pub(super) struct CtxState {
 }
 
 impl CtxState {
+    pub(super) fn invalidate_prediction(&mut self, generation: u64) {
+        self.generation = generation;
+        self.job_alts.clear();
+        self.refined = 0;
+        self.ghost = None;
+        self.local_ghost = false;
+        self.ghost_breaks.clear();
+    }
+
     pub(super) fn disabled(&self) -> bool {
         self.caps & caps::PASSWORD != 0
     }

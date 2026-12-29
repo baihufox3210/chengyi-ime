@@ -901,9 +901,10 @@ fn refresh(shared: &Shared, base: &MemLexicon, rec: &mut Recorder) {
     });
     let phrases = PhraseBook::new(&sentences);
     let mut engine = lock(&shared.engine);
-    engine.set_lexicon(Arc::new(lex));
     engine.set_reverted_corrections(reverted);
     engine.set_phrases(phrases);
+    // Publish the lexicon last so active contexts see matching history data.
+    engine.set_lexicon(Arc::new(lex));
 }
 
 fn history_worker(

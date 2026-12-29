@@ -281,18 +281,15 @@ impl Engine {
 
     pub fn set_lexicon(&mut self, lex: Arc<dyn Lexicon>) {
         self.lex = lex;
+        // Reload happens outside handle(), so it has no response in which to
+        // publish a replacement preedit or candidate list. Keep both stable
+        // until the next edit and reject results based on the old lexicon.
+        self.tick += 1;
         for s in self.ctxs.values_mut() {
             s.recent = Arc::default();
             s.decoder.invalidate();
-        }
-        let composing: Vec<CtxId> = self
-            .ctxs
-            .iter()
-            .filter(|(_, s)| !s.raw.is_empty())
-            .map(|(id, _)| *id)
-            .collect();
-        for ctx in composing {
-            self.refresh(ctx, true);
+            s.ghost_withdrawn |= s.ghost.is_some() && s.at_end();
+            s.invalidate_prediction(self.tick);
         }
     }
 
@@ -408,9 +405,33 @@ impl Engine {
 
     pub fn handle(&mut self, msg: ShellMsg) -> Response {
         self.tick += 1;
-        if let Some(s) = self.ctxs.get_mut(&msg.ctx()) {
+        let ctx = msg.ctx();
+        let redraw = self.ctxs.get_mut(&ctx).is_some_and(|s| {
             s.last_used = self.tick;
+            std::mem::take(&mut s.ghost_withdrawn)
+        });
+        // A suggestion withdrawn between key events may still be on screen.
+        // Its acceptance key should dismiss it without toggling the language.
+        if redraw
+            && let ShellMsg::Key { key, .. } = &msg
+            && matches!(key.named, NamedKey::Right | NamedKey::Tab)
+            && key.mods & (mods::CTRL | mods::ALT | mods::SUPER) == 0
+        {
+            return eat(self.render(ctx));
         }
+        let mut response = self.handle_message(msg);
+        if redraw
+            && !response
+                .actions
+                .iter()
+                .any(|a| matches!(a, Action::Preedit { .. }))
+        {
+            response.actions.extend(self.render(ctx));
+        }
+        response
+    }
+
+    fn handle_message(&mut self, msg: ShellMsg) -> Response {
         match msg {
             ShellMsg::FocusIn { ctx, program, caps } => {
                 let caps = caps | privacy::caps_for(&program);
@@ -1119,11 +1140,7 @@ impl Engine {
 
     fn refresh(&mut self, ctx: CtxId, recompute: bool) -> Vec<Action> {
         let s = self.ctxs.get_mut(&ctx).unwrap();
-        s.generation = self.tick;
-        s.job_alts.clear();
-        s.refined = 0;
-        s.ghost = None;
-        s.local_ghost = false;
+        s.invalidate_prediction(self.tick);
         if recompute {
             Self::recompute(s, &*self.keymap, &*self.lex, &self.en, &self.cfg.costs);
         }
@@ -1887,11 +1904,8 @@ impl Engine {
         s.picks.clear();
         s.segments.clear();
         s.cand = None;
-        s.ghost = None;
-        s.local_ghost = false;
         s.last_auto = None;
-        s.job_alts.clear();
-        s.generation += 1;
+        s.invalidate_prediction(s.generation + 1);
     }
 }
 
