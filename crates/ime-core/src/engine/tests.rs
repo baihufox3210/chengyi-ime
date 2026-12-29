@@ -298,6 +298,22 @@ fn stale_llm_result_is_dropped() {
 }
 
 #[test]
+fn enter_commits_without_waiting_for_a_correction() {
+    let mut e = engine();
+    type_str(&mut e, "su3");
+    let job = last_job(&mut e);
+    let best = job.candidates.iter().position(|text| text == "妳").unwrap();
+    assert_eq!(commits(&named(&mut e, NamedKey::Enter)), ["你"]);
+    assert!(
+        e.apply_llm(LlmResult {
+            best: Some(best),
+            ..LlmResult::empty(&job)
+        })
+        .is_none()
+    );
+}
+
+#[test]
 fn empty_ghost_is_ignored() {
     let mut e = engine();
     type_str(&mut e, "su3");
@@ -1088,7 +1104,18 @@ fn known_context_primes_the_model_when_nothing_is_being_typed() {
     assert_eq!(job.context, "你好");
 
     type_str(&mut e, "su3");
-    e.take_effects();
+    let old = last_job(&mut e);
+    surrounding(&mut e, "你好嗎");
+    assert!(
+        e.apply_llm(LlmResult {
+            ghost: Some("！".into()),
+            ..LlmResult::empty(&old)
+        })
+        .is_none()
+    );
+    let new = last_job(&mut e);
+    assert!(!new.is_priming());
+    assert_eq!(new.context, "你好嗎");
     surrounding(&mut e, "你好嗎");
     assert!(e.take_effects().is_empty());
 }
@@ -2377,6 +2404,32 @@ fn the_open_candidate_list_stays_stable_and_escape_resumes_correction() {
     named(&mut e, NamedKey::Escape);
     assert!(e.apply_llm(res).is_none());
     pick_auto(&mut e, "你郝");
+}
+
+#[test]
+fn typing_after_escape_ignores_the_correction_scheduled_on_close() {
+    let mut e = engine_with(LEX_SPLIT, EngineConfig::default());
+    type_str(&mut e, "su3cl3");
+    e.take_effects();
+    named(&mut e, NamedKey::Down);
+    named(&mut e, NamedKey::Escape);
+    let closing_job = last_job(&mut e);
+    let best = closing_job
+        .candidates
+        .iter()
+        .position(|text| text == "你郝")
+        .unwrap();
+
+    type_str(&mut e, "c");
+    let composition = e.composition(CTX);
+    assert!(
+        e.apply_llm(LlmResult {
+            best: Some(best),
+            ..LlmResult::empty(&closing_job)
+        })
+        .is_none()
+    );
+    assert_eq!(e.composition(CTX), composition);
 }
 
 #[test]

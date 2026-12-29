@@ -435,10 +435,18 @@ impl Engine {
                 pass()
             }
             ShellMsg::Surrounding { ctx, text, cursor } => {
-                if let Some(s) = self.ctxs.get_mut(&ctx).filter(|s| s.record()) {
-                    let end = text.floor_char_boundary(cursor as usize);
-                    let chars = text[..end].chars().count();
-                    s.context.set_surrounding(&text, chars);
+                let composing = self
+                    .ctxs
+                    .get_mut(&ctx)
+                    .filter(|s| s.record())
+                    .is_some_and(|s| {
+                        let end = text.floor_char_boundary(cursor as usize);
+                        let chars = text[..end].chars().count();
+                        s.context.set_surrounding(&text, chars) && !s.raw.is_empty()
+                    });
+                if composing {
+                    let recompute = self.ctxs[&ctx].cand.is_none();
+                    return pass_with(self.refresh(ctx, recompute));
                 }
                 self.prime(ctx);
                 pass()

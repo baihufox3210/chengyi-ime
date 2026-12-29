@@ -21,14 +21,19 @@ impl ContextBuffer {
         }
     }
 
-    pub fn set_surrounding(&mut self, text: &str, cursor_chars: usize) {
+    pub fn set_surrounding(&mut self, text: &str, cursor_chars: usize) -> bool {
         let cursor = text
             .char_indices()
             .nth(cursor_chars)
             .map_or(text.len(), |(i, _)| i);
         let before = &text[..cursor];
         let start = tail_start(before, self.max_chars);
-        self.surrounding = Some(before[start..].to_owned());
+        let effective = &before[start..];
+        let changed = self.text() != effective;
+        if changed || self.surrounding.is_none() {
+            self.surrounding = Some(effective.to_owned());
+        }
+        changed
     }
 
     pub fn text(&self) -> &str {
