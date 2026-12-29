@@ -865,3 +865,40 @@ fn forgetting_overlapping_phrases_also_removes_reverted_corrections() {
     assert_eq!(reopened.sentences().unwrap(), ["甲", "乙"]);
     assert!(reopened.reverted_corrections().unwrap().is_empty());
 }
+
+#[test]
+fn oversized_forget_keeps_the_original_records_readable() {
+    let dir = TempDir::new();
+    let mut store = open(&dir);
+    store.set_size_limit(MIN_FILE_BYTES);
+    let mut rec = Recorder::new(PrivacyPolicy::default(), Box::new(store));
+    for _ in 0..18 {
+        rec.record(&committed(&["甲", "乙", "丙"]), true).unwrap();
+    }
+    let before = dir.lines();
+    assert_eq!(
+        rec.forget_word("乙").unwrap_err().kind(),
+        io::ErrorKind::FileTooLarge
+    );
+    assert_eq!(dir.lines(), before);
+    assert_eq!(rec.verify().unwrap().records, 18);
+}
+
+#[test]
+fn oversized_append_does_not_break_future_appends() {
+    let dir = TempDir::new();
+    let mut store = open(&dir);
+    store.set_size_limit(MIN_FILE_BYTES);
+    store.append(&chosen("kate", "甲")).unwrap();
+    let before = dir.lines();
+    assert_eq!(
+        store
+            .append(&chosen("kate", &"乙".repeat(2000)))
+            .unwrap_err()
+            .kind(),
+        io::ErrorKind::FileTooLarge
+    );
+    assert_eq!(dir.lines(), before);
+    store.append(&chosen("kate", "丙")).unwrap();
+    assert_eq!(store.verify().unwrap().records, 2);
+}

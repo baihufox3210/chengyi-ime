@@ -374,30 +374,37 @@ impl FileStore {
         self.limit = bytes.clamp(MIN_FILE_BYTES, MAX_FILE_BYTES);
     }
 
-    fn compact(&mut self) -> io::Result<()> {
-        let Some(scan) = self.scan()? else {
-            return Ok(());
-        };
-        let records = scan.events.len().max(1) as u64;
-        let per_record = (self.known_len / records).max(1);
+    fn compact_with(&mut self, ev: &HistoryEvent, len: u64) -> io::Result<()> {
+        let mut events = self.scan()?.map(|s| s.events).unwrap_or_default();
+        let per_record = (len / events.len().max(1) as u64).max(1);
         let keep = usize::try_from(self.limit / 2 / per_record).unwrap_or(usize::MAX);
-        let skip = scan.events.len().saturating_sub(keep);
-        self.rewrite(
-            scan.events
-                .into_iter()
-                .enumerate()
-                .filter(|(i, (_, ev))| *i >= skip || ev.is_manual())
-                .map(|(_, e)| e)
-                .collect(),
-        )
+        let skip = events.len().saturating_sub(keep);
+        let mut index = 0;
+        events.retain(|(_, ev)| {
+            index += 1;
+            index > skip || ev.is_manual()
+        });
+        events.push((now(), ev.clone()));
+        self.rewrite(events)
     }
 
     pub(crate) fn rewrite(&mut self, events: Vec<(u64, HistoryEvent)>) -> io::Result<()> {
         let cipher = FileCipher::fresh(&self.master)?;
         let mut lines = Vec::with_capacity(events.len() + 1);
         lines.push(cipher.header_line()?);
+        let mut len = lines[0].len() as u64 + 1;
         for (seq, (ts, ev)) in (0u64..).zip(&events) {
-            lines.push(cipher.seal_record(seq, *ts, ev)?);
+            let line = cipher.seal_record(seq, *ts, ev)?;
+            len += line.len() as u64 + 1;
+            // Removing a word may split a sentence into several larger records.
+            // Never replace a readable file with one that scan() would reject.
+            if len > self.limit {
+                return Err(io::Error::new(
+                    io::ErrorKind::FileTooLarge,
+                    format!("重寫後的紀錄檔超過 {} bytes，保留原檔", self.limit),
+                ));
+            }
+            lines.push(line);
         }
         self.known_len = write_atomic(&self.path, &lines)?;
         self.known_header = lines.into_iter().next().expect("檔頭已寫入");
@@ -471,14 +478,17 @@ impl HistoryStore for FileStore {
         }
         out.push_str(&self.cipher.seal_record(self.next_seq, now(), ev)?);
         out.push('\n');
+        // Compact before appending so even a large record cannot push the
+        // file past the scan limit and prevent subsequent compaction.
+        if len + out.len() as u64 > self.limit / 4 * 3 {
+            drop(f);
+            self.compact_with(ev, len)?;
+            return Ok(false);
+        }
         f.write_all(out.as_bytes())?;
         f.sync_data()?;
         self.next_seq += 1;
         self.known_len = f.metadata()?.len();
-        if self.known_len > self.limit / 4 * 3 {
-            self.compact()?;
-            return Ok(false);
-        }
         Ok(same_file)
     }
 
