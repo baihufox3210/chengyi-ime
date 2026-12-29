@@ -893,6 +893,33 @@ fn llm_jobs_carry_rising_decoder_costs() {
 }
 
 #[test]
+fn future_reply_does_not_merge_into_download() {
+    let words = "\
+我\tㄨㄛˇ\t100
+等\tㄉㄥˇ\t100
+下\tㄒㄧㄚˋ\t100
+等下\tㄉㄥˇ ㄒㄧㄚˋ\t100
+再\tㄗㄞˋ\t100
+載\tㄗㄞˋ\t100
+下載\tㄒㄧㄚˋ ㄗㄞˋ\t10000
+回\tㄏㄨㄟˊ\t100
+你\tㄋㄧˇ\t100
+完\tㄨㄢˊ\t100
+成\tㄔㄥˊ\t100
+完成\tㄨㄢˊ ㄔㄥˊ\t100
+";
+    for (keys, expected) in [
+        ("ji32/3vu84y94cjo6su3", "我等下再回你"),
+        ("ji32/3vu84y94j06t/6", "我等下載完成"),
+    ] {
+        let mut e = engine_with(words, EngineConfig::default());
+        type_str(&mut e, keys);
+        assert_eq!(e.composition(CTX), expected);
+        assert_eq!(commits(&named(&mut e, NamedKey::Enter)), [expected]);
+    }
+}
+
+#[test]
 fn llm_costs_count_the_sentence_pattern() {
     let words =
         "我\tㄨㄛˇ\t900\n幫\tㄅㄤ\t500\n撥\tㄅㄛ\t90\n剝\tㄅㄛ\t60\n蒜頭\tㄙㄨㄢˋ ㄊㄡˊ\t50\n";
