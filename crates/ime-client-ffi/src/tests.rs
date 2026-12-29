@@ -372,7 +372,7 @@ fn admin_server(
             tx.send(req.clone()).ok();
             for f in answer(req) {
                 let f = match f {
-                    Frame::AdminReply { reply, .. } => Frame::AdminReply { id, reply },
+                    Frame::AdminReply { id: 0, reply } => Frame::AdminReply { id, reply },
                     other => other,
                 };
                 write_frame(&mut s, &f).ok();
