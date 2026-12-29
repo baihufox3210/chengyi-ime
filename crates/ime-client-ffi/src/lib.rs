@@ -521,6 +521,11 @@ pub unsafe extern "C" fn ime_destroy(c: *mut ImeClient, ctx: u64) -> c_int {
 }
 
 #[unsafe(no_mangle)]
+pub extern "C" fn ime_surrounding_chars() -> usize {
+    ime_protocol::SURROUNDING_CHARS
+}
+
+#[unsafe(no_mangle)]
 pub unsafe extern "C" fn ime_surrounding(
     c: *mut ImeClient,
     ctx: u64,
@@ -528,7 +533,29 @@ pub unsafe extern "C" fn ime_surrounding(
     cursor: u32,
 ) -> c_int {
     guard(0, || {
-        let text = unsafe { self::text(text) };
+        // Only the prefix affects decoding. Bound allocation and transmission even
+        // when a client supplies its entire document instead of a text window.
+        let bytes = if text.is_null() {
+            &[][..]
+        } else {
+            unsafe { CStr::from_ptr(text) }.to_bytes()
+        };
+        let mut end = (cursor as usize).min(bytes.len());
+        while end > 0 && end < bytes.len() && bytes[end] & 0xc0 == 0x80 {
+            end -= 1;
+        }
+        let mut start = end.saturating_sub(4 * ime_protocol::SURROUNDING_CHARS);
+        while start < end && bytes[start] & 0xc0 == 0x80 {
+            start += 1;
+        }
+        let prefix = String::from_utf8_lossy(&bytes[start..end]);
+        let offset = prefix
+            .char_indices()
+            .rev()
+            .nth(ime_protocol::SURROUNDING_CHARS - 1)
+            .map_or(0, |(i, _)| i);
+        let text = prefix[offset..].to_owned();
+        let cursor = text.len() as u32;
         send(c, ctx, ShellMsg::Surrounding { ctx, text, cursor })
     })
 }

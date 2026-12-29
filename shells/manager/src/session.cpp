@@ -1,6 +1,7 @@
 #include "session.h"
 
 #include <QVariantMap>
+#include <algorithm>
 
 namespace {
 
@@ -145,9 +146,11 @@ void ImeSession::pickCandidate(int index) {
 
 void ImeSession::setSurrounding(const QString &text, int cursorChars) {
     if (!focused_) return;
-    const QByteArray utf8 = text.toUtf8();
-    const int bytes = text.left(cursorChars).toUtf8().size();
-    ime_surrounding(client_, kCtx, utf8.constData(), static_cast<uint32_t>(bytes));
+    // Two UTF-16 units per scalar at most. The FFI trims to the exact scalar count.
+    const auto cursor = std::clamp<qsizetype>(cursorChars, 0, text.size());
+    const auto prefix = QStringView(text).left(cursor);
+    const QByteArray utf8 = prefix.right(std::min<qsizetype>(cursor, 2 * ime_surrounding_chars())).toUtf8();
+    ime_surrounding(client_, kCtx, utf8.constData(), static_cast<uint32_t>(utf8.size()));
     apply();
 }
 

@@ -49,7 +49,7 @@ impl Default for EngineConfig {
         EngineConfig {
             max_raw_keys: 80,
             preedit_chars: PREEDIT_CHARS,
-            context_chars: 400,
+            context_chars: ime_protocol::SURROUNDING_CHARS,
             costs: Costs::default(),
             enable_llm: true,
             max_llm_candidates: 32,

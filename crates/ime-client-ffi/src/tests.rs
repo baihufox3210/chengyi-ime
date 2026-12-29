@@ -747,3 +747,28 @@ fn stale_admin_replies_do_not_overwrite_the_current_one() {
         Ok(AdminReply::Done)
     ));
 }
+
+#[test]
+fn surrounding_sends_only_bounded_utf8_before_cursor() {
+    let d = Dir::new();
+    let ep = d.endpoint();
+    let rx = server(&ep, 1, Box::new(|s, id, _| reply(s, id, true, vec![])));
+    let mut c = client_for(&ep);
+    let tail = "😀".repeat(ime_protocol::SURROUNDING_CHARS);
+    let prefix = "字".repeat(90_000) + &tail;
+    let doc = CString::new(format!("{prefix}右邊")).unwrap();
+    for (cursor, expected) in [(prefix.len() + 1, tail.as_str()), (0, ""), (3, "字")] {
+        assert_eq!(
+            unsafe { ime_surrounding(&mut c, 2, doc.as_ptr(), cursor as u32) },
+            1
+        );
+        assert_eq!(
+            rx.recv().unwrap().1,
+            ShellMsg::Surrounding {
+                ctx: 2,
+                text: expected.to_owned(),
+                cursor: expected.len() as u32,
+            }
+        );
+    }
+}
