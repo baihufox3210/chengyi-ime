@@ -93,6 +93,7 @@ pub struct ImeClient {
     timeout: Duration,
     admin_timeout: Duration,
     admin_reply: Option<(u32, AdminReply)>,
+    admin_wait: Option<u32>,
     last_error: CString,
 }
 
@@ -110,6 +111,7 @@ impl ImeClient {
             timeout: REQUEST_TIMEOUT,
             admin_timeout: ADMIN_TIMEOUT,
             admin_reply: None,
+            admin_wait: None,
             last_error: CString::default(),
         }
     }
@@ -224,7 +226,12 @@ impl ImeClient {
                 Frame::Push { ctx, actions } => {
                     self.queue.extend(actions.into_iter().map(|a| (ctx, a)));
                 }
-                Frame::AdminReply { id, reply } => self.admin_reply = Some((id, reply)),
+                Frame::AdminReply { id, reply } => {
+                    // Only the awaited id may fill the slot; stale replies must not overwrite it.
+                    if self.admin_wait == Some(id) {
+                        self.admin_reply = Some((id, reply));
+                    }
+                }
                 Frame::Request { .. } | Frame::Admin { .. } => {}
             }
         }
@@ -271,6 +278,13 @@ impl ImeClient {
     }
 
     pub fn admin(&mut self, req: AdminReq) -> Result<AdminReply, String> {
+        let r = self.admin_inner(req);
+        self.admin_wait = None;
+        self.admin_reply = None;
+        r
+    }
+
+    fn admin_inner(&mut self, req: AdminReq) -> Result<AdminReply, String> {
         self.last_attempt = None;
         if !self.connect(None) {
             return Err("無法連線到輸入法服務，請確認 chengyi-ime-daemon 已啟動".to_string());
@@ -278,6 +292,7 @@ impl ImeClient {
         let id = self.next_id;
         self.next_id = self.next_id.wrapping_add(1);
         self.admin_reply = None;
+        self.admin_wait = Some(id);
         let frame = Frame::Admin { id, req }
             .encode()
             .map_err(|e| e.to_string())?;
@@ -295,6 +310,7 @@ impl ImeClient {
             }
             let left = deadline.saturating_duration_since(Instant::now());
             if left.is_zero() {
+                self.disconnect();
                 return Err("輸入法服務沒有回應".to_string());
             }
             let Some(stream) = self.stream.as_mut() else {
@@ -306,7 +322,10 @@ impl ImeClient {
             }
             match self.pump(None) {
                 Ok(_) => {}
-                Err(e) if is_timeout(&e) => return Err("輸入法服務沒有回應".to_string()),
+                Err(e) if is_timeout(&e) => {
+                    self.disconnect();
+                    return Err("輸入法服務沒有回應".to_string());
+                }
                 Err(_) => {
                     self.disconnect();
                     return Err("與輸入法服務的連線中斷".to_string());

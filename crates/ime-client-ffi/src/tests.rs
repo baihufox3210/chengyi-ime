@@ -469,6 +469,7 @@ fn admin_times_out_when_the_daemon_stays_silent() {
     let started = Instant::now();
     assert!(c.admin(AdminReq::ListWords).is_err());
     assert!(started.elapsed() < Duration::from_secs(2));
+    assert!(!c.is_connected());
 }
 
 extern "C" fn collect_word(
@@ -712,4 +713,24 @@ fn changing_fields_drops_in_flight_preedit_for_that_context_only() {
     assert_eq!(actions.len(), 2);
     assert_eq!(actions[0].0, 2);
     assert!(matches!(&actions[1], (3, Action::Candidates {items, ..}) if items.is_empty()));
+}
+
+#[test]
+fn stale_admin_replies_do_not_overwrite_the_current_one() {
+    let d = Dir::new();
+    let ep = d.endpoint();
+    admin_server(&ep, |_| {
+        vec![
+            Frame::AdminReply {
+                id: 9999,
+                reply: AdminReply::Error("stale".into()),
+            },
+            done(),
+        ]
+    });
+    let mut c = client_for(&ep);
+    assert!(matches!(
+        c.admin(AdminReq::ClearHistory),
+        Ok(AdminReply::Done)
+    ));
 }
