@@ -125,8 +125,13 @@ bigram_args=(--arpa "$tmp/bigram_p50.arpa")
 if [[ ${#corpora[@]} -gt 0 ]]; then
     grep -hv '^#' "${corpora[@]}" |
         IME_LEXICON="$tmp/lexicon.tsv" "$ime_cli" ngram --counts "$tmp/counts" --min-count 2
+    if [[ -n $kn ]]; then
+        # 接續次數 N1+(·w) 要算到只出現一次的詞對，所以另跑 min-count 1
+        grep -hv '^#' "${corpora[@]}" |
+            IME_LEXICON="$tmp/lexicon.tsv" "$ime_cli" ngram --counts "$tmp/counts-kn" --min-count 1
+    fi
     word_counts=(--unigram-counts "$tmp/counts/unigram-counts.tsv")
-    [[ -n $kn ]] && word_counts=(--continuation "$tmp/counts/bigram-counts.tsv")
+    [[ -n $kn ]] && word_counts=(--continuation "$tmp/counts-kn/bigram-counts.tsv")
     "${stats[@]}" lexicon "${lexicon_args[@]}" "${word_counts[@]}" >"$tmp/lexicon.tsv"
     bigram_args+=(--counts "$tmp/counts/bigram-counts.tsv" --unigram-counts "$tmp/counts/unigram-counts.tsv")
 fi
