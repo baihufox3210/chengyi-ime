@@ -288,14 +288,13 @@ fn stamp_changes_when_a_plugin_is_added_or_edited() {
     assert!(after_add.is_some());
     assert_ne!(empty, after_add, "新增外掛後指紋應改變");
 
-    std::thread::sleep(std::time::Duration::from_millis(10));
     std::fs::write(
         tmp.0.join(PLUGINS_DIR).join("cat").join("w.tsv"),
         "喵\tㄇㄠ\t5\n",
     )
     .unwrap();
     let after_edit = Plugins::stamp(roots);
-    assert!(after_edit >= after_add, "編輯檔案後指紋不應變舊");
+    assert_ne!(after_edit, after_add, "編輯檔案後指紋應改變");
 }
 
 #[test]
@@ -319,4 +318,23 @@ fn read_plugin_file_rejects_oversized_files() {
     assert!(read_plugin_file(&dir, "ok.tsv").is_ok());
     let err = read_plugin_file(&dir, "big.tsv").unwrap_err();
     assert_eq!(err.kind(), io::ErrorKind::InvalidData);
+}
+
+#[cfg(unix)]
+#[test]
+fn stamp_tracks_edits_in_symlinked_plugin_directories() {
+    let tmp = TempDir::new();
+    let roots = std::slice::from_ref(&tmp.0);
+    let plugins = tmp.0.join(PLUGINS_DIR);
+    let target = tmp.0.join("development");
+    fs::create_dir(&plugins).unwrap();
+    fs::create_dir(&target).unwrap();
+    std::os::unix::fs::symlink(&target, plugins.join("example")).unwrap();
+    let manifest = target.join(MANIFEST);
+    fs::write(&manifest, "name=first").unwrap();
+    let old = Plugins::stamp(roots);
+    assert_eq!(Plugins::load(roots).loaded[0].name, "first");
+    fs::write(&manifest, "name=second").unwrap();
+    assert_ne!(Plugins::stamp(roots), old);
+    assert_eq!(Plugins::load(roots).loaded[0].name, "second");
 }

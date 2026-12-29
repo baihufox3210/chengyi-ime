@@ -4,9 +4,9 @@ use ime_core::keymap::can_start_preedit;
 use ime_core::syllable::Syllable;
 use std::collections::HashSet;
 use std::fs;
+use std::hash::{DefaultHasher, Hash, Hasher};
 use std::io;
 use std::path::{Component, Path, PathBuf};
-use std::time::SystemTime;
 
 const PLUGINS_DIR: &str = "plugins";
 const MANIFEST: &str = "plugin.conf";
@@ -190,6 +190,10 @@ pub fn parse_abbrevs(src: &str) -> (Vec<(String, String)>, Vec<String>) {
     (out, problems)
 }
 
+/// Opaque fingerprint of plugin paths and metadata for in-process reload checks.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PluginStamp(u64);
+
 impl Plugins {
     pub fn load(roots: &[PathBuf]) -> Plugins {
         let mut plugins = Plugins::default();
@@ -224,12 +228,13 @@ impl Plugins {
         plugins
     }
 
-    pub fn stamp(roots: &[PathBuf]) -> Option<SystemTime> {
-        let mut latest = None;
+    pub fn stamp(roots: &[PathBuf]) -> Option<PluginStamp> {
+        let mut state = DefaultHasher::new();
+        let mut found = false;
         for root in roots {
-            collect_mtime(&root.join(PLUGINS_DIR), &mut latest, 0);
+            found |= collect_stamp(&root.join(PLUGINS_DIR), &mut state, 0);
         }
-        latest
+        found.then(|| PluginStamp(state.finish()))
     }
 
     fn note(&mut self, dir: &Path, file: &str, problems: Vec<String>) {
@@ -322,13 +327,21 @@ impl Plugins {
     }
 }
 
-fn collect_mtime(path: &Path, latest: &mut Option<SystemTime>, depth: usize) {
-    let Ok(meta) = fs::symlink_metadata(path) else {
-        return;
+fn collect_stamp(path: &Path, state: &mut DefaultHasher, depth: usize) -> bool {
+    // load() accepts symlinks for the plugins root and each plugin directory.
+    // Below that level, do not follow links outside the tree or into cycles.
+    let metadata = if depth <= 1 {
+        fs::metadata(path)
+    } else {
+        fs::symlink_metadata(path)
     };
-    if let Ok(m) = meta.modified() {
-        *latest = Some(latest.map_or(m, |l: SystemTime| l.max(m)));
-    }
+    let Ok(meta) = metadata else {
+        return false;
+    };
+    path.hash(state);
+    meta.file_type().hash(state);
+    meta.len().hash(state);
+    meta.modified().ok().hash(state);
     if meta.is_dir()
         && depth < 8
         && let Ok(entries) = fs::read_dir(path)
@@ -336,9 +349,10 @@ fn collect_mtime(path: &Path, latest: &mut Option<SystemTime>, depth: usize) {
         let mut paths: Vec<PathBuf> = entries.flatten().map(|e| e.path()).collect();
         paths.sort();
         for p in paths {
-            collect_mtime(&p, latest, depth + 1);
+            collect_stamp(&p, state, depth + 1);
         }
     }
+    true
 }
 
 fn read_plugin_file(dir: &Path, file: &str) -> io::Result<String> {

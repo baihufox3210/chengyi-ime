@@ -361,7 +361,7 @@ struct ConfigWatch {
     pristine: MemLexicon,
     base: Mutex<MemLexicon>,
     plugin_roots: Vec<PathBuf>,
-    plugins_stamp: Mutex<Option<SystemTime>>,
+    plugins_stamp: Mutex<Option<ime_plugin::PluginStamp>>,
     last_check: Mutex<Option<Instant>>,
     state: Mutex<(config::Settings, Option<SystemTime>)>,
     weights: Mutex<(Arc<config::Weights>, Option<SystemTime>)>,
@@ -373,7 +373,7 @@ impl ConfigWatch {
         pristine: MemLexicon,
         base: MemLexicon,
         plugin_roots: Vec<PathBuf>,
-        plugins_stamp: Option<SystemTime>,
+        plugins_stamp: Option<ime_plugin::PluginStamp>,
     ) -> (Self, config::Settings, Vec<String>) {
         let weights_path = path.with_file_name(WEIGHTS_FILE);
         let stamp = modified(&path);
