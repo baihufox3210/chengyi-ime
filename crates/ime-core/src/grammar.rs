@@ -160,7 +160,11 @@ impl Grammar {
                 verbs.extend(grammar.words(verb, &classes)?);
                 continue;
             }
-            if !classes.contains_key(VERBS) && line.contains(VERBS) {
+            if !classes.contains_key(VERBS)
+                && line
+                    .split(|c: char| !c.is_alphanumeric() && c != '@')
+                    .any(|word| word == VERBS)
+            {
                 classes.insert(VERBS, std::mem::take(&mut verbs));
             }
             grammar.add(line, &classes)?;
