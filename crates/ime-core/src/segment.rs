@@ -435,10 +435,9 @@ fn structured_ascii(word: &str, toned: bool) -> bool {
         .as_bytes()
         .first()
         .is_some_and(|b| b.is_ascii_digit() || matches!(*b, b'+' | b'-'))
+        && numeric_token(word, toned)
     {
-        if numeric_token(word, toned) {
-            return true;
-        }
+        return true;
     }
     let acronym_code = word.bytes().any(|b| b.is_ascii_uppercase())
         && word.bytes().any(|b| b.is_ascii_digit())
