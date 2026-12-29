@@ -235,8 +235,14 @@ ChengyiImeEngine::ChengyiImeEngine(fcitx::Instance *instance)
             if (!id || !activeCaps_.contains(*id)) return;
             const auto caps = capsOf(ic);
             constexpr uint32_t privacy = IME_CAP_PASSWORD | IME_CAP_SENSITIVE | IME_CAP_TERMINAL;
-            if (((activeCaps_.at(*id) ^ caps) & privacy) == 0) return;
+            const auto changed = activeCaps_.at(*id) ^ caps;
             activeCaps_[*id] = caps;
+            if (!(changed & privacy)) {
+                if (changed & IME_CAP_SURROUNDING_TEXT) sendSurrounding(ic, *id);
+                return;
+            }
+            // Focus-in resets the engine state across a privacy boundary.
+            sentSurrounding_.erase(*id);
             ime_focus_in(client_, *id, ic->program().c_str(), caps);
             apply();
             watchFd();
@@ -306,6 +312,7 @@ std::optional<uint64_t> ChengyiImeEngine::knownId(fcitx::InputContext *ic) const
 void ChengyiImeEngine::forget(fcitx::InputContext *ic) {
     auto it = ids_.find(ic->uuid());
     if (it == ids_.end()) return;
+    sentSurrounding_.erase(it->second);
     activeCaps_.erase(it->second);
     uuids_.erase(it->second);
     ids_.erase(it);
@@ -318,11 +325,18 @@ fcitx::InputContext *ChengyiImeEngine::find(uint64_t id) {
 }
 
 void ChengyiImeEngine::sendSurrounding(fcitx::InputContext *ic, uint64_t id) {
-    if (!activeCaps_.contains(id) || isPrivate(ic) || !ic->capabilityFlags().test(fcitx::CapabilityFlag::SurroundingText)) return;
+    if (!activeCaps_.contains(id) || isPrivate(ic)) return;
     const auto &st = ic->surroundingText();
-    if (!st.isValid()) return;
-    const auto &text = st.text();
-    ime_surrounding_n(client_, id, text.data(), text.size(), charsToBytes(text, st.cursor()));
+    if (!ic->capabilityFlags().test(fcitx::CapabilityFlag::SurroundingText) || !st.isValid()) {
+        // Invalidate a previously sent snapshot once. Editors that never
+        // supply surrounding text can still rely on local commit history.
+        if (!sentSurrounding_.erase(id)) return;
+        ime_surrounding_n(client_, id, "", 0, 0);
+    } else {
+        const auto &text = st.text();
+        sentSurrounding_.insert(id);
+        ime_surrounding_n(client_, id, text.data(), text.size(), charsToBytes(text, st.cursor()));
+    }
     apply();
 }
 
@@ -339,6 +353,7 @@ void ChengyiImeEngine::activate(const fcitx::InputMethodEntry &, fcitx::InputCon
 void ChengyiImeEngine::deactivate(const fcitx::InputMethodEntry &, fcitx::InputContextEvent &event) {
     auto *ic = event.inputContext();
     if (auto id = knownId(ic)) {
+        sentSurrounding_.erase(*id);
         activeCaps_.erase(*id);
         ime_focus_out(client_, *id);
         apply();

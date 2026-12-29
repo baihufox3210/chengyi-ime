@@ -546,6 +546,68 @@ fn learned_words_are_usable_right_after_learning() {
 }
 
 #[test]
+fn choosing_and_committing_a_learned_word_confirms_it() {
+    let (shared, _worker) = shared();
+    let dir = TempDir::new();
+    let mut rec = recorder_at(dir.0.join("h.log")).unwrap();
+    let base = MemLexicon::from_tsv(&format!("{SAMPLE_LEX}\n你好\tㄋㄧˇ ㄏㄠˇ\t10000\n")).unwrap();
+    rec.record(
+        &HistoryEvent::WordLearned {
+            program: "kate".into(),
+            zhuyin: "ㄋㄧˇ ㄏㄠˇ".into(),
+            text: "妳好".into(),
+        },
+        true,
+    )
+    .unwrap();
+    lock(&shared.engine).set_lexicon(Arc::new(boosted(&base, &mut rec)));
+    assert_eq!(type_and_clear(&shared, 1, "su3cl3"), "你好");
+
+    let mut e = lock(&shared.engine);
+    e.handle(ShellMsg::FocusIn {
+        ctx: 1,
+        program: "kate".into(),
+        caps: 0,
+    });
+    for c in "su3cl3".chars() {
+        e.handle(ShellMsg::Key {
+            ctx: 1,
+            key: KeyEvent::char(c),
+        });
+    }
+    let named = |e: &mut Engine, key| {
+        e.handle(ShellMsg::Key {
+            ctx: 1,
+            key: KeyEvent::named(key),
+        })
+    };
+    let choices = named(&mut e, NamedKey::Down);
+    let index = choices.actions.iter().find_map(|a| match a {
+        Action::Candidates { items, .. } => items.iter().position(|c| c == "妳好"),
+        _ => None,
+    });
+    for _ in 0..index.unwrap() {
+        named(&mut e, NamedKey::Down);
+    }
+    named(&mut e, NamedKey::Enter);
+    assert!(
+        named(&mut e, NamedKey::Enter)
+            .actions
+            .contains(&Action::Commit("妳好".into()))
+    );
+    for (ev, record) in e.take_effects().into_iter().filter_map(to_event) {
+        rec.record(&ev, record).unwrap();
+    }
+    assert_eq!(
+        rec.learned_words().unwrap(),
+        [("ㄋㄧˇ ㄏㄠˇ".into(), "妳好".into(), 2)]
+    );
+    e.set_lexicon(Arc::new(boosted(&base, &mut rec)));
+    drop(e);
+    assert_eq!(type_and_clear(&shared, 1, "su3cl3"), "妳好");
+}
+
+#[test]
 fn lexicon_refreshes_after_enough_recorded_events() {
     let (shared, _worker) = shared();
     let dir = TempDir::new();

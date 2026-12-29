@@ -477,7 +477,9 @@ impl Engine {
                         s.context.set_surrounding(&text, chars) && !s.raw.is_empty()
                     });
                 if composing {
-                    let recompute = self.ctxs[&ctx].cand.is_none();
+                    let s = self.ctxs.get_mut(&ctx).unwrap();
+                    let recompute = s.cand.is_none();
+                    s.surrounding_changed_while_choosing = !recompute;
                     return pass_with(self.refresh(ctx, recompute));
                 }
                 self.prime(ctx);
@@ -970,7 +972,8 @@ impl Engine {
         let pick = match (key.named, key.ch) {
             (NamedKey::Escape, _) => {
                 s.cand = None;
-                return eat(self.refresh(ctx, false));
+                let recompute = s.surrounding_changed_while_choosing;
+                return eat(self.refresh(ctx, recompute));
             }
             (NamedKey::Down, _) => {
                 cm.selected = (cm.selected + 1).min(last);
@@ -1296,6 +1299,7 @@ impl Engine {
         en: &EnglishLexicon,
         costs: &Costs,
     ) {
+        s.surrounding_changed_while_choosing = false;
         let spans = segment_with_pins(&s.raw, km, lex, en, costs, s.picks.iter().map(|p| &p.span));
         s.decoder.set_lead(context_tail(s.context.text()));
         if s.recent.text() != s.context.text() {
@@ -1504,7 +1508,7 @@ impl Engine {
                     &e.text,
                 ));
                 candidates.push(e.text);
-                costs.push(Some(e.delta));
+                costs.push(Some(e.delta + e.penalty));
                 job_alts.push(Some(e.alts));
             }
             let mut added = 0;
@@ -1912,6 +1916,7 @@ impl Engine {
         s.picks.clear();
         s.segments.clear();
         s.cand = None;
+        s.surrounding_changed_while_choosing = false;
         s.last_auto = None;
         s.invalidate_prediction(s.generation + 1);
     }

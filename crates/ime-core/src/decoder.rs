@@ -1,5 +1,5 @@
 use crate::grammar::{self, Agreement, Grammar, WordCache};
-use crate::lexicon::{BOUNDARY, Entry, Lexicon, bigram_after};
+use crate::lexicon::{BOUNDARY, Entry, Lexicon, bigram_after, context_tail, is_han};
 use crate::segment::{Span, SpanKind};
 use crate::syllable::Syllable;
 
@@ -453,6 +453,8 @@ impl Decoder {
 }
 
 const SPAN_ENTRIES: usize = 16;
+// Limit extra predecessor searches on the per-keystroke hot path.
+const CONTEXT_PROBES: usize = 4;
 const BEAM: f32 = 24.0;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -479,8 +481,18 @@ impl<'a> Before<'a> {
         }
     }
 
-    fn cap(self) -> Option<f32> {
-        Some(f32::INFINITY)
+    fn cap(self, lex: &dyn Lexicon) -> Option<f32> {
+        match self {
+            Before::Nothing => lex.bigram_cap(BOUNDARY),
+            Before::Word(w) => lex.bigram_cap(w),
+            Before::Text(t) if t.chars().next_back().is_some_and(is_han) => {
+                let tail = context_tail(t);
+                tail.char_indices()
+                    .filter_map(|(i, _)| lex.bigram_cap(&tail[i..]))
+                    .reduce(f32::max)
+            }
+            Before::Text(_) => lex.bigram_cap(BOUNDARY),
+        }
     }
 }
 
@@ -566,6 +578,14 @@ impl Order {
         let bound = |i: usize| nodes[i].exit() - nodes[i].cap.unwrap_or(0.0);
         capped.sort_by(|&a, &b| bound(a).total_cmp(&bound(b)));
         Order { any, plain, capped }
+    }
+
+    fn lower_bound(&self, nodes: &[Node]) -> f32 {
+        let plain = self.plain.map_or(f32::INFINITY, |i| nodes[i].exit());
+        let capped = self.capped.first().map_or(f32::INFINITY, |&i| {
+            nodes[i].exit() - nodes[i].cap.unwrap_or(0.0)
+        });
+        plain.min(capped)
     }
 }
 
@@ -669,7 +689,7 @@ impl Lattice {
                 best: 0.0,
                 count: 0,
                 back: usize::MAX,
-                cap: before.cap(),
+                cap: before.cap(lex),
                 out: 0.0,
             }];
             self.spans[0].clear();
@@ -751,7 +771,6 @@ impl Lattice {
                             })
                     });
                 }
-                entries.truncate(SPAN_ENTRIES.max(cfg.max_alternatives));
                 if entries.is_empty() && seg.len() == 1 {
                     entries.push(Entry {
                         text: picks[k].map_or_else(|| seg[0].to_string(), str::to_owned),
@@ -760,27 +779,56 @@ impl Lattice {
                 }
                 if !entries.is_empty() {
                     let span = self.spans[end].len();
-                    let made: Vec<Node> = entries
-                        .iter()
-                        .enumerate()
-                        .map(|(entry, e)| {
-                            let (back, val, count) =
-                                self.best_pred(&order, k, lex, before, &e.text);
-                            let cost = e.cost + cfg.segment_penalty;
-                            Node {
-                                from: k,
-                                entry,
-                                cost,
-                                locked: false,
-                                span,
-                                best: val + cost,
-                                count: count + 1,
-                                back,
-                                cap: lex.bigram_cap(&e.text),
-                                out: lex.backoff(&e.text),
+                    let make_node = |entry: usize| {
+                        let e = &entries[entry];
+                        let (back, val, count) = self.best_pred(&order, k, lex, before, &e.text);
+                        let cost = e.cost + cfg.segment_penalty;
+                        Node {
+                            from: k,
+                            entry,
+                            cost,
+                            locked: false,
+                            span,
+                            best: val + cost,
+                            count: count + 1,
+                            back,
+                            cap: None,
+                            out: 0.0,
+                        }
+                    };
+                    let limit = entries.len().min(SPAN_ENTRIES.max(cfg.max_alternatives));
+                    let mut made: Vec<_> = (0..limit).map(make_node).collect();
+                    if limit < entries.len()
+                        && !order.capped.is_empty()
+                        && (k > 0 || before != Before::Nothing)
+                    {
+                        // Keep the original candidates available for later bigram scoring.
+                        let cutoff = made
+                            .iter()
+                            .map(|node| node.best)
+                            .fold(f32::NEG_INFINITY, f32::max);
+                        let bound = order.lower_bound(&self.nodes[k]);
+                        for (entry, e) in
+                            entries.iter().enumerate().skip(limit).take(CONTEXT_PROBES)
+                        {
+                            if bound + (e.cost + cfg.segment_penalty) >= cutoff - EPS {
+                                continue;
                             }
-                        })
-                        .collect();
+                            let node = make_node(entry);
+                            if node.best < cutoff - EPS {
+                                made.push(node);
+                            }
+                        }
+                    }
+                    for (entry, node) in made.iter_mut().enumerate() {
+                        if entry != node.entry {
+                            entries.swap(entry, node.entry);
+                            node.entry = entry;
+                        }
+                        node.cap = lex.bigram_cap(&entries[entry].text);
+                        node.out = lex.backoff(&entries[entry].text);
+                    }
+                    entries.truncate(made.len());
                     self.nodes[end].extend(made);
                     self.spans[end].push(entries);
                 }

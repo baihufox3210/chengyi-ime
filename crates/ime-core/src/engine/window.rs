@@ -12,12 +12,40 @@ const NEAR_TIE: f32 = 0.5;
 // dictionary spellings survive the later LLM token budget.
 const WINDOW_PER_SHAPE: usize = 3;
 const WINDOW_MAX_DELTA: f32 = 12.0;
+const INTACT_WORD_SPLIT_PENALTY: f32 = 1.5;
 
 pub(super) struct WindowEdit {
     pub(super) key: f32,
     pub(super) delta: f32,
+    pub(super) penalty: f32,
     pub(super) text: String,
     pub(super) alts: Vec<WordEdit>,
+}
+
+fn breaks_faithful_word(old: &Segment, path: &[Segment], lex: &dyn Lexicon) -> bool {
+    old.kind == SegKind::Zh
+        && old.syllables.len() >= 2
+        && lex.reads_as_typed(&old.text, &old.syllables)
+        && path
+            .iter()
+            .any(|piece| piece.raw.start == old.raw.start && piece.raw.end < old.raw.end)
+        && path
+            .iter()
+            .any(|piece| piece.raw.start > old.raw.start && piece.raw.end == old.raw.end)
+        && path
+            .iter()
+            .filter(|piece| piece.raw.start >= old.raw.start && piece.raw.end <= old.raw.end)
+            .all(|piece| {
+                piece.kind == SegKind::Zh
+                    && piece.syllables.len() == 1
+                    && lex.reads_as_typed(&piece.text, &piece.syllables)
+            })
+        && path
+            .iter()
+            .filter(|piece| piece.raw.start >= old.raw.start && piece.raw.end <= old.raw.end)
+            .map(|piece| piece.text.as_str())
+            .collect::<String>()
+            != old.text
 }
 
 fn before_window(s: &CtxState, i: usize) -> Before<'_> {
@@ -150,6 +178,13 @@ pub(super) fn window_edits(s: &CtxState, lex: &dyn Lexicon, parts: &[String]) ->
                 {
                     continue;
                 }
+                // Keep an intact faithful dictionary word together when the
+                // alternative merely breaks it into shorter faithful words.
+                // Whole-word homophones and paths that cross existing word
+                // boundaries remain eligible.
+                let splits_faithful_word = segs[i..=j]
+                    .iter()
+                    .any(|old| breaks_faithful_word(old, &path, lex));
                 let retoned = path.iter().any(|g| {
                     (g.syllables.len() == 1 || displayed_faithful)
                         && !segs[i..=j]
@@ -204,6 +239,11 @@ pub(super) fn window_edits(s: &CtxState, lex: &dyn Lexicon, parts: &[String]) ->
                 out.push(WindowEdit {
                     key: delta.max(0.0) + repeat as f32 * REPEAT_COST,
                     delta,
+                    penalty: if splits_faithful_word {
+                        INTACT_WORD_SPLIT_PENALTY
+                    } else {
+                        0.0
+                    },
                     text: format!("{head}{alt}{tail}"),
                     alts: path.into_iter().map(|g| (g.raw, g.text)).collect(),
                 });
@@ -214,4 +254,44 @@ pub(super) fn window_edits(s: &CtxState, lex: &dyn Lexicon, parts: &[String]) ->
     let mut seen = HashSet::new();
     out.retain(|e| seen.insert(e.text.clone()));
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::lexicon::MemLexicon;
+    use crate::syllable::Syllable;
+
+    fn segment(text: &str, start: usize, end: usize, readings: &[&str]) -> Segment {
+        Segment {
+            text: text.into(),
+            raw: start..end,
+            kind: SegKind::Zh,
+            syllables: readings
+                .iter()
+                .map(|s| Syllable::parse(s).unwrap())
+                .collect(),
+            alternatives: Vec::new(),
+            pending: false,
+            locked: false,
+            auto_corrected: false,
+        }
+    }
+
+    #[test]
+    fn intact_faithful_words_are_not_broken_into_dictionary_fragments() {
+        let lex = MemLexicon::from_tsv(
+            "履行\tㄌㄩˇ ㄒㄧㄥˊ\t20\n履\tㄌㄩˇ\t10\n旅\tㄌㄩˇ\t10\n行\tㄒㄧㄥˊ\t10\n旅行\tㄌㄩˇ ㄒㄧㄥˊ\t5\n",
+        )
+        .unwrap();
+        let whole = segment("履行", 0, 2, &["ㄌㄩˇ", "ㄒㄧㄥˊ"]);
+        let split = vec![
+            segment("旅", 0, 1, &["ㄌㄩˇ"]),
+            segment("行", 1, 2, &["ㄒㄧㄥˊ"]),
+        ];
+        let homophone = vec![segment("旅行", 0, 2, &["ㄌㄩˇ", "ㄒㄧㄥˊ"])];
+
+        assert!(breaks_faithful_word(&whole, &split, &lex));
+        assert!(!breaks_faithful_word(&whole, &homophone, &lex));
+    }
 }

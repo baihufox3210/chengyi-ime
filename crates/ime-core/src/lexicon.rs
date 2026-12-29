@@ -25,6 +25,8 @@ const PARTICLES: &[&str] = &[
     "嗎", "呢", "吧", "啊", "啦", "呀", "喔", "哦", "嘛", "囉", "耶", "欸", "唷", "咧", "唄",
 ];
 const USER_WORD_FREQ: f64 = 1000.0;
+const NEW_USER_WORD_FREQ: f64 = 600.0;
+const CONFIRMED_USER_WORD_COUNT: u32 = 2;
 const COMMON_CHAR_FREQ: f64 = 100.0;
 const WORD_PENALTY: &str = "word-penalty";
 const SPELLING_PENALTY: f32 = 2.5;
@@ -572,19 +574,25 @@ impl MemLexicon {
 
     pub fn with_user_words(&self, words: &[(String, String, u32)]) -> Self {
         MemLexicon {
-            user: Arc::new(self.index_custom_words(words)),
+            user: Arc::new(
+                self.index_custom_words(words, |count| count >= CONFIRMED_USER_WORD_COUNT),
+            ),
             ..self.clone()
         }
     }
 
     pub fn with_plugin_words(&self, words: &[(String, String, u32)]) -> Self {
         MemLexicon {
-            plugins: Arc::new(self.index_custom_words(words)),
+            plugins: Arc::new(self.index_custom_words(words, |_| true)),
             ..self.clone()
         }
     }
 
-    fn index_custom_words(&self, words: &[(String, String, u32)]) -> Index {
+    fn index_custom_words(
+        &self,
+        words: &[(String, String, u32)],
+        preferred: impl Fn(u32) -> bool,
+    ) -> Index {
         let mut rows = Rows::default();
         for (zhuyin, text, n) in words {
             let Some(key) = parse_reading(zhuyin) else {
@@ -593,13 +601,19 @@ impl MemLexicon {
             if key.is_empty() || key.len() != text.chars().count() {
                 continue;
             }
-            let own = (self.total.max(1.0) / (USER_WORD_FREQ * f64::from(*n))).ln();
-            let top = self
-                .index
-                .get(&index::pack(&key))
-                .and_then(|g| self.index.entries(g).next())
-                .map(|(_, cost)| f64::from(cost) - 0.1);
-            let cost = top.map_or(own, |t| t.min(own));
+            let total = self.total.max(1.0);
+            let cost = if preferred(*n) {
+                let own = (total / (USER_WORD_FREQ * f64::from(*n))).ln();
+                self.index
+                    .get(&index::pack(&key))
+                    .and_then(|g| self.index.entries(g).next())
+                    .map_or(own, |(_, top)| (f64::from(top) - 0.1).min(own))
+            } else if *n > 0 {
+                // Keep the first learned spelling available at an ordinary frequency.
+                (total / NEW_USER_WORD_FREQ).ln()
+            } else {
+                continue;
+            };
             rows.push(&key, text, cost);
         }
         rows.merge(f64::min);

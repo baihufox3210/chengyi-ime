@@ -240,7 +240,7 @@ fn typo_fixes(
         return Vec::new();
     }
     let typed: Vec<char> = raw[i..i + len].iter().map(|k| k.ch).collect();
-    if !contextual_only && en.contains(&typed.iter().collect::<String>()) {
+    if (!contextual_only || tone.ch == ' ') && en.contains(&typed.iter().collect::<String>()) {
         return Vec::new();
     }
     let mut edits = Vec::new();
@@ -323,18 +323,17 @@ fn contextual_typo(
         .filter(|(_, syl)| !syl.is_pending())
         .map(|(_, syl)| syl);
 
-    // Do not borrow the last syllable of an existing word as standalone evidence.
     let left = left.map(|(_, syl)| syl);
     let right = right.map(|(_, syl)| syl);
-    // A space is also a literal separator in mixed input. Reinterpret it as
-    // first tone only when both neighbouring syllables confirm one exact word.
-    let ambiguous_space = raw[end - 1].ch == ' ';
-    if ambiguous_space && (left.is_none() || right.is_none()) {
-        return None;
-    }
     let preceding_word = far_left
         .zip(left)
         .is_some_and(|(a, b)| context_word_cost(zh, &[a, b]).is_some());
+    // A space may separate mixed-language tokens. Require both neighbours to
+    // confirm one exact word without taking a syllable from the preceding word.
+    let ambiguous_space = raw[end - 1].ch == ' ';
+    if ambiguous_space && (left.is_none() || right.is_none() || preceding_word) {
+        return None;
+    }
 
     repairs
         .into_iter()

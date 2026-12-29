@@ -47,6 +47,40 @@ fn bigrams_pick_the_word_that_usually_follows() {
     assert_eq!(segs[1].alternatives[..2], ["在", "再"]);
 }
 
+#[test]
+fn incoming_bigram_can_promote_the_seventeenth_dictionary_entry() {
+    let mut rows = String::from("他\tㄊㄚ\t100\n在\tㄗㄞˋ\t1\n");
+    for (i, ch) in "甲乙丙丁戊己庚辛壬癸子丑寅卯辰巳".chars().enumerate() {
+        rows.push_str(&format!("{ch}\tㄗㄞˋ\t{}\n", 30 - i));
+    }
+    let base = lex(&rows);
+    let spans = zh_run(&["ㄊㄚ", "ㄗㄞˋ"]);
+    let homophones = base.lookup(&[Syllable::parse("ㄗㄞˋ").unwrap()]);
+    assert_eq!(homophones[16].text, "在");
+    let learned = base.with_bigrams(HashMap::from([(("他".into(), "在".into()), 5.0)]));
+
+    let mut decoder = Decoder::new(DecodeConfig {
+        grammar: false,
+        ..DecodeConfig::default()
+    });
+    let isolated = &spans[1..];
+    assert_eq!(texts(&decoder.decode(isolated, &learned, &[])), ["甲"]);
+    assert_eq!(decoder.nbest(isolated, &learned, &[], 20).len(), 16);
+
+    let words = decoder.decode(&spans, &learned, &[]);
+    assert_eq!(texts(&words), ["他", "在"]);
+    assert_eq!(words[1].alternatives[0], "在");
+    let paths = decoder.nbest(&spans, &learned, &[], 20);
+    assert_eq!(texts(&paths[0]), ["他", "在"]);
+    assert_eq!(paths.len(), 17);
+    assert!(paths.iter().any(|path| texts(path) == ["他", "巳"]));
+
+    decoder.set_lead("是他");
+    assert_eq!(texts(&decoder.decode(isolated, &learned, &[])), ["在"]);
+    let paths = decoder.nbest_scored_cached(isolated, &learned, Constraints::words(&[]), 1);
+    assert_eq!(texts(&paths[0].1), ["在"]);
+}
+
 struct Counting<'a> {
     inner: &'a MemLexicon,
     lookups: AtomicUsize,

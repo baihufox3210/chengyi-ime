@@ -266,6 +266,42 @@ fn contextual_typo_recovery_uses_an_exact_neighbouring_word() {
 }
 
 #[test]
+fn space_tone_repair_does_not_borrow_the_end_of_a_complete_word() {
+    let zh = MemLexicon::from_tsv(
+        "地\tㄉㄧˋ\t1000\n圖\tㄊㄨˊ\t1000\n書\tㄕㄨ\t1000\n館\tㄍㄨㄢˇ\t1000\n地圖\tㄉㄧˋ ㄊㄨˊ\t1000\n圖書館\tㄊㄨˊ ㄕㄨ ㄍㄨㄢˇ\t1000\n",
+    )
+    .unwrap();
+    let run = |input| {
+        texts(&segment(
+            &keys(input, LangHint::Auto),
+            &Dachen,
+            &zh,
+            &none(),
+            &Costs::default(),
+        ))
+    };
+    assert_eq!(run("T wj6jg ej03"), ["T", " ", "ㄊㄨˊ", "ㄕㄨ", "ㄍㄨㄢˇ"]);
+    assert_eq!(
+        run("2u4wj6jg ej03"),
+        ["ㄉㄧˋ", "ㄊㄨˊ", "jg", " ", "ㄍㄨㄢˇ"]
+    );
+
+    let costs = Costs {
+        zh_typo: 0.5,
+        ..Costs::default()
+    };
+    let en = EnglishLexicon::from_list("jg\n").unwrap();
+    for (hint, en) in [(LangHint::Auto, en), (LangHint::En, none())] {
+        let mut raw = keys("wj6", LangHint::Auto);
+        raw.extend(keys("jg", hint));
+        raw.extend(keys(" ej03", LangHint::Auto));
+        let spans = segment(&raw, &Dachen, &zh, &en, &costs);
+        assert_eq!(texts(&spans), ["ㄊㄨˊ", "jg", " ", "ㄍㄨㄢˇ"]);
+        assert_covers(&spans, raw.len());
+    }
+}
+
+#[test]
 fn numbers_followed_by_a_space_stay_numbers() {
     let spans = seg(&keys("2024 ", LangHint::Auto), &none());
     assert_eq!(texts(&spans), vec!["2024", " "]);
