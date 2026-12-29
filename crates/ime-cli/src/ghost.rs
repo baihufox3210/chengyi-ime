@@ -232,7 +232,7 @@ pub(super) fn ghost_replay(ime: &Ime, opts: GhostOpts) -> CliResult<ExitCode> {
     let mut last: HashMap<String, (u64, String)> = HashMap::new();
     let started = std::time::Instant::now();
 
-    for (ts, ev) in events {
+    for (event_idx, (ts, ev)) in events.into_iter().enumerate() {
         let HistoryEvent::Committed { program, words } = ev else {
             continue;
         };
@@ -295,7 +295,7 @@ pub(super) fn ghost_replay(ime: &Ime, opts: GhostOpts) -> CliResult<ExitCode> {
             from_model.or_else(|| word(&mut predictor))
         });
         let total: usize = chars.iter().map(|&(_, k)| k).sum();
-        rows.push_str(&format!("{saved}\t{total}\n"));
+        rows.push_str(&format!("{event_idx}\t{saved}\t{total}\n"));
         last.insert(program, (ts, want));
         if opts.first.is_some_and(|n| tally.sentences >= n) {
             break;

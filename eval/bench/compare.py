@@ -61,7 +61,12 @@ def ghost(name):
     path = ROOT / name / "ghost.tsv"
     if not path.is_file():
         return None
-    return [tuple(map(int, line.split("\t"))) for line in path.read_text().splitlines()]
+    out = {}
+    for n, line in enumerate(path.read_text().splitlines()):
+        f = list(map(int, line.split("\t")))
+        # 新格式：句 ID、省鍵、總鍵；舊格式只有省鍵、總鍵，以行號當 ID
+        out[str(f[0]) if len(f) == 3 else str(n)] = tuple(f[-2:])
+    return out
 
 
 def main():
@@ -93,6 +98,9 @@ def main():
             if n not in have:
                 continue
             ids = sorted(set(have[n]) & set(have[base]))
+            if not ids:
+                print(f"  {n} 對 {base}：略過（沒有共同的題目 ID）")
+                continue
             dropped = max(len(have[n]), len(have[base])) - len(ids)
             a = [have[n][i] for i in ids]
             b = [have[base][i] for i in ids]
@@ -113,6 +121,9 @@ def main():
             if not vals[n]:
                 continue
             idx = sorted(set(vals[n]) & set(vals[base]))
+            if not idx:
+                print(f"  {n}：略過（沒有共同的句 ID）")
+                continue
             d = [vals[n][i] - vals[base][i] for i in idx]
             m = sum(d) / len(d)
             sd = math.sqrt(sum((x - m) ** 2 for x in d) / max(len(d) - 1, 1))
@@ -124,12 +135,16 @@ def main():
         print("## 輸入紀錄．幽靈文字淨省鍵率（p 為逐句省鍵多寡的配對符號檢定）")
         for n, r in rows.items():
             if r:
-                saved, keys = sum(s for s, _ in r), sum(k for _, k in r)
+                saved, keys = sum(s for s, _ in r.values()), sum(k for _, k in r.values())
                 print(f"  {n:<28}{100 * saved / max(keys, 1):6.1f}%  省 {saved}/{keys} 鍵  n={len(r)}")
         for n in others:
             if not rows[n]:
                 continue
-            pairs = list(zip(rows[n], rows[base]))
+            ids = sorted(set(rows[n]) & set(rows[base]))
+            if not ids:
+                print(f"  {n} 對 {base}：略過（沒有共同的句 ID）")
+                continue
+            pairs = [(rows[n][i], rows[base][i]) for i in ids]
             more, fewer, p = mcnemar(
                 [a[0] > b[0] for a, b in pairs], [b[0] > a[0] for a, b in pairs]
             )

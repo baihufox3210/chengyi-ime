@@ -55,7 +55,7 @@ const USAGE: &str = "\
                                  先查常用片語（只用該句之前的紀錄建立）再問語言模型；提示完全吻合就按右鍵，
                                  只有前幾個詞吻合就按 Shift+右鍵逐詞接受，只印統計；
                                  --no-phrases／--no-model 只評估其中一種（評估模型需 llama 功能）；
-                                 --out 逐句寫入「淨省鍵數<TAB>鍵數」（不含內容）
+                                 --out 逐句寫入「句ID<TAB>淨省鍵數<TAB>鍵數」（不含內容）
   ime-cli ngram (--out 目錄 | --counts 目錄) [--min-count N] [--weight W] [--unigram-weight U] [--unigram-cap C] [--min-bonus B]
                                  從 stdin 讀語料（一行一段文字），用 IME_LEXICON 的詞分詞後統計，
                                  寫出 unigram.tsv（語料與詞庫頻率的落差）與 bigram.tsv（搭配強度，
