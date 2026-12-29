@@ -1250,15 +1250,74 @@ fn candidate_window_lists_chars_and_words_ending_or_starting_at_the_cursor() {
     type_str(&mut e, "wu0 fu4");
     assert_eq!(segment_texts(&e), ["天氣"]);
     let r = named(&mut e, NamedKey::Down);
-    assert_eq!(candidate_items(&r), ["氣", "器", "天氣", "ㄑㄧˋ"]);
+    assert_eq!(candidate_items(&r), ["天氣", "氣", "器", "ㄑㄧˋ"]);
     named(&mut e, NamedKey::Escape);
     named(&mut e, NamedKey::Left);
     let r = named(&mut e, NamedKey::Down);
-    assert_eq!(candidate_items(&r), ["氣", "器", "ㄑㄧˋ"]);
+    assert_eq!(candidate_items(&r), ["天氣", "氣", "器", "ㄑㄧˋ"]);
     named(&mut e, NamedKey::Escape);
     named(&mut e, NamedKey::Home);
     let r = named(&mut e, NamedKey::Down);
-    assert_eq!(candidate_items(&r), ["天", "添", "天氣", "ㄊㄧㄢ"]);
+    assert_eq!(candidate_items(&r), ["天氣", "天", "添", "ㄊㄧㄢ"]);
+}
+
+#[test]
+fn raw_architecture_name_is_selectable_without_replacing_normal_zhuyin() {
+    let mut e = engine_with("啦\tㄌㄚˊ\t100\n", EngineConfig::default());
+    type_str(&mut e, "x86");
+    assert_eq!(e.composition(CTX), "啦");
+    choose(&mut e, "x86");
+    assert_eq!(commits(&named(&mut e, NamedKey::Enter)), ["x86"]);
+}
+
+#[test]
+fn a_whole_word_can_be_replaced_from_an_internal_cursor() {
+    let mut e = engine_with(LEX_JIA_PICK, EngineConfig::default());
+    type_str(&mut e, "ru8 rm4");
+    assert_eq!(e.composition(CTX), "家具");
+    named(&mut e, NamedKey::Left);
+    let opened = named(&mut e, NamedKey::Down);
+    assert_eq!(&candidate_items(&opened)[..3], ["家具", "加具", "加劇"]);
+    press(&mut e, KeyEvent::char('3'));
+    assert_eq!(e.composition(CTX), "加劇");
+}
+
+#[test]
+fn candidate_highlight_covers_only_the_text_it_replaces() {
+    let mut e = engine_with(LEX_WORD, EngineConfig::default());
+    type_str(&mut e, "wu0 fu4");
+    let check = |r: &Response, expected_cursor, expected: &[(&str, u32)]| {
+        let (segments, cursor) = r
+            .actions
+            .iter()
+            .find_map(|a| match a {
+                Action::Preedit { segments, cursor } => Some((segments, *cursor)),
+                _ => None,
+            })
+            .expect("沒有預編輯");
+        assert_eq!(cursor, expected_cursor);
+        let actual: Vec<_> = segments
+            .iter()
+            .map(|s| (s.text.as_str(), s.style))
+            .collect();
+        assert_eq!(actual, expected);
+    };
+    let plain = style::UNDERLINE;
+    let highlight = plain | style::HIGHLIGHT;
+    check(&named(&mut e, NamedKey::Down), 6, &[("天氣", highlight)]);
+    check(
+        &named(&mut e, NamedKey::Down),
+        6,
+        &[("天", plain), ("氣", highlight)],
+    );
+    named(&mut e, NamedKey::Escape);
+    named(&mut e, NamedKey::Home);
+    check(&named(&mut e, NamedKey::Down), 0, &[("天氣", highlight)]);
+    check(
+        &named(&mut e, NamedKey::Down),
+        0,
+        &[("天", highlight), ("氣", plain)],
+    );
 }
 
 #[test]
@@ -1268,9 +1327,9 @@ fn down_can_select_a_whole_word_at_the_end() {
     let menu = named(&mut e, NamedKey::Down);
     assert_eq!(
         candidate_items(&menu),
-        ["具", "劇", "家具", "加具", "加劇", "ㄐㄩˋ"]
+        ["家具", "加具", "加劇", "具", "劇", "ㄐㄩˋ"]
     );
-    press(&mut e, KeyEvent::char('5'));
+    press(&mut e, KeyEvent::char('3'));
     assert_eq!(e.composition(CTX), "加劇");
     assert!(e.ctxs[&CTX].at_end());
     let effects = e.take_effects();
@@ -1280,7 +1339,7 @@ fn down_can_select_a_whole_word_at_the_end() {
     )));
 
     named(&mut e, NamedKey::Down);
-    press(&mut e, KeyEvent::char('1'));
+    press(&mut e, KeyEvent::char('2'));
     assert_eq!(e.composition(CTX), "加具");
 }
 
@@ -1312,9 +1371,9 @@ fn a_three_character_pick_in_the_middle_leaves_the_suffix_editable() {
     let menu = named(&mut e, NamedKey::Down);
     assert_eq!(
         candidate_items(&menu),
-        ["家", "加", "加劇化", "家具", "加具", "加劇", "ㄐㄧㄚ"]
+        ["加劇化", "家具", "加具", "加劇", "家", "加", "ㄐㄧㄚ"]
     );
-    press(&mut e, KeyEvent::char('3'));
+    press(&mut e, KeyEvent::char('1'));
 
     assert_eq!(e.composition(CTX), "加劇化你");
     assert_eq!(e.ctxs[&CTX].cursor, e.ctxs[&CTX].stops[3]);
@@ -1358,7 +1417,11 @@ const LEX_HOMOPHONES: &str =
     "再\tㄗㄞˋ\t100\n在\tㄗㄞˋ\t90\n他\tㄊㄚ\t100\n見\tㄐㄧㄢˋ\t100\n建\tㄐㄧㄢˋ\t90\n";
 
 fn bigram_engine(pairs: &[(&str, &str)]) -> Engine {
-    let base = MemLexicon::from_tsv(LEX_HOMOPHONES).unwrap();
+    bigram_engine_with(LEX_HOMOPHONES, pairs)
+}
+
+fn bigram_engine_with(tsv: &str, pairs: &[(&str, &str)]) -> Engine {
+    let base = MemLexicon::from_tsv(tsv).unwrap();
     let lex = base.with_bigrams(
         pairs
             .iter()
@@ -1403,7 +1466,48 @@ fn candidates_follow_the_word_after_them() {
     assert_eq!(candidate_items(&r)[..2], ["建", "見"]);
 }
 
+#[test]
+fn candidates_keep_context_inside_the_current_word() {
+    let tsv = concat!(
+        "再\tㄗㄞˋ\t500\n在\tㄗㄞˋ\t90\n他\tㄊㄚ\t100\n",
+        "見\tㄐㄧㄢˋ\t500\n建\tㄐㄧㄢˋ\t90\n",
+        "建他\tㄐㄧㄢˋ ㄊㄚ\t10000\n他在\tㄊㄚ ㄗㄞˋ\t10000\n",
+    );
+    let mut e = bigram_engine_with(tsv, &[("建", "他")]);
+    type_str(&mut e, "ru04w8 ");
+    assert_eq!(segment_texts(&e), ["建他"]);
+    named(&mut e, NamedKey::Home);
+    assert_eq!(
+        candidate_items(&named(&mut e, NamedKey::Down))[1..3],
+        ["建", "見"]
+    );
+
+    let mut e = bigram_engine_with(tsv, &[("他", "在")]);
+    type_str(&mut e, "w8 y94");
+    assert_eq!(segment_texts(&e), ["他在"]);
+    assert_eq!(
+        candidate_items(&named(&mut e, NamedKey::Down))[1..3],
+        ["在", "再"]
+    );
+}
+
 const LEX_NAMES: &str = "揚\tㄧㄤˊ\t90\n楊\tㄧㄤˊ\t60\n洋\tㄧㄤˊ\t50\n他\tㄊㄚ\t90\n她\tㄊㄚ\t30\n";
+
+#[test]
+fn candidates_use_the_same_grammar_context_as_the_preedit() {
+    let tsv = concat!(
+        "差\tㄔㄞ\t500\n拆\tㄔㄞ\t90\n更\tㄍㄥˋ\t100\n",
+        "細\tㄒㄧˋ\t100\n一點\tㄧ ㄉㄧㄢˇ\t100\n",
+    );
+    let mut e = engine_with(tsv, EngineConfig::default());
+    type_str(&mut e, "t9 e/4vu4u 2u03");
+    assert_eq!(e.composition(CTX), "拆更細一點");
+    named(&mut e, NamedKey::Home);
+    assert_eq!(
+        candidate_items(&named(&mut e, NamedKey::Down))[..2],
+        ["拆", "差"]
+    );
+}
 
 #[test]
 fn a_name_in_the_text_before_the_composition_is_typed_the_same_way() {
@@ -1456,7 +1560,7 @@ fn editing_one_char_only_locks_the_selected_syllable() {
     type_str(&mut e, "wu0 fu4");
     named(&mut e, NamedKey::Home);
     named(&mut e, NamedKey::Down);
-    press(&mut e, KeyEvent::char('2'));
+    press(&mut e, KeyEvent::char('3'));
     assert_eq!(segment_texts(&e), ["添", "氣"]);
     assert!(e.ctxs[&CTX].segments[0].locked);
     assert!(!e.ctxs[&CTX].segments[1].locked);
@@ -1464,7 +1568,7 @@ fn editing_one_char_only_locks_the_selected_syllable() {
 
     named(&mut e, NamedKey::End);
     named(&mut e, NamedKey::Down);
-    press(&mut e, KeyEvent::char('2'));
+    press(&mut e, KeyEvent::char('3'));
     assert_eq!(segment_texts(&e), ["添", "器"]);
     assert!(e.take_effects().iter().any(|f| matches!(
         f,
@@ -1488,7 +1592,7 @@ fn choosing_characters_that_form_a_new_word_learns_it() {
     type_str(&mut e, "wu0 fu4");
     named(&mut e, NamedKey::Home);
     named(&mut e, NamedKey::Down);
-    press(&mut e, KeyEvent::char('2'));
+    press(&mut e, KeyEvent::char('3'));
     named(&mut e, NamedKey::Down);
     press(&mut e, KeyEvent::char('1'));
     e.take_effects();
@@ -1820,7 +1924,7 @@ fn inserting_between_picks_keeps_both_picks() {
     type_str(&mut e, "wu0 fu4");
     named(&mut e, NamedKey::Home);
     named(&mut e, NamedKey::Down);
-    press(&mut e, KeyEvent::char('2'));
+    press(&mut e, KeyEvent::char('3'));
     named(&mut e, NamedKey::Down);
     press(&mut e, KeyEvent::char('1'));
     assert_eq!(segment_texts(&e), ["添", "氣"]);
@@ -1838,7 +1942,7 @@ fn deleting_an_unselected_character_keeps_the_pick() {
     type_str(&mut e, "wu0 fu4");
     named(&mut e, NamedKey::Home);
     named(&mut e, NamedKey::Down);
-    press(&mut e, KeyEvent::char('2'));
+    press(&mut e, KeyEvent::char('3'));
     named(&mut e, NamedKey::End);
     named(&mut e, NamedKey::Backspace);
     assert_eq!(e.composition(CTX), "添");

@@ -514,6 +514,27 @@ impl CtxState {
             .rposition(|g| g.raw.start < self.cursor && pred(g))
     }
 
+    pub(super) fn zh_text_offset(&self, g: &Segment, text: &str, raw: usize) -> Option<usize> {
+        if raw == g.raw.start {
+            return Some(0);
+        }
+        if raw == g.raw.end {
+            return Some(text.len());
+        }
+        if !g.raw.contains(&raw)
+            || g.kind != SegKind::Zh
+            || g.pending
+            || text.chars().count() != g.syllables.len()
+        {
+            return None;
+        }
+        let first = self.spans.partition_point(|sp| sp.start < g.raw.start);
+        let at = self.spans.binary_search_by_key(&raw, |sp| sp.start).ok()?;
+        text.char_indices()
+            .nth(at - first)
+            .map(|(offset, _)| offset)
+    }
+
     pub(super) fn cursor_chars_in(&self, g: &Segment, text: &str) -> usize {
         let len = text.chars().count();
         let rel = self.cursor - g.raw.start;

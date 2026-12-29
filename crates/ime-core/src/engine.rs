@@ -711,6 +711,11 @@ impl Engine {
     ) -> Vec<Candidate> {
         let texts: Vec<(&Segment, String)> =
             s.segments.iter().map(|g| (g, s.seg_text(g))).collect();
+        let shown = if s.agreements.is_empty() {
+            Vec::new()
+        } else {
+            characters(&s.segments, &s.spans)
+        };
         let mut start = 0;
         while start < cands.len() {
             let n = cands[start..]
@@ -718,23 +723,42 @@ impl Engine {
                 .take_while(|c| c.syllables == cands[start].syllables)
                 .count();
             if cands[start].syllables > 0 && n > 1 {
+                // Candidates with the same syllable count share a raw range at this cursor.
+                let raw = &cands[start].raw;
+                let first = shown.partition_point(|(span, _)| span.start < raw.start);
+                let tail = &shown[first..];
+                let count = tail.partition_point(|(span, _)| span.end <= raw.end);
+                let replaced = &tail[..count];
+                let aligned = replaced.len() == cands[start].syllables
+                    && replaced
+                        .first()
+                        .is_some_and(|(span, _)| span.start == raw.start)
+                    && replaced.last().is_some_and(|(span, _)| span.end == raw.end);
+                let mut before = s.context.text().to_string();
+                let mut after = String::new();
+                for (g, text) in &texts {
+                    let start = raw.start.clamp(g.raw.start, g.raw.end);
+                    if let Some(end) = s.zh_text_offset(g, text, start) {
+                        before.push_str(&text[..end]);
+                    }
+                    let end = raw.end.clamp(g.raw.start, g.raw.end);
+                    if let Some(start) = s.zh_text_offset(g, text, end) {
+                        after.push_str(&text[start..]);
+                    }
+                }
                 let mut keyed: Vec<(f32, Candidate)> = cands[start..start + n]
                     .iter()
                     .map(|c| {
-                        let mut before = s.context.text().to_string();
-                        before.extend(
-                            texts
-                                .iter()
-                                .filter(|(g, _)| g.raw.end <= c.raw.start)
-                                .map(|(_, t)| t.as_str()),
-                        );
-                        let after: String = texts
-                            .iter()
-                            .filter(|(g, _)| g.raw.start >= c.raw.end)
-                            .map(|(_, t)| t.as_str())
-                            .collect();
-                        let bonus = bigram_after(lex, &before, &c.text)
+                        let mut bonus = bigram_after(lex, &before, &c.text)
                             + bigram_before(lex, &c.text, &after);
+                        if aligned && c.text.chars().count() == replaced.len() {
+                            let edited: Vec<_> = replaced
+                                .iter()
+                                .zip(c.text.chars())
+                                .map(|((span, _), ch)| (span.clone(), ch))
+                                .collect();
+                            bonus += preference(&s.agreements, &shown, &edited);
+                        }
                         (c.cost - bonus, c.clone())
                     })
                     .collect();
@@ -786,22 +810,35 @@ impl Engine {
         sp: &Span,
     ) -> Vec<Candidate> {
         cands.retain(|c| c.syllables == 1 || c.text.chars().count() == c.syllables);
-        let (chars, words): (Vec<_>, Vec<_>) = Self::rank_by_context(s, lex, cands)
-            .into_iter()
-            .partition(|c| c.syllables == 1);
-        let mut chars = chars.into_iter();
-        let mut items: Vec<_> = chars.by_ref().take(2).collect();
-        for word in words {
-            items.push(word);
-            items.extend(chars.next());
+        // The decoder lists longer words first. Keep that order across syllable counts.
+        let mut items = with_zhuyin(Self::rank_by_context(s, lex, cands), Some(sp));
+        let raw_text: String = s.raw[sp.start..sp.end].iter().map(|key| key.ch).collect();
+        // Some architecture names are also complete Dachen syllables.
+        if ["x86", "x64"]
+            .iter()
+            .any(|name| raw_text.eq_ignore_ascii_case(name))
+        {
+            items.extend(Self::english_cands(sp.start..sp.end, vec![raw_text]));
         }
-        items.extend(chars);
-        with_zhuyin(items, Some(sp))
+        items
     }
 
     fn cands_at_cursor(s: &CtxState, lex: &dyn Lexicon, en: &EnglishLexicon) -> Vec<Candidate> {
         if !s.at_end() {
-            let after = Self::cands_after_cursor(s, lex, en);
+            let mut after = Self::cands_after_cursor(s, lex, en);
+            if let Some(g) = s
+                .segments
+                .iter()
+                .find(|g| g.kind == SegKind::Zh && g.raw.start < s.cursor && s.cursor < g.raw.end)
+            {
+                let mut whole = s.decoder.candidates_at(&s.spans, lex, g.raw.start);
+                whole.retain(|c| c.raw == g.raw && c.text.chars().count() == c.syllables);
+                let mut whole = Self::rank_by_context(s, lex, whole);
+                whole.append(&mut after);
+                if !whole.is_empty() {
+                    return whole;
+                }
+            }
             if !after.is_empty() {
                 return after;
             }
@@ -1609,15 +1646,35 @@ impl Engine {
             if g.auto_corrected {
                 st |= style::AUTO_CORRECTED;
             }
-            if selected.is_some_and(|c| overlaps(&g.raw, &c.raw)) {
-                st |= style::HIGHLIGHT;
-            }
             let text = s.seg_text(g);
             if g.raw.end <= s.cursor {
                 cursor += text.len();
             } else if g.raw.start < s.cursor {
                 let k = s.cursor_chars_in(g, &text);
                 cursor += text.chars().take(k).map(char::len_utf8).sum::<usize>();
+            }
+            if let Some(c) = selected.filter(|c| overlaps(&g.raw, &c.raw)) {
+                let start = s.zh_text_offset(g, &text, g.raw.start.max(c.raw.start));
+                let end = s.zh_text_offset(g, &text, g.raw.end.min(c.raw.end));
+                if let (Some(start), Some(end)) = (start, end)
+                    && start < end
+                    && (start != 0 || end != text.len())
+                {
+                    for (text, style) in [
+                        (&text[..start], st),
+                        (&text[start..end], st | style::HIGHLIGHT),
+                        (&text[end..], st),
+                    ] {
+                        if !text.is_empty() {
+                            segments.push(PreeditSeg {
+                                text: text.to_owned(),
+                                style,
+                            });
+                        }
+                    }
+                    continue;
+                }
+                st |= style::HIGHLIGHT;
             }
             segments.push(PreeditSeg { text, style: st });
         }
