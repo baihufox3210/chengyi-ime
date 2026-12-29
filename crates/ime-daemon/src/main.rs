@@ -41,6 +41,8 @@ const WEIGHTS_FILE: &str = "weights.tsv";
 const BOOST_SCALE: f32 = 0.5;
 const BIGRAM_SCALE: f32 = 1.0;
 const WRITE_TIMEOUT: Duration = Duration::from_secs(2);
+const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(8);
+const ACCEPT_BACKOFF: Duration = Duration::from_millis(200);
 const REFRESH_EVERY: u32 = 20;
 const MAX_CONNECTIONS: usize = 32;
 const LLM_IDLE_SECS: u64 = 300;
@@ -713,13 +715,21 @@ fn dispatch(shared: &Arc<Shared>, effects: Vec<Effect>) {
 
 fn serve(shared: &Arc<Shared>, stream: transport::Stream) -> io::Result<()> {
     stream.set_write_timeout(Some(WRITE_TIMEOUT))?;
+    // Only the first frame is time-limited; idle fcitx connections are legit.
+    stream.set_read_timeout(Some(HANDSHAKE_TIMEOUT))?;
+    let mut first = true;
     let writer: Writer = Arc::new(Mutex::new(stream.try_clone()?));
     let mut reader = BufReader::new(stream);
     let mut ids: HashMap<CtxId, CtxId> = HashMap::new();
     let mut announced = 0;
     let result = (|| -> io::Result<()> {
         loop {
-            let (id, mut msg) = match read_frame(&mut reader)? {
+            let frame = read_frame(&mut reader)?;
+            if first {
+                first = false;
+                reader.get_ref().set_read_timeout(None)?;
+            }
+            let (id, mut msg) = match frame {
                 Frame::Request { id, msg } => (id, msg),
                 Frame::Admin { id, req } => {
                     let reply = match req {
@@ -1074,7 +1084,11 @@ fn run(args: Args) -> io::Result<()> {
                     log!("建立連線執行緒失敗：{e}");
                 }
             }
-            Err(e) => log!("接受連線失敗：{e}"),
+            Err(e) => {
+                log!("接受連線失敗：{e}");
+                // EMFILE and friends would otherwise spin at 100% CPU.
+                thread::sleep(ACCEPT_BACKOFF);
+            }
         }
     }
     Ok(())
