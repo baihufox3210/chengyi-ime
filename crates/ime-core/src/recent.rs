@@ -9,6 +9,7 @@ const REPEAT_COST_CAP: f32 = 15.0;
 const REPEAT_BONUS: f32 = 3.0;
 const PAIR_BONUS: f32 = 2.0;
 const OTHER_PRONOUN_COST: f32 = 1.0;
+const TOPIC_BONUS: f32 = 3.0;
 const PRONOUNS: [&str; 2] = ["他她牠祂它", "你妳"];
 const TAI: (char, char) = ('台', '臺');
 const ACCEPTED_VARIANTS: [(char, char); 6] = [
@@ -28,6 +29,8 @@ pub struct Recent {
     variants: FxHashMap<String, String>,
     writes_tai: bool,
     singular_it: bool,
+    reservation_context: bool,
+    mail_context: bool,
     // Only the current field supplies these short exact-tone spellings.
     spellings: FxHashMap<[u32; 3], [char; 3]>,
 }
@@ -49,10 +52,27 @@ fn accepted(variant: &str, standard: &str) -> bool {
 impl Recent {
     pub fn new(text: &str, lex: &dyn Lexicon) -> Self {
         let runs: Vec<Vec<char>> = han_runs(text).collect();
+        let recent_clause = text
+            .trim_end_matches(['。', '！', '？', '\n'])
+            .rsplit(['。', '！', '？', '\n'])
+            .next()
+            .unwrap_or_default();
         let mut recent = Recent {
             text: text.to_owned(),
             // A plural reference alone ("它們") is weak evidence for a new singular subject.
             singular_it: text.split('它').skip(1).any(|rest| !rest.starts_with('們')),
+            reservation_context: ["餐廳", "餐館", "吃晚餐", "吃午餐", "幾人用餐"]
+                .iter()
+                .any(|word| recent_clause.contains(word))
+                && !["手機", "地址", "導航", "地圖", "在哪裡"]
+                    .iter()
+                    .any(|word| recent_clause.contains(word)),
+            mail_context: ["郵局", "郵件", "收件人", "寄出", "郵寄", "寄包裹"]
+                .iter()
+                .any(|word| recent_clause.contains(word))
+                && !["記住", "記錄", "備忘", "筆記"]
+                    .iter()
+                    .any(|word| recent_clause.contains(word)),
             chars: runs.iter().flatten().copied().collect(),
             pairs: runs
                 .iter()
@@ -214,6 +234,18 @@ impl Lexicon for RecentLexicon<'_> {
         }
         self.keep_spelling(&mut entries);
         self.prefer_used_pronouns(&mut entries);
+        for (use_topic, preferred, rival) in [
+            (self.recent.reservation_context, "訂位", "定位"),
+            (self.recent.mail_context, "寄", "記"),
+        ] {
+            if use_topic
+                && self.base.reads_as_typed(preferred, syls)
+                && let Some(alternative) = entries.iter().find(|e| e.text == rival).map(|e| e.cost)
+                && let Some(entry) = entries.iter_mut().find(|e| e.text == preferred)
+            {
+                entry.cost = entry.cost.min((alternative - TOPIC_BONUS).max(0.0));
+            }
+        }
         entries.sort_by(|a, b| a.cost.total_cmp(&b.cost).then_with(|| a.text.cmp(&b.text)));
         entries
     }
