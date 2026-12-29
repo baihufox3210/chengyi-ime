@@ -18,6 +18,7 @@
 #include <optional>
 #include <string>
 #include <unordered_map>
+#include <unordered_set>
 #include <vector>
 
 FCITX_CONFIGURATION(ChengyiImeConfig,
@@ -66,6 +67,7 @@ private:
     std::unordered_map<uint64_t, fcitx::ICUUID> uuids_;
 
     std::unordered_map<uint64_t, uint32_t> activeCaps_;
+    std::unordered_set<uint64_t> sentSurrounding_;
 
     fcitx::Text preedit_;
     uint32_t preeditCursor_ = 0;

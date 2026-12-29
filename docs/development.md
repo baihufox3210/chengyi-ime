@@ -40,6 +40,8 @@ IME_LEXICON=~/.local/share/chengyi-ime/lexicon.tsv cargo run -p ime-cli -- nbest
 
 Each eval row starts with the keys and expected text in separate tab-delimited columns. The optional third column is the text before the cursor. Subsequent columns list accepted spellings for that case. Leave the third column empty when listing alternate spellings without context. `eval/cases.tsv` and `eval/homophones.tsv` guard against regressions. `eval/hard.tsv` holds everyday sentences the decoder alone still gets wrong. Move resolved cases to a matching regression suite once both decoder and model pass. Run `python3 -I scripts/test_pipeline.py` to check for duplicate cases across suites. Add `--llm` to run the full engine with the model.
 
+For [offline reranking calibration](../eval/bench/calibrate.md), `ime-cli jobs --llm` reads one line of keystrokes and optional tab-separated context per case. It prints the model settings followed by one JSON object per line with candidates, decoder costs and raw scores. Use separate training and evaluation files to compare corrections and unwanted changes.
+
 `ime-cli eval --candidates eval/hard.tsv` counts decoder misses whose expected text appears in the first model candidate list. `eval/moe.tsv` checks exact preferred spellings with the Ministry of Education lexicon data enabled. `eval/readings.tsv` checks polyphonic characters used on their own. `eval/context.tsv` checks choices that depend on the text before the cursor. `eval/spoken.tsv` types everyday words with their spoken readings, `eval/mixed.tsv` checks that English inside Chinese text stays as typed, `eval/everyday.tsv` covers common names and single-character verbs such as 寄, 載 and 叫, and `eval/grammar.tsv` covers the sentence patterns in `data/zh/grammar.txt` (verb objects, verb slots, formulas) together with counterexamples that must not trigger them. All seven need the packaged lexicon and word pairs; `data/zh/grammar.txt` itself is compiled into the binary, so changing it needs a rebuild.
 
 ```sh
@@ -76,3 +78,11 @@ git push origin v1.6.6
 ```
 
 Running the `release` workflow by hand builds without publishing and keeps the package as an artifact. The lexicon and word-pair tables are not in the repository; the PKGBUILD downloads them from the release `data-stats-<hash>` (see [data.md](data.md)).
+
+### Measuring selective reranking
+
+The daemon gives completed Chinese input requesting a prediction a 6 ms debounce cap. Other jobs keep the configured debounce (15 ms by default). In the default scoring mode, same-length Han alternatives without surrounding context can skip reranking when their combined weight relative to the decoder choice is at most `exp(-6)`. Completion and ghost prediction remain independent. Mixed input, missing costs, custom fusion weights and explicit calibration profiles keep model scoring.
+
+Use `ime-cli jobs --gate` with the llama feature to inspect the first pass without loading a model. It accepts keystrokes and optional tab-separated context. Count `skip_rerank` among jobs with at least two candidates. For full conversion, compare `IME_RERANK_MIN_GAP=0 ime-cli eval --llm cases.tsv` with the default. Raw `jobs --llm` scores used for training always include skipped candidates.
+
+On Linux the daemon releases read-only bigram mappings from its resident set after validating all entries. Later lookups fault pages back in. Compare anonymous and file-backed PSS separately after identical typing workloads. Short runs underestimate the number of file pages touched during a long session.

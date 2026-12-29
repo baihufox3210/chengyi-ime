@@ -68,7 +68,8 @@ impl Layout {
 pub struct PairTable {
     data: Bytes,
     layout: Layout,
-    slots: Vec<u64>,
+    slots: Vec<u32>,
+    id_mask: u32,
 }
 
 impl Default for PairTable {
@@ -77,6 +78,7 @@ impl Default for PairTable {
             data: Arc::new(Vec::<u8>::new()),
             layout: Layout::default(),
             slots: Vec::new(),
+            id_mask: 0,
         }
     }
 }
@@ -304,22 +306,26 @@ impl PairTable {
             }
         }
         let mut table = PairTable {
-            data: data.clone(),
+            data,
             layout,
             slots: Vec::new(),
+            id_mask: 0,
         };
         if words > 0 {
             let size = (words * 2).next_power_of_two();
-            let mut slots = vec![0u64; size];
+            // Store the one-based ID in the low bits and a hash tag in the rest.
+            let id_mask = u32::MAX >> (words as u32).leading_zeros();
+            let mut slots = vec![0u32; size];
             for id in 0..words {
                 let h = hash(table.word(id));
                 let mut i = h as usize & (size - 1);
                 while slots[i] != 0 {
                     i = (i + 1) & (size - 1);
                 }
-                slots[i] = (h >> 32) << 32 | (id as u64 + 1);
+                slots[i] = ((h >> 32) as u32 & !id_mask) | (id as u32 + 1);
             }
             table.slots = slots;
+            table.id_mask = id_mask;
         }
         Ok(table)
     }
@@ -341,15 +347,15 @@ impl PairTable {
         }
         let mask = self.slots.len() - 1;
         let h = hash(word.as_bytes());
-        let tag = h >> 32;
+        let tag = (h >> 32) as u32 & !self.id_mask;
         let mut i = h as usize & mask;
         loop {
             let slot = self.slots[i];
             if slot == 0 {
                 return None;
             }
-            if slot >> 32 == tag {
-                let id = (slot as u32 - 1) as usize;
+            if slot & !self.id_mask == tag {
+                let id = ((slot & self.id_mask) - 1) as usize;
                 if self.word(id) == word.as_bytes() {
                     return Some(id);
                 }

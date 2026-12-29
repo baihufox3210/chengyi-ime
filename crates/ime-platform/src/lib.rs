@@ -132,6 +132,17 @@ pub mod mapped {
             Ok(MappedFile { ptr, len })
         }
 
+        /// Drop page-table entries after a sequential validation pass. Linux
+        /// can fault the read-only mapping back in from its file cache.
+        pub fn release_pages(&self) {
+            #[cfg(target_os = "linux")]
+            if self.len != 0 {
+                // SAFETY: the entire mapping is live, page aligned and read-only.
+                // Failure only leaves the pages resident.
+                unsafe { libc::madvise(self.ptr, self.len, libc::MADV_DONTNEED) };
+            }
+        }
+
         #[cfg(not(unix))]
         pub fn open(path: &Path) -> io::Result<Self> {
             Ok(MappedFile {
@@ -603,18 +614,15 @@ mod tests {
         std::fs::create_dir_all(&dir.0).unwrap();
         let full = dir.0.join("full");
         std::fs::write(&full, b"chengyi").unwrap();
-        assert_eq!(
-            mapped::MappedFile::open(&full).unwrap().as_ref(),
-            b"chengyi"
-        );
+        let mapping = mapped::MappedFile::open(&full).unwrap();
+        assert_eq!(mapping.as_ref(), b"chengyi");
+        mapping.release_pages();
+        assert_eq!(mapping.as_ref(), b"chengyi");
         let empty = dir.0.join("empty");
         std::fs::write(&empty, b"").unwrap();
-        assert!(
-            mapped::MappedFile::open(&empty)
-                .unwrap()
-                .as_ref()
-                .is_empty()
-        );
+        let empty = mapped::MappedFile::open(&empty).unwrap();
+        empty.release_pages();
+        assert!(empty.as_ref().is_empty());
         assert!(mapped::MappedFile::open(&dir.0.join("missing")).is_err());
     }
 

@@ -195,7 +195,9 @@ fn with_corpus_bigrams(lex: MemLexicon, explicit: Option<&Path>) -> io::Result<M
     };
     let file = MappedFile::open(&path)
         .map_err(|e| io::Error::new(e.kind(), format!("讀取 {} 失敗：{e}", path.display())))?;
-    let table = PairTable::load(Arc::new(file)).map_err(|e| invalid("語料詞組搭配", e))?;
+    let file = Arc::new(file);
+    let table = PairTable::load(file.clone()).map_err(|e| invalid("語料詞組搭配", e))?;
+    file.release_pages();
     Ok(lex.with_corpus_bigrams(table))
 }
 
@@ -732,14 +734,17 @@ fn dispatch(shared: &Arc<Shared>, effects: Vec<Effect>) {
             Effect::Llm(job) => shared.predictor.submit(job),
             Effect::PrepareLlm(request) => {
                 let shared_weak = Arc::downgrade(shared);
-                shared
-                    .predictor
-                    .submit_deferred(request.ctx, request.generation, move || {
+                shared.predictor.submit_with_completion(
+                    request.ctx,
+                    request.generation,
+                    request.is_completed_input(),
+                    move || {
                         let shared = shared_weak.upgrade()?;
                         let snapshot = lock(&shared.engine).snapshot_llm(request)?;
                         let prepared = snapshot.prepare();
                         lock(&shared.engine).install_llm(prepared)
-                    });
+                    },
+                );
             }
             // Private text must not linger in the asynchronous history queue.
             Effect::Committed { record: false, .. }

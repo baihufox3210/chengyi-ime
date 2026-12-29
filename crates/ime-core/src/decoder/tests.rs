@@ -47,6 +47,70 @@ fn bigrams_pick_the_word_that_usually_follows() {
     assert_eq!(segs[1].alternatives[..2], ["在", "再"]);
 }
 
+#[test]
+fn incoming_bigram_can_promote_the_seventeenth_dictionary_entry() {
+    let mut rows = String::from("他\tㄊㄚ\t100\n在\tㄗㄞˋ\t1\n");
+    for (i, ch) in "甲乙丙丁戊己庚辛壬癸子丑寅卯辰巳".chars().enumerate() {
+        rows.push_str(&format!("{ch}\tㄗㄞˋ\t{}\n", 30 - i));
+    }
+    let base = lex(&rows);
+    let spans = zh_run(&["ㄊㄚ", "ㄗㄞˋ"]);
+    let homophones = base.lookup(&[Syllable::parse("ㄗㄞˋ").unwrap()]);
+    assert_eq!(homophones[16].text, "在");
+    let learned = base.with_bigrams(HashMap::from([(("他".into(), "在".into()), 5.0)]));
+
+    let mut decoder = Decoder::new(DecodeConfig {
+        grammar: false,
+        ..DecodeConfig::default()
+    });
+    let isolated = &spans[1..];
+    assert_eq!(texts(&decoder.decode(isolated, &learned, &[])), ["甲"]);
+    assert_eq!(decoder.nbest(isolated, &learned, &[], 20).len(), 16);
+
+    let words = decoder.decode(&spans, &learned, &[]);
+    assert_eq!(texts(&words), ["他", "在"]);
+    assert_eq!(words[1].alternatives[0], "在");
+    let paths = decoder.nbest(&spans, &learned, &[], 20);
+    assert_eq!(texts(&paths[0]), ["他", "在"]);
+    assert_eq!(paths.len(), 17);
+    assert!(paths.iter().any(|path| texts(path) == ["他", "巳"]));
+
+    decoder.set_lead("是他");
+    assert_eq!(texts(&decoder.decode(isolated, &learned, &[])), ["在"]);
+    let paths = decoder.nbest_scored_cached(isolated, &learned, Constraints::words(&[]), 1);
+    assert_eq!(texts(&paths[0].1), ["在"]);
+}
+
+#[test]
+fn skipping_alternatives_preserves_configured_search_width() {
+    let mut rows = String::from("他\tㄊㄚ\t100\n在\tㄗㄞˋ\t1\n");
+    for (i, ch) in "甲乙丙丁戊己庚辛壬癸子丑寅卯辰巳午未申酉"
+        .chars()
+        .enumerate()
+    {
+        rows.push_str(&format!("{ch}\tㄗㄞˋ\t{}\n", 30 - i));
+    }
+    let learned = lex(&rows).with_bigrams(HashMap::from([(("他".into(), "在".into()), 5.0)]));
+    let spans = zh_run(&["ㄊㄚ", "ㄗㄞˋ"]);
+    let mut decoder = Decoder::new(DecodeConfig {
+        grammar: false,
+        max_alternatives: 21,
+        ..DecodeConfig::default()
+    });
+
+    let lean = decoder.decode_without_alternatives(&spans, &learned, Constraints::words(&[]));
+    assert_eq!(texts(&lean), ["他", "在"]);
+    assert!(lean.iter().all(|g| g.alternatives.is_empty()));
+
+    let mut full = decoder.decode(&spans, &learned, &[]);
+    assert_eq!(full[1].alternatives.len(), 21);
+    assert_eq!(full[1].alternatives[0], "在");
+    for segment in &mut full {
+        segment.alternatives.clear();
+    }
+    assert_eq!(lean, full);
+}
+
 struct Counting<'a> {
     inner: &'a MemLexicon,
     lookups: AtomicUsize,
@@ -376,7 +440,7 @@ fn changing_picks_rebuilds_the_cached_lattice_and_takes_priority_over_word_locks
             locks: &locks,
             picks: &picks,
         };
-        let one = dec.decode_constrained(&spans, &lex, constraints);
+        let one = dec.decode_without_alternatives(&spans, &lex, constraints);
         let nbest = dec.nbest_scored_cached(&spans, &lex, constraints, 1);
         assert_eq!(texts(&one), [expected]);
         assert_eq!(texts(&nbest[0].1), [expected]);

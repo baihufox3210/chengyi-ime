@@ -1,5 +1,5 @@
 use crate::grammar::{self, Agreement, Grammar, WordCache};
-use crate::lexicon::{BOUNDARY, Entry, Lexicon, bigram_after};
+use crate::lexicon::{BOUNDARY, Entry, Lexicon, bigram_after, context_tail, is_han};
 use crate::segment::{Span, SpanKind};
 use crate::syllable::Syllable;
 
@@ -109,7 +109,7 @@ impl Decoder {
     }
 
     pub fn set_lead(&mut self, lead: &str) {
-        self.lead = lead.to_owned();
+        lead.clone_into(&mut self.lead);
     }
 
     pub fn lead(&self) -> &str {
@@ -138,14 +138,29 @@ impl Decoder {
     }
 
     pub fn decode(&mut self, spans: &[Span], lex: &dyn Lexicon, locks: &[Lock]) -> Vec<Segment> {
-        self.decode_constrained(spans, lex, Constraints::words(locks))
+        self.decode_inner(
+            spans,
+            lex,
+            Constraints::words(locks),
+            self.cfg.max_alternatives,
+        )
     }
 
-    pub(crate) fn decode_constrained(
+    pub(crate) fn decode_without_alternatives(
         &mut self,
         spans: &[Span],
         lex: &dyn Lexicon,
         constraints: Constraints<'_>,
+    ) -> Vec<Segment> {
+        self.decode_inner(spans, lex, constraints, 0)
+    }
+
+    fn decode_inner(
+        &mut self,
+        spans: &[Span],
+        lex: &dyn Lexicon,
+        constraints: Constraints<'_>,
+        max_alts: usize,
     ) -> Vec<Segment> {
         let mut out = Vec::new();
         let mut run_idx = 0;
@@ -168,7 +183,7 @@ impl Decoder {
             let alone = !before.ends_with(char::is_alphanumeric)
                 && !after.starts_with(char::is_alphanumeric);
             let run = &mut self.runs[run_idx];
-            let words = run.decode(group, lex, &self.cfg, constraints, lead);
+            let words = run.decode(group, lex, &self.cfg, constraints, lead, max_alts);
             if self.cfg.grammar {
                 let first = (run.cost, words);
                 let (words, agreements) = revise(
@@ -180,6 +195,7 @@ impl Decoder {
                     lead,
                     alone,
                     first,
+                    max_alts,
                 );
                 out.extend(words);
                 self.agreements.extend(agreements);
@@ -453,6 +469,8 @@ impl Decoder {
 }
 
 const SPAN_ENTRIES: usize = 16;
+// Limit extra predecessor searches on the per-keystroke hot path.
+const CONTEXT_PROBES: usize = 4;
 const BEAM: f32 = 24.0;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -479,8 +497,18 @@ impl<'a> Before<'a> {
         }
     }
 
-    fn cap(self) -> Option<f32> {
-        Some(f32::INFINITY)
+    fn cap(self, lex: &dyn Lexicon) -> Option<f32> {
+        match self {
+            Before::Nothing => lex.bigram_cap(BOUNDARY),
+            Before::Word(w) => lex.bigram_cap(w),
+            Before::Text(t) if t.chars().next_back().is_some_and(is_han) => {
+                let tail = context_tail(t);
+                tail.char_indices()
+                    .filter_map(|(i, _)| lex.bigram_cap(&tail[i..]))
+                    .reduce(f32::max)
+            }
+            Before::Text(_) => lex.bigram_cap(BOUNDARY),
+        }
     }
 }
 
@@ -566,6 +594,14 @@ impl Order {
         let bound = |i: usize| nodes[i].exit() - nodes[i].cap.unwrap_or(0.0);
         capped.sort_by(|&a, &b| bound(a).total_cmp(&bound(b)));
         Order { any, plain, capped }
+    }
+
+    fn lower_bound(&self, nodes: &[Node]) -> f32 {
+        let plain = self.plain.map_or(f32::INFINITY, |i| nodes[i].exit());
+        let capped = self.capped.first().map_or(f32::INFINITY, |&i| {
+            nodes[i].exit() - nodes[i].cap.unwrap_or(0.0)
+        });
+        plain.min(capped)
     }
 }
 
@@ -669,7 +705,7 @@ impl Lattice {
                 best: 0.0,
                 count: 0,
                 back: usize::MAX,
-                cap: before.cap(),
+                cap: before.cap(lex),
                 out: 0.0,
             }];
             self.spans[0].clear();
@@ -751,7 +787,6 @@ impl Lattice {
                             })
                     });
                 }
-                entries.truncate(SPAN_ENTRIES.max(cfg.max_alternatives));
                 if entries.is_empty() && seg.len() == 1 {
                     entries.push(Entry {
                         text: picks[k].map_or_else(|| seg[0].to_string(), str::to_owned),
@@ -760,27 +795,56 @@ impl Lattice {
                 }
                 if !entries.is_empty() {
                     let span = self.spans[end].len();
-                    let made: Vec<Node> = entries
-                        .iter()
-                        .enumerate()
-                        .map(|(entry, e)| {
-                            let (back, val, count) =
-                                self.best_pred(&order, k, lex, before, &e.text);
-                            let cost = e.cost + cfg.segment_penalty;
-                            Node {
-                                from: k,
-                                entry,
-                                cost,
-                                locked: false,
-                                span,
-                                best: val + cost,
-                                count: count + 1,
-                                back,
-                                cap: lex.bigram_cap(&e.text),
-                                out: lex.backoff(&e.text),
+                    let make_node = |entry: usize| {
+                        let e = &entries[entry];
+                        let (back, val, count) = self.best_pred(&order, k, lex, before, &e.text);
+                        let cost = e.cost + cfg.segment_penalty;
+                        Node {
+                            from: k,
+                            entry,
+                            cost,
+                            locked: false,
+                            span,
+                            best: val + cost,
+                            count: count + 1,
+                            back,
+                            cap: None,
+                            out: 0.0,
+                        }
+                    };
+                    let limit = entries.len().min(SPAN_ENTRIES.max(cfg.max_alternatives));
+                    let mut made: Vec<_> = (0..limit).map(make_node).collect();
+                    if limit < entries.len()
+                        && !order.capped.is_empty()
+                        && (k > 0 || before != Before::Nothing)
+                    {
+                        // Keep the original candidates available for later bigram scoring.
+                        let cutoff = made
+                            .iter()
+                            .map(|node| node.best)
+                            .fold(f32::NEG_INFINITY, f32::max);
+                        let bound = order.lower_bound(&self.nodes[k]);
+                        for (entry, e) in
+                            entries.iter().enumerate().skip(limit).take(CONTEXT_PROBES)
+                        {
+                            if bound + (e.cost + cfg.segment_penalty) >= cutoff - EPS {
+                                continue;
                             }
-                        })
-                        .collect();
+                            let node = make_node(entry);
+                            if node.best < cutoff - EPS {
+                                made.push(node);
+                            }
+                        }
+                    }
+                    for (entry, node) in made.iter_mut().enumerate() {
+                        if entry != node.entry {
+                            entries.swap(entry, node.entry);
+                            node.entry = entry;
+                        }
+                        node.cap = lex.bigram_cap(&entries[entry].text);
+                        node.out = lex.backoff(&entries[entry].text);
+                    }
+                    entries.truncate(made.len());
                     self.nodes[end].extend(made);
                     self.spans[end].push(entries);
                 }
@@ -979,6 +1043,7 @@ impl RunCache {
         cfg: &DecodeConfig,
         constraints: Constraints<'_>,
         lead: &str,
+        max_alts: usize,
     ) -> Vec<Segment> {
         let items = run_items(run);
         let syls: Vec<Syllable> = items.iter().map(|x| x.0).collect();
@@ -1001,13 +1066,11 @@ impl RunCache {
 
         let before = Before::lead(lead);
         self.lattice.extend(&syls, &run_locks, p, lex, cfg, before);
-        let (cost, words) =
-            self.lattice
-                .best_path(&items, &syls, lex, before, cfg.max_alternatives);
+        let (cost, words) = self.lattice.best_path(&items, &syls, lex, before, max_alts);
         self.cost = cost;
 
         self.syls = syls;
-        self.lead = lead.to_owned();
+        lead.clone_into(&mut self.lead);
         self.locks = run_locks;
         self.max_len = max_len;
         words
@@ -1027,6 +1090,7 @@ fn revise(
     lead: &str,
     alone: bool,
     first: (f32, Vec<Segment>),
+    max_alts: usize,
 ) -> (Vec<Segment>, Vec<Agreement>) {
     let (mut cost, mut words) = first;
     let items = run_items(run);
@@ -1075,6 +1139,7 @@ fn revise(
                 picks: &picks,
             },
             lead,
+            max_alts,
         );
         let gain = grammar::preference(&found, &shown, &grammar::characters(&revised, run));
         let split = SPLIT_WORD_COST * split_words(&words, &next) as f32;

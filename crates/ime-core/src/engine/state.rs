@@ -58,6 +58,7 @@ pub(super) struct CtxState {
     pub(super) ghost_breaks: Vec<usize>,
     pub(super) cand: Option<CandMode>,
     pub(super) context: ContextBuffer,
+    pub(super) surrounding_changed_while_choosing: bool,
     pub(super) recent: Arc<Recent>,
     pub(super) pronoun_hint: Option<&'static str>,
     pub(super) last_auto: Option<AutoEdit>,

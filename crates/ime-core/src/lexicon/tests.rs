@@ -236,7 +236,7 @@ fn english_list_is_case_insensitive_and_keeps_max_freq() {
     assert!(lex.contains("HELLO"));
     assert!(lex.contains("world"));
     assert!(!lex.contains("nope"));
-    assert_eq!(lex.words["hello"], 5.0);
+    assert_eq!(lex.freq("hello"), Some(5.0));
 }
 
 #[test]
@@ -262,7 +262,7 @@ fn english_list_rejects_bad_rows() {
 fn english_add_trims_and_keeps_existing_frequency() {
     let mut lex = EnglishLexicon::from_list("rust\t9\n").unwrap();
     lex.add("  Rust  ");
-    assert_eq!(lex.words["rust"], 9.0);
+    assert_eq!(lex.freq("rust"), Some(9.0));
     lex.add("Tokio");
     assert!(lex.contains("tokio"));
     lex.add("   ");
@@ -400,10 +400,10 @@ fn bigrams_are_looked_up_by_previous_and_next_word() {
 }
 
 #[test]
-fn learned_words_come_first_for_their_reading() {
+fn a_single_learned_word_keeps_a_common_homophone_first() {
     let base =
         MemLexicon::from_tsv("王曉明\tㄨㄤˊ ㄒㄧㄠˇ ㄇㄧㄥˊ\t900\n王\tㄨㄤˊ\t500\n").unwrap();
-    let words = vec![
+    let mut words = vec![
         ("ㄨㄤˊ ㄒㄧㄠˇ ㄇㄧㄥˊ".to_string(), "王小明".to_string(), 1),
         (
             "ㄨㄤˊ ㄉㄚˋ ㄇㄧㄥˊ ㄖㄣˊ".to_string(),
@@ -415,7 +415,7 @@ fn learned_words_come_first_for_their_reading() {
     let lex = base.with_user_words(&words);
     assert_eq!(
         texts(&lex.lookup(&syls("ㄨㄤˊ ㄒㄧㄠˇ ㄇㄧㄥˊ"))),
-        vec!["王小明", "王曉明"]
+        vec!["王曉明", "王小明"]
     );
     assert_eq!(
         texts(&lex.lookup(&syls("ㄨㄤˊ ㄉㄚˋ ㄇㄧㄥˊ ㄖㄣˊ"))),
@@ -428,6 +428,20 @@ fn learned_words_come_first_for_their_reading() {
         vec!["王曉明"]
     );
     assert!(Arc::ptr_eq(&base.index, &lex.index));
+
+    words[0].2 = 2;
+    let confirmed = lex.with_user_words(&words);
+    assert_eq!(
+        texts(&confirmed.lookup(&syls("ㄨㄤˊ ㄒㄧㄠˇ ㄇㄧㄥˊ"))),
+        ["王小明", "王曉明"]
+    );
+
+    words[0].2 = 1;
+    let plugin = base.with_plugin_words(&words);
+    assert_eq!(
+        texts(&plugin.lookup(&syls("ㄨㄤˊ ㄒㄧㄠˇ ㄇㄧㄥˊ"))),
+        ["王小明", "王曉明"]
+    );
 }
 
 #[test]

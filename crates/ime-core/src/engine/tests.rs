@@ -1267,6 +1267,26 @@ fn known_context_primes_the_model_when_nothing_is_being_typed() {
 }
 
 #[test]
+fn invalidating_surrounding_discards_inflight_predictions_and_keeps_input() {
+    let mut e = engine();
+    surrounding(&mut e, "前一段");
+    type_str(&mut e, "su3");
+    let old = last_job(&mut e);
+    assert_eq!(old.context, "前一段");
+    surrounding(&mut e, "");
+    let fresh = last_job(&mut e);
+    assert!(fresh.context.is_empty());
+    assert_eq!(e.composition(CTX), "你");
+    assert!(
+        e.apply_llm(LlmResult {
+            ghost: Some("舊預測".into()),
+            ..LlmResult::empty(&old)
+        })
+        .is_none()
+    );
+}
+
+#[test]
 fn priming_is_skipped_without_context_a_model_or_for_private_fields() {
     let mut e = engine();
     e.take_effects();
@@ -1698,6 +1718,34 @@ fn text_before_the_composition_steers_the_first_word() {
     let mut other = bigram_engine(&[("他", "在")]);
     type_str(&mut other, "y94");
     assert_eq!(segment_texts(&other), ["再"]);
+}
+
+#[test]
+fn dismissing_candidates_applies_a_surrounding_change_and_keeps_prior_picks() {
+    let mut e = bigram_engine(&[("他", "在")]);
+    surrounding(&mut e, "他");
+    type_str(&mut e, "y94ru04");
+    assert_eq!(e.composition(CTX), "在見");
+    choose(&mut e, "建");
+    named(&mut e, NamedKey::Home);
+    named(&mut e, NamedKey::Down);
+    let highlighted = named(&mut e, NamedKey::Down);
+    let update = e.handle(ShellMsg::Surrounding {
+        ctx: CTX,
+        text: String::new(),
+        cursor: 0,
+    });
+    let candidate_action = |response: Response| {
+        response
+            .actions
+            .into_iter()
+            .find(|a| matches!(a, Action::Candidates { .. }))
+            .unwrap()
+    };
+    assert_eq!(candidate_action(update), candidate_action(highlighted));
+    assert_eq!(e.composition(CTX), "在建");
+    named(&mut e, NamedKey::Escape);
+    assert_eq!(commits(&named(&mut e, NamedKey::Enter)), ["再建"]);
 }
 
 #[test]

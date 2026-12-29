@@ -94,6 +94,8 @@ pub struct PredictorConfig {
     pub switch_bias: f32,
     pub word_margin: f32,
     pub cost_weight: f32,
+    /// Minimum decoder cost gap against all alternatives combined. Zero disables the gate.
+    pub rerank_min_gap: f64,
     pub ghost_max_chars: usize,
     pub ghost_min_prob: f32,
     pub completion_weight: f32,
@@ -109,6 +111,7 @@ impl Default for PredictorConfig {
             switch_bias: 1.0,
             word_margin: 1.0,
             cost_weight: 0.75,
+            rerank_min_gap: 6.0,
             ghost_max_chars: 8,
             ghost_min_prob: 0.5,
             completion_weight: 0.45,
@@ -116,6 +119,77 @@ impl Default for PredictorConfig {
             max_context_chars: 200,
             debounce: Duration::from_millis(15),
         }
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct RerankCalibration {
+    min_logit: f64,
+    intercept: f64,
+    lm_weight: f64,
+    cost_weight: f64,
+    gap_weight: f64,
+}
+
+impl std::str::FromStr for RerankCalibration {
+    type Err = &'static str;
+
+    fn from_str(profile: &str) -> Result<Self, Self::Err> {
+        const FORMAT: &str = "預期五個以逗號分隔的有限數值：機率門檻、截距、ΔLM、Δcost、模型分差";
+        let values = profile
+            .split(',')
+            .map(|v| v.trim().parse::<f64>())
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(|_| FORMAT)?;
+        let [threshold, intercept, lm_weight, cost_weight, gap_weight] = values[..] else {
+            return Err(FORMAT);
+        };
+        if values.iter().any(|x| !x.is_finite()) {
+            return Err(FORMAT);
+        }
+        if !(0.0..=1.0).contains(&threshold) {
+            return Err("機率門檻必須介於 0 和 1");
+        }
+        Ok(Self {
+            min_logit: threshold.ln() - (-threshold).ln_1p(),
+            intercept,
+            lm_weight,
+            cost_weight,
+            gap_weight,
+        })
+    }
+}
+
+impl RerankCalibration {
+    fn ranks(self, job: &LlmJob, scores: &[f32]) -> Option<Vec<f64>> {
+        let costs: Vec<_> = (0..scores.len())
+            .map(|i| job.cost(i).filter(|cost| cost.is_finite()).map(f64::from))
+            .collect::<Option<_>>()?;
+        let finite = scores
+            .iter()
+            .copied()
+            .enumerate()
+            .filter(|(_, s)| s.is_finite());
+        let (top_index, top) = finite.clone().max_by(|a, b| a.1.total_cmp(&b.1))?;
+        let runner_up = finite
+            .filter(|&(i, _)| i != top_index)
+            .map(|(_, s)| s)
+            .max_by(f32::total_cmp)
+            .unwrap_or(scores[0]);
+        let rank = |(i, &score): (usize, &f32)| {
+            let other = if i == top_index { runner_up } else { top };
+            let score = f64::from(score);
+            let logit = self.intercept
+                + self.lm_weight * (score - f64::from(scores[0]))
+                + self.cost_weight * (costs[i] - costs[0])
+                + self.gap_weight * (score - f64::from(other));
+            if logit >= self.min_logit {
+                logit
+            } else {
+                f64::NEG_INFINITY
+            }
+        };
+        Some(scores.iter().enumerate().map(rank).collect())
     }
 }
 
@@ -172,6 +246,7 @@ const ANCHOR_CHARS: usize = 24;
 pub struct Predictor {
     model: Box<dyn LanguageModel>,
     cfg: PredictorConfig,
+    calibration: Option<RerankCalibration>,
     anchor: String,
 }
 
@@ -180,12 +255,18 @@ impl Predictor {
         Predictor {
             model,
             cfg,
+            calibration: None,
             anchor: String::new(),
         }
     }
 
     pub fn config(&self) -> &PredictorConfig {
         &self.cfg
+    }
+
+    pub fn with_calibration(mut self, calibration: RerankCalibration) -> Self {
+        self.calibration = Some(calibration);
+        self
     }
 
     pub fn debounce(&self) -> Duration {
@@ -255,11 +336,23 @@ impl Predictor {
         if scores.len() != candidates.len() || !scores[0].is_finite() {
             return None;
         }
+        let calibrated_ranks = self
+            .calibration
+            .and_then(|profile| profile.ranks(job, &scores));
         let mut best = None;
         let mut independent = None;
         for i in (1..scores.len()).filter(|&i| scores[i].is_finite()) {
-            let score = self.fused(job, &scores, i);
-            if !score.is_finite() || score < scores[0] {
+            let score = match &calibrated_ranks {
+                Some(ranks) => ranks[i],
+                None => {
+                    let score = self.fused(job, &scores, i);
+                    if score < scores[0] {
+                        continue;
+                    }
+                    f64::from(score)
+                }
+            };
+            if !score.is_finite() {
                 continue;
             }
             if best.is_none_or(|(_, previous)| score >= previous) {
@@ -325,13 +418,74 @@ impl Predictor {
         merged.into_inner()
     }
 
-    fn rerank(&mut self, job: &LlmJob, stale: &dyn Fn() -> bool) -> Option<Pick> {
-        let context = self.window(&job.context);
-        let scoring = if context.trim().is_empty() {
+    fn scoring_context<'a>(&mut self, context: &'a str) -> &'a str {
+        let context = self.window(context);
+        if context.trim().is_empty() {
             NEUTRAL_CONTEXT
         } else {
             context
+        }
+    }
+
+    /// Model scores for offline evaluation, before cost fusion and word checks.
+    pub fn score_candidates(&mut self, job: &LlmJob) -> Option<Vec<f32>> {
+        let scoring = self.scoring_context(&job.context);
+        if job.candidates.len() < 2 {
+            return None;
+        }
+        self.model.score(scoring, &job.candidates)
+    }
+
+    /// Whether a multi-candidate job can keep the decoder choice without model scoring.
+    pub fn skips_rerank(&self, job: &LlmJob) -> bool {
+        let gap = self.cfg.rerank_min_gap;
+        let defaults = PredictorConfig::default();
+        if !gap.is_finite()
+            || gap <= 0.0
+            || self.calibration.is_some()
+            || self.cfg.cost_weight != defaults.cost_weight
+            || self.cfg.switch_bias != defaults.switch_bias
+            || !job.context.trim().is_empty()
+            || job.candidates.len() < 2
+        {
+            return false;
+        }
+        let Some(base_cost) = job.cost(0).filter(|cost| cost.is_finite()) else {
+            return false;
         };
+        // Every challenger adds relative weight, so several plausible alternatives
+        // can trigger scoring even when each one is individually well behind.
+        let mut weight = 0.0;
+        for i in 1..job.candidates.len() {
+            let Some(cost) = job.cost(i).filter(|cost| cost.is_finite()) else {
+                return false;
+            };
+            let cost_gap = f64::from(cost) - f64::from(base_cost);
+            weight += (gap - cost_gap).exp();
+            if weight > 1.0 {
+                return false;
+            }
+        }
+        // The gate was measured on same-length Han candidates with no context.
+        // The Han ranges used by the decoder occupy three bytes per character.
+        let len = job.candidates[0].len();
+        len > 0
+            && job.candidates.iter().all(|candidate| {
+                candidate.len() == len
+                    && candidate.chars().all(|c| {
+                        matches!(c, '\u{3400}'..='\u{4dbf}' | '\u{4e00}'..='\u{9fff}' | '\u{f900}'..='\u{faff}')
+                    })
+            })
+    }
+
+    fn rerank(&mut self, job: &LlmJob, stale: &dyn Fn() -> bool) -> Option<Pick> {
+        let scoring = self.scoring_context(&job.context);
+        if self.skips_rerank(job) {
+            if timing_enabled() {
+                eprintln!("[ime-llm] rerank skipped");
+            }
+            return None;
+        }
         self.pick(scoring, job, stale)
     }
 
@@ -448,6 +602,7 @@ enum JobInput {
     Deferred {
         ctx: CtxId,
         generation: u64,
+        completed: bool,
         prepare: Box<dyn FnOnce() -> Option<LlmJob> + Send>,
     },
 }
@@ -654,9 +809,20 @@ impl PredictorHandle {
         generation: u64,
         prepare: impl FnOnce() -> Option<LlmJob> + Send + 'static,
     ) {
+        self.submit_with_completion(ctx, generation, false, prepare);
+    }
+
+    pub fn submit_with_completion(
+        &self,
+        ctx: CtxId,
+        generation: u64,
+        completed: bool,
+        prepare: impl FnOnce() -> Option<LlmJob> + Send + 'static,
+    ) {
         self.shared.submit(JobInput::Deferred {
             ctx,
             generation,
+            completed,
             prepare: Box::new(prepare),
         });
     }
@@ -741,10 +907,23 @@ impl Shared {
                 }
             }
             let due = q.order.iter().position(|c| {
-                let Some((_, at)) = q.pending.get(c) else {
+                let Some((input, at)) = q.pending.get(c) else {
                     return false;
                 };
-                let left = (*at + debounce).saturating_duration_since(now);
+                // A completed Chinese syllable can be scored sooner. Partial
+                // syllables still coalesce for the full debounce interval.
+                let delay = if matches!(
+                    input,
+                    JobInput::Deferred {
+                        completed: true,
+                        ..
+                    }
+                ) {
+                    debounce.min(Duration::from_millis(6))
+                } else {
+                    debounce
+                };
+                let left = (*at + delay).saturating_duration_since(now);
                 if left.is_zero() {
                     return true;
                 }
