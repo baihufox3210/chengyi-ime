@@ -545,11 +545,7 @@ impl PredictorWorker {
                 let idle_after = || idle.map(|idle| Instant::now() + idle);
                 let mut idle_at = idle_after();
                 loop {
-                    match worker.next(
-                        debounce,
-                        idle_at.filter(|_| loaded),
-                        !loaded && retry_at.is_none_or(|t| Instant::now() >= t),
-                    ) {
+                    match worker.next(debounce, idle_at.filter(|_| loaded), loaded, retry_at) {
                         None => break,
                         Some(Next::Idle) => {
                             predictor.model = Box::new(NullModel);
@@ -718,7 +714,13 @@ impl Shared {
         self.queue.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    fn next(&self, debounce: Duration, idle_at: Option<Instant>, eager: bool) -> Option<Next> {
+    fn next(
+        &self,
+        debounce: Duration,
+        idle_at: Option<Instant>,
+        loaded: bool,
+        retry_at: Option<Instant>,
+    ) -> Option<Next> {
         let mut q = self.lock();
         loop {
             if q.closed {
@@ -728,11 +730,16 @@ impl Shared {
                 q.reload = false;
                 return Some(Next::Reload);
             }
-            if eager && q.pending.values().any(|(job, _)| !job.is_priming()) {
-                return Some(Next::Wanted);
-            }
             let now = Instant::now();
             let mut wait: Option<Duration> = None;
+            // The queue may have slept through the entire backoff. Recheck
+            // the deadline on every wake before dispatching a job to NullModel.
+            if !loaded && q.pending.values().any(|(job, _)| !job.is_priming()) {
+                match retry_at {
+                    Some(at) if now < at => wait = Some(at - now),
+                    _ => return Some(Next::Wanted),
+                }
+            }
             let due = q.order.iter().position(|c| {
                 let Some((_, at)) = q.pending.get(c) else {
                     return false;

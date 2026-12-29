@@ -1018,3 +1018,30 @@ fn failed_load_stays_unloaded_and_does_not_spin() {
     // 失敗後退避：不會每個工作都重試
     assert_eq!(*loads.lock().unwrap(), 1);
 }
+
+#[test]
+fn retry_deadline_is_rechecked_while_waiting_on_the_queue() {
+    let queue = Shared::default();
+    queue.submit(JobInput::Ready(job(&["你好"])));
+    let retry_at = Instant::now() + Duration::from_millis(10);
+    let next = queue.next(Duration::from_millis(100), None, false, Some(retry_at));
+    assert!(matches!(next, Some(Next::Wanted)));
+    assert!(Instant::now() >= retry_at);
+    assert!(matches!(
+        queue.next(Duration::ZERO, None, true, None),
+        Some(Next::Job(_, _))
+    ));
+}
+
+#[test]
+fn retry_backoff_still_lets_jobs_through_before_the_deadline() {
+    let queue = Shared::default();
+    queue.submit(JobInput::Ready(job(&["你好"])));
+    let next = queue.next(
+        Duration::ZERO,
+        None,
+        false,
+        Some(Instant::now() + LOAD_RETRY_BASE),
+    );
+    assert!(matches!(next, Some(Next::Job(_, _))));
+}
