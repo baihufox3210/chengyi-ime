@@ -22,8 +22,10 @@ impl PhraseBook {
     pub fn new<S: AsRef<str>>(sentences: &[S]) -> Self {
         let mut text = Vec::new();
         for s in sentences {
-            text.extend(s.as_ref().chars().filter(|&c| c != BREAK));
-            text.push(BREAK);
+            for part in s.as_ref().split(BREAK) {
+                text.extend(part.chars());
+                text.push(BREAK);
+            }
         }
         let mut index: HashMap<[char; KEY_CHARS], Vec<u32>> = HashMap::new();
         for end in KEY_CHARS..text.len() {
@@ -158,5 +160,13 @@ mod tests {
         assert_eq!(book.predict("您"), None);
         assert_eq!(book.predict(""), None);
         assert!(PhraseBook::new::<&str>(&[]).is_empty());
+    }
+
+    #[test]
+    fn newlines_inside_a_sentence_split_it_instead_of_joining() {
+        let book = PhraseBook::new(&["麻煩您\n協助處理"; 3]);
+        assert_eq!(book.predict("麻煩您"), None);
+        let book = PhraseBook::new(&["麻煩您協助處理"; 3]);
+        assert_eq!(book.predict("麻煩您").as_deref(), Some("協助處理"));
     }
 }
