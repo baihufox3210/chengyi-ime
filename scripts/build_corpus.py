@@ -286,6 +286,7 @@ def main() -> None:
     work = {"wiki": work_wiki, "c4": work_c4, "po": work_po, "md": work_md}[a.kind]
     os.makedirs(a.out, exist_ok=True)
     seen: set[str] = set()
+    held_seen: set[str] = set()
     n_train = n_held = 0
     with (
         open(os.path.join(a.out, a.name + ".txt"), "w", encoding="utf-8") as ft,
@@ -294,11 +295,14 @@ def main() -> None:
     ):
         for train, held in pool.imap_unordered(work, files, chunksize=1):
             for p in train:
-                if p not in seen:
+                if p not in seen and p not in held_seen:
                     seen.add(p)
                     _ = ft.write(p + "\n")
                     n_train += 1
             for p in held:
+                if p in held_seen:
+                    continue
+                held_seen.add(p)
                 _ = fh.write(p + "\n")
                 n_held += 1
             print(f"{n_train} 段訓練、{n_held} 段留存", file=sys.stderr)
