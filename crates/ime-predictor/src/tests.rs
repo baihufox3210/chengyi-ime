@@ -821,6 +821,33 @@ fn the_context_window_slides_in_halves_so_the_cache_survives() {
 }
 
 #[test]
+fn the_first_job_with_overlong_context_keeps_the_full_tail() {
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let mut p = Predictor::new(
+        Box::new(Scripted {
+            scores: Some(vec![0.0, 0.0]),
+            seen: Arc::clone(&seen),
+            ghost: None,
+        }),
+        PredictorConfig {
+            max_context_chars: 10,
+            ..PredictorConfig::default()
+        },
+    );
+    p.run(&LlmJob {
+        context: "abcdefghijklmnopqrstuvwxyz".into(),
+        ..job(&["x", "y"])
+    });
+    let windows: Vec<String> = seen
+        .lock()
+        .unwrap()
+        .iter()
+        .filter_map(|l| l.strip_prefix("score:").map(String::from))
+        .collect();
+    assert_eq!(windows, ["qrstuvwxyz"]);
+}
+
+#[test]
 fn dropping_the_worker_stops_the_thread() {
     let worker = PredictorWorker::spawn(Predictor::new(
         Box::new(NullModel),
