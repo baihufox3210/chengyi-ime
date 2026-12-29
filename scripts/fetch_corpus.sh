@@ -61,9 +61,17 @@ if [[ -n $news ]]; then
     done
 fi
 
-git clone -q https://github.com/python/python-docs-zh-tw.git "$dest/raw/python-docs"
+if [[ -d $dest/raw/python-docs/.git ]]; then
+    git -C "$dest/raw/python-docs" fetch -q origin
+else
+    git clone -q https://github.com/python/python-docs-zh-tw.git "$dest/raw/python-docs"
+fi
 git -C "$dest/raw/python-docs" checkout -q "$PYDOCS"
-git clone -q --filter=blob:none --sparse https://github.com/mdn/translated-content.git "$dest/raw/mdn"
+if [[ -d $dest/raw/mdn/.git ]]; then
+    git -C "$dest/raw/mdn" fetch -q origin
+else
+    git clone -q --filter=blob:none --sparse https://github.com/mdn/translated-content.git "$dest/raw/mdn"
+fi
 git -C "$dest/raw/mdn" sparse-checkout set files/zh-tw
 git -C "$dest/raw/mdn" checkout -q "$MDN"
 
