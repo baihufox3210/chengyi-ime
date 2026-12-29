@@ -8,7 +8,9 @@ const WINDOW_SEGMENTS: usize = 3;
 const WINDOW_SYLLABLES: usize = 5;
 const WINDOW_NBEST: usize = 32;
 const NEAR_TIE: f32 = 0.5;
-const WINDOW_PER_SHAPE: usize = 2;
+// Keep a third option for a segmentation shape so longer/less frequent
+// dictionary spellings survive the later LLM token budget.
+const WINDOW_PER_SHAPE: usize = 3;
 const WINDOW_MAX_DELTA: f32 = 12.0;
 
 pub(super) struct WindowEdit {
