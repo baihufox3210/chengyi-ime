@@ -43,6 +43,8 @@ const USAGE: &str = "\
                                  --llm 透過完整輸入引擎與語言模型轉換（需 llama 功能）
   ime-cli eval --candidates <cases.tsv>
                                  統計解碼錯的句子有幾句可由首輪語言模型候選修正
+  ime-cli jobs [--llm]            從 stdin 讀按鍵<TAB>前文，逐句輸出首輪候選 JSON；
+                                 --llm 先輸出融合設定，再附上原始模型分數（需 llama 功能）
   ime-cli keys [N]               從 stdin 的文字取出 4–24 字的純漢字片段，轉成大千按鍵，
                                  每 N 個輸出一個（預設 1）：按鍵<TAB>文字，可直接給 eval 當評估集
   ime-cli replay [--llm] [--show]
@@ -84,6 +86,7 @@ const USAGE: &str = "\
   IME_WORD_MARGIN     覆寫一次改多個詞時，每個詞至少要讓模型分數提高多少（nats，0 = 不逐詞檢查）
   IME_COST_WEIGHT     覆寫融合時解碼成本差的權重
   IME_SWITCH_MARGIN   覆寫沒有解碼成本時的語言模型切換門檻
+  IME_CALIBRATION     --llm 使用的離線機率校準（逗號分隔的機率門檻、截距、ΔLM、Δcost、模型分差）
   IME_GHOST_MIN_PROB  覆寫幽靈文字的機率門檻
   IME_PREEDIT_CHARS   覆寫預選最多保留的字數（超過就送出最前面的詞；0 = 不滑動）";
 
@@ -421,7 +424,19 @@ fn load_predictor() -> CliResult<ime_predictor::Predictor> {
     {
         cfg.ghost_min_prob = p;
     }
-    Ok(Predictor::new(Box::new(load_model()?), cfg))
+    let calibration = std::env::var_os("IME_CALIBRATION")
+        .map(|value| -> CliResult<_> {
+            let value = value.to_str().ok_or("IME_CALIBRATION 必須是有效的 UTF-8")?;
+            value
+                .parse()
+                .map_err(|err| format!("IME_CALIBRATION：{err}").into())
+        })
+        .transpose()?;
+    let predictor = Predictor::new(Box::new(load_model()?), cfg);
+    Ok(match calibration {
+        Some(calibration) => predictor.with_calibration(calibration),
+        None => predictor,
+    })
 }
 
 fn text(segs: &[Segment]) -> String {
@@ -502,31 +517,84 @@ fn json_str(s: &str) -> String {
     o
 }
 
-fn jobs(ime: &Ime) -> CliResult<ExitCode> {
+fn jobs(ime: &Ime, score: bool) -> CliResult<ExitCode> {
+    if score && !cfg!(feature = "llama") {
+        return Err("jobs --llm 需要以 llama 功能編譯".into());
+    }
     let mut typist = Typist::without_model(ime, true);
     let mut out = BufWriter::new(io::stdout().lock());
+    #[cfg(feature = "llama")]
+    let mut predictor = score.then(load_predictor).transpose()?;
+    #[cfg(feature = "llama")]
+    if let Some(predictor) = &predictor {
+        let cfg = predictor.config();
+        if [cfg.cost_weight, cfg.switch_bias, cfg.switch_margin]
+            .iter()
+            .any(|value| !value.is_finite())
+        {
+            return Err("jobs --llm 的融合設定必須是有限數字".into());
+        }
+        writeln!(
+            out,
+            "{{\"cost_weight\":{},\"switch_bias\":{},\"switch_margin\":{}}}",
+            cfg.cost_weight, cfg.switch_bias, cfg.switch_margin
+        )?;
+    }
     for line in io::stdin().lock().lines() {
         let line = line?;
         let mut f = line.split('\t');
         let keys = f.next().unwrap_or("");
         let context = f.next().unwrap_or("");
-        let (default, _, job) = typist.job(keys, context);
+        let (default, committed_bytes, job) = typist.job(keys, context);
+        #[cfg(feature = "llama")]
+        let scores = job
+            .as_ref()
+            .and_then(|job| predictor.as_mut()?.score_candidates(job));
+        #[cfg(not(feature = "llama"))]
+        let scores: Option<Vec<f32>> = None;
         let (cands, costs) = match job {
-            Some(j) => (j.candidates.clone(), j.costs.clone()),
+            Some(j) => (j.candidates, j.costs),
             None => (vec![default.clone()], vec![None]),
         };
-        let cands: Vec<String> = cands.iter().map(|c| json_str(c)).collect();
-        let costs: Vec<String> = costs
-            .iter()
-            .map(|c| c.map_or("null".to_string(), |v| format!("{v:.4}")))
+        let cands: Vec<_> = cands.iter().map(|c| json_str(c)).collect();
+        let costs: Vec<_> = costs
+            .into_iter()
+            .map(|c| match c.filter(|v| v.is_finite()) {
+                Some(v) if score => v.to_string(),
+                Some(v) => format!("{v:.4}"),
+                None => "null".to_string(),
+            })
             .collect();
-        writeln!(
+        write!(
             out,
-            "{{\"default\":{},\"candidates\":[{}],\"costs\":[{}]}}",
+            "{{\"default\":{},\"candidates\":[{}],\"costs\":[{}]",
             json_str(&default),
             cands.join(","),
             costs.join(",")
         )?;
+        if score {
+            let scores = scores.map_or_else(
+                || "null".to_string(),
+                |values| {
+                    let values: Vec<_> = values
+                        .into_iter()
+                        .map(|v| {
+                            if v.is_finite() {
+                                v.to_string()
+                            } else {
+                                "null".to_string()
+                            }
+                        })
+                        .collect();
+                    format!("[{}]", values.join(","))
+                },
+            );
+            write!(
+                out,
+                ",\"committed_bytes\":{committed_bytes},\"scores\":{scores}"
+            )?;
+        }
+        writeln!(out, "}}")?;
     }
     out.flush()?;
     Ok(ExitCode::SUCCESS)
@@ -886,7 +954,11 @@ fn run() -> CliResult<ExitCode> {
                 .ok_or("nbest 需要正整數 k，例如：ime-cli nbest 5 su3cl3")?;
             nbest(&Ime::load()?, k, &rest[1..])
         }
-        "jobs" => jobs(&Ime::load()?),
+        "jobs" => match rest {
+            [] => jobs(&Ime::load()?, false),
+            [flag] if flag == "--llm" => jobs(&Ime::load()?, true),
+            _ => Err("用法：ime-cli jobs [--llm]".into()),
+        },
         "keys" => {
             let every = match rest {
                 [] => 1,

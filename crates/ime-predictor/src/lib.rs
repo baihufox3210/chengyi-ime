@@ -119,6 +119,77 @@ impl Default for PredictorConfig {
     }
 }
 
+#[derive(Clone, Copy, Debug)]
+pub struct RerankCalibration {
+    min_logit: f64,
+    intercept: f64,
+    lm_weight: f64,
+    cost_weight: f64,
+    gap_weight: f64,
+}
+
+impl std::str::FromStr for RerankCalibration {
+    type Err = &'static str;
+
+    fn from_str(profile: &str) -> Result<Self, Self::Err> {
+        const FORMAT: &str = "預期五個以逗號分隔的有限數值：機率門檻、截距、ΔLM、Δcost、模型分差";
+        let values = profile
+            .split(',')
+            .map(|v| v.trim().parse::<f64>())
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(|_| FORMAT)?;
+        let [threshold, intercept, lm_weight, cost_weight, gap_weight] = values[..] else {
+            return Err(FORMAT);
+        };
+        if values.iter().any(|x| !x.is_finite()) {
+            return Err(FORMAT);
+        }
+        if !(0.0..=1.0).contains(&threshold) {
+            return Err("機率門檻必須介於 0 和 1");
+        }
+        Ok(Self {
+            min_logit: threshold.ln() - (-threshold).ln_1p(),
+            intercept,
+            lm_weight,
+            cost_weight,
+            gap_weight,
+        })
+    }
+}
+
+impl RerankCalibration {
+    fn ranks(self, job: &LlmJob, scores: &[f32]) -> Option<Vec<f64>> {
+        let costs: Vec<_> = (0..scores.len())
+            .map(|i| job.cost(i).filter(|cost| cost.is_finite()).map(f64::from))
+            .collect::<Option<_>>()?;
+        let finite = scores
+            .iter()
+            .copied()
+            .enumerate()
+            .filter(|(_, s)| s.is_finite());
+        let (top_index, top) = finite.clone().max_by(|a, b| a.1.total_cmp(&b.1))?;
+        let runner_up = finite
+            .filter(|&(i, _)| i != top_index)
+            .map(|(_, s)| s)
+            .max_by(f32::total_cmp)
+            .unwrap_or(scores[0]);
+        let rank = |(i, &score): (usize, &f32)| {
+            let other = if i == top_index { runner_up } else { top };
+            let score = f64::from(score);
+            let logit = self.intercept
+                + self.lm_weight * (score - f64::from(scores[0]))
+                + self.cost_weight * (costs[i] - costs[0])
+                + self.gap_weight * (score - f64::from(other));
+            if logit >= self.min_logit {
+                logit
+            } else {
+                f64::NEG_INFINITY
+            }
+        };
+        Some(scores.iter().enumerate().map(rank).collect())
+    }
+}
+
 const NEUTRAL_CONTEXT: &str = "說：「";
 const HIGH_CONFIDENCE_COMPLETION: f32 = 0.8;
 const STOP_AFTER: &[char] = &['。', '！', '？', '!', '?', '…'];
@@ -172,6 +243,7 @@ const ANCHOR_CHARS: usize = 24;
 pub struct Predictor {
     model: Box<dyn LanguageModel>,
     cfg: PredictorConfig,
+    calibration: Option<RerankCalibration>,
     anchor: String,
 }
 
@@ -180,12 +252,18 @@ impl Predictor {
         Predictor {
             model,
             cfg,
+            calibration: None,
             anchor: String::new(),
         }
     }
 
     pub fn config(&self) -> &PredictorConfig {
         &self.cfg
+    }
+
+    pub fn with_calibration(mut self, calibration: RerankCalibration) -> Self {
+        self.calibration = Some(calibration);
+        self
     }
 
     pub fn debounce(&self) -> Duration {
@@ -255,11 +333,23 @@ impl Predictor {
         if scores.len() != candidates.len() || !scores[0].is_finite() {
             return None;
         }
+        let calibrated_ranks = self
+            .calibration
+            .and_then(|profile| profile.ranks(job, &scores));
         let mut best = None;
         let mut independent = None;
         for i in (1..scores.len()).filter(|&i| scores[i].is_finite()) {
-            let score = self.fused(job, &scores, i);
-            if !score.is_finite() || score < scores[0] {
+            let score = match &calibrated_ranks {
+                Some(ranks) => ranks[i],
+                None => {
+                    let score = self.fused(job, &scores, i);
+                    if score < scores[0] {
+                        continue;
+                    }
+                    f64::from(score)
+                }
+            };
+            if !score.is_finite() {
                 continue;
             }
             if best.is_none_or(|(_, previous)| score >= previous) {
@@ -325,13 +415,26 @@ impl Predictor {
         merged.into_inner()
     }
 
-    fn rerank(&mut self, job: &LlmJob, stale: &dyn Fn() -> bool) -> Option<Pick> {
-        let context = self.window(&job.context);
-        let scoring = if context.trim().is_empty() {
+    fn scoring_context<'a>(&mut self, context: &'a str) -> &'a str {
+        let context = self.window(context);
+        if context.trim().is_empty() {
             NEUTRAL_CONTEXT
         } else {
             context
-        };
+        }
+    }
+
+    /// Model scores for offline evaluation, before cost fusion and word checks.
+    pub fn score_candidates(&mut self, job: &LlmJob) -> Option<Vec<f32>> {
+        let scoring = self.scoring_context(&job.context);
+        if job.candidates.len() < 2 {
+            return None;
+        }
+        self.model.score(scoring, &job.candidates)
+    }
+
+    fn rerank(&mut self, job: &LlmJob, stale: &dyn Fn() -> bool) -> Option<Pick> {
+        let scoring = self.scoring_context(&job.context);
         self.pick(scoring, job, stale)
     }
 

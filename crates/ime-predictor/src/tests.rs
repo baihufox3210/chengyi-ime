@@ -211,6 +211,39 @@ fn fuses_model_score_with_decoder_cost() {
 }
 
 #[test]
+fn calibrated_job_still_checks_independent_word_changes() {
+    let profile = "0.5,-1,1,-0.1,0".parse().unwrap();
+    let mut p = fake(&[("好", 3.0), ("人", 0.5)], None).with_calibration(profile);
+    let mut j = job(&["壞字", "好人"]);
+    j.costs = vec![Some(0.0), Some(10.0)];
+    j.splits = vec![vec![], vec!["壞人".into(), "好字".into()]];
+
+    let result = p.run(&j);
+    assert_eq!(result.best, Some(1));
+    assert_eq!(result.keep, vec![true, false]);
+}
+
+#[test]
+fn calibration_preserves_fusion_when_costs_are_missing() {
+    let profile = "1,0,0,0,0".parse().unwrap();
+    let (p, _) = scripted(Some(vec![-30.0, -23.0, -20.0]), None);
+    let mut p = p.with_calibration(profile);
+    let mut j = job(&["were", "where", "we're"]);
+    j.costs = vec![Some(0.0), Some(0.5), Some(1.0)];
+    assert_eq!(p.run(&j).best, None);
+
+    j.costs[2] = None;
+    assert_eq!(p.run(&j).best, Some(2));
+}
+
+#[test]
+fn calibration_requires_finite_weights_and_a_probability_threshold() {
+    for bad in ["0.5,0,1,2", "0.5,0,NaN,2,3", "1.1,0,1,2,3"] {
+        assert!(bad.parse::<RerankCalibration>().is_err(), "{bad}");
+    }
+}
+
+#[test]
 fn a_small_cost_gap_needs_little_more_than_the_bias() {
     let scores = Some(vec![-20.0, -16.5]);
     let mut j = job(&["資料級", "資料集"]);
