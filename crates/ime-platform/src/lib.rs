@@ -489,6 +489,15 @@ impl FileKeyStore {
             f.sync_all()?;
         }
         let linked = std::fs::hard_link(&tmp, &path);
+        if linked.is_ok() {
+            // Make the new directory entry durable before dropping the temp name.
+            #[cfg(unix)]
+            if let Err(e) = std::fs::File::open(&self.dir).and_then(|d| d.sync_all()) {
+                std::fs::remove_file(&path).ok();
+                std::fs::remove_file(&tmp).ok();
+                return Err(e);
+            }
+        }
         std::fs::remove_file(&tmp)?;
         match linked {
             Ok(()) => Ok(key),
