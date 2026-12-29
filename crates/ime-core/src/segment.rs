@@ -328,6 +328,82 @@ fn parse_syllable(raw: &[RawKey], start: usize, km: &dyn Keymap) -> Option<(usiz
     }
 }
 
+fn missing_first_tone(
+    raw: &[RawKey],
+    start: usize,
+    km: &dyn Keymap,
+    zh: &dyn Lexicon,
+    en: &EnglishLexicon,
+) -> Option<(usize, Syllable)> {
+    for end in start + 1..=(start + 3).min(raw.len().saturating_sub(1)) {
+        let Some((parsed, first)) = parse_syllable(&raw[..end], start, km) else {
+            continue;
+        };
+        if parsed != end || !first.is_pending() {
+            continue;
+        }
+        let first = first.with_tone(Tone::T1);
+        let Some((next, second)) = parse_syllable(raw, end, km) else {
+            continue;
+        };
+        if second.is_pending() || !zh.is_common_syllable(&first) {
+            continue;
+        }
+        let typed: String = raw[start..next].iter().map(|key| key.ch).collect();
+        if !en.contains(typed.trim_end())
+            && zh
+                .lookup(&[first, second])
+                .iter()
+                .any(|entry| entry.cost <= 9.0 && zh.reads_as_typed(&entry.text, &[first, second]))
+        {
+            return Some((end, first));
+        }
+    }
+    None
+}
+
+fn structured_ascii(word: &str) -> bool {
+    let alpha_prefix = word.bytes().take_while(u8::is_ascii_alphabetic).count();
+    let version = alpha_prefix > 0
+        && word.contains('.')
+        && word[alpha_prefix..]
+            .split('.')
+            .all(|part| !part.is_empty() && part.bytes().all(|b| b.is_ascii_digit()));
+    let acronym_code = word.bytes().any(|b| b.is_ascii_uppercase())
+        && word.bytes().any(|b| b.is_ascii_digit())
+        && word
+            .bytes()
+            .all(|b| b.is_ascii_uppercase() || b.is_ascii_digit());
+    let hyphenated = word.rsplit_once('-').is_some_and(|(name, suffix)| {
+        let name = name.replace('-', "");
+        let named = name.len() >= 2 && name.bytes().all(|b| b.is_ascii_alphabetic())
+            || name.eq_ignore_ascii_case("x86");
+        let digits = suffix.bytes().take_while(u8::is_ascii_digit).count();
+        named
+            && digits > 0
+            && (suffix[digits..].is_empty()
+                || suffix[digits..].len() == 1
+                    && suffix[digits..].bytes().all(|b| b.is_ascii_alphabetic())
+                || suffix[digits..].strip_prefix('.').is_some_and(|tail| {
+                    !tail.is_empty() && tail.bytes().all(|b| b.is_ascii_digit())
+                }))
+    });
+    let wifi = word
+        .get(..5)
+        .is_some_and(|prefix| prefix.eq_ignore_ascii_case("wi-fi"))
+        && word.len() > 5
+        && word[5..].bytes().all(|b| b.is_ascii_digit());
+    let clock_or_ratio = word.split_once([':', '/']).is_some_and(|(left, right)| {
+        left.len() == 2
+            && (1..=2).contains(&right.len())
+            && left
+                .bytes()
+                .chain(right.bytes())
+                .all(|b| b.is_ascii_digit())
+    });
+    version || acronym_code || hyphenated || wifi || clock_or_ratio
+}
+
 pub fn segment(
     raw: &[RawKey],
     km: &dyn Keymap,
@@ -378,6 +454,13 @@ pub(crate) fn segment_with_pins<'a>(
                 costs.zh_syllable
             };
             lat.relax(base, i, end, cost, || SpanKind::Zhuyin(syl));
+        } else if k.hint != LangHint::En
+            && !matches!(&lat.back[i], Some(SpanKind::English(w)) if w.chars().any(char::is_alphabetic))
+            && let Some((end, syl)) = missing_first_tone(raw, i, km, zh, en)
+        {
+            lat.relax(base, i, end, costs.zh_pending + costs.space, || {
+                SpanKind::Zhuyin(syl)
+            });
         }
 
         if costs.typo_fix
@@ -462,7 +545,13 @@ pub(crate) fn segment_with_pins<'a>(
             } else {
                 0.0
             };
-            let cost = costs.english(&word, chars, all_digit, en) + glue + zhuyin + cut;
+            let whole_token = i == 0 || raw[i - 1].ch == ' ' || raw[i - 1].hint == LangHint::Zh;
+            let at_boundary = j + 1 == raw.len() || space_next;
+            let cost = if whole_token && at_boundary && structured_ascii(&word) {
+                costs.en_number_base
+            } else {
+                costs.english(&word, chars, all_digit, en) + glue + zhuyin + cut
+            };
 
             lat.relax(base, i, j + 1, cost, || SpanKind::English(word.clone()));
 
