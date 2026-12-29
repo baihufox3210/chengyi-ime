@@ -305,3 +305,18 @@ fn stamp_is_none_without_any_plugins_dir() {
     assert_eq!(Plugins::stamp(std::slice::from_ref(&tmp.0)), None);
     std::fs::create_dir_all(&tmp.0).unwrap();
 }
+
+#[test]
+fn read_plugin_file_rejects_oversized_files() {
+    let tmp = TempDir::new();
+    let dir = tmp.0.canonicalize().unwrap();
+    std::fs::write(dir.join("ok.tsv"), "喵\tㄇㄠ\t5\n").unwrap();
+    std::fs::write(
+        dir.join("big.tsv"),
+        vec![b'a'; MAX_PLUGIN_FILE_BYTES as usize + 1],
+    )
+    .unwrap();
+    assert!(read_plugin_file(&dir, "ok.tsv").is_ok());
+    let err = read_plugin_file(&dir, "big.tsv").unwrap_err();
+    assert_eq!(err.kind(), io::ErrorKind::InvalidData);
+}

@@ -11,6 +11,8 @@ use std::time::SystemTime;
 const PLUGINS_DIR: &str = "plugins";
 const MANIFEST: &str = "plugin.conf";
 
+/// Largest plugin file that will be read.
+const MAX_PLUGIN_FILE_BYTES: u64 = 1024 * 1024;
 const DEFAULT_FREQ: u32 = 1;
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -353,13 +355,28 @@ fn read_plugin_file(dir: &Path, file: &str) -> io::Result<String> {
     if !path.starts_with(dir) {
         return Err(invalid_path());
     }
-    if !path.metadata()?.is_file() {
+    let meta = path.metadata()?;
+    if !meta.is_file() {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
             "必須是一般檔案",
         ));
     }
-    fs::read_to_string(path)
+    if meta.len() > MAX_PLUGIN_FILE_BYTES {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            format!("檔案超過 {} KiB 上限", MAX_PLUGIN_FILE_BYTES / 1024),
+        ));
+    }
+    let mut buf = String::new();
+    io::Read::read_to_string(
+        &mut io::Read::take(fs::File::open(path)?, MAX_PLUGIN_FILE_BYTES + 1),
+        &mut buf,
+    )?;
+    if buf.len() as u64 > MAX_PLUGIN_FILE_BYTES {
+        return Err(io::Error::new(io::ErrorKind::InvalidData, "檔案過大"));
+    }
+    Ok(buf)
 }
 
 #[cfg(test)]
