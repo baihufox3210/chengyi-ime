@@ -37,6 +37,7 @@ public:
     Q_INVOKABLE void reset();
     Q_INVOKABLE bool handleKey(int qtKey, const QString &text, int modifiers);
     Q_INVOKABLE void pickCandidate(int index);
+    Q_INVOKABLE int boundary(const QString &text, int cursor, bool forward) const;
     Q_INVOKABLE void setSurrounding(const QString &text, int cursorChars);
 
 signals:

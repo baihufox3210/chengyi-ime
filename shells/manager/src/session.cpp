@@ -2,6 +2,7 @@
 
 #include <QVariantMap>
 #include <algorithm>
+#include "textedit.h"
 
 namespace {
 
@@ -152,6 +153,10 @@ void ImeSession::setSurrounding(const QString &text, int cursorChars) {
     const QByteArray utf8 = prefix.right(std::min<qsizetype>(cursor, 2 * ime_surrounding_chars())).toUtf8();
     ime_surrounding(client_, kCtx, utf8.constData(), static_cast<uint32_t>(utf8.size()));
     apply();
+}
+
+int ImeSession::boundary(const QString &text, int cursor, bool forward) const {
+    return graphemeBoundary(text, cursor, forward);
 }
 
 void ImeSession::apply() {

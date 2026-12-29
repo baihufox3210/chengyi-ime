@@ -66,15 +66,16 @@ FocusScope {
         switch (event.key) {
         case Qt.Key_Backspace:
             if (cursor > 0) {
-                text = text.slice(0, cursor - 1) + text.slice(cursor)
-                cursor -= 1
+                const previous = ime.boundary(text, cursor, false)
+                text = text.slice(0, previous) + text.slice(cursor)
+                cursor = previous
             }
             break
         case Qt.Key_Delete:
-            text = text.slice(0, cursor) + text.slice(cursor + 1)
+            text = text.slice(0, cursor) + text.slice(ime.boundary(text, cursor, true))
             break
-        case Qt.Key_Left: cursor = Math.max(0, cursor - 1); break
-        case Qt.Key_Right: cursor = Math.min(text.length, cursor + 1); break
+        case Qt.Key_Left: cursor = ime.boundary(text, cursor, false); break
+        case Qt.Key_Right: cursor = ime.boundary(text, cursor, true); break
         case Qt.Key_Home: cursor = 0; break
         case Qt.Key_End: cursor = text.length; break
         case Qt.Key_Return:

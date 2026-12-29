@@ -73,6 +73,10 @@ install(FILES chengyi-ime-manager.desktop DESTINATION "${CMAKE_INSTALL_DATADIR}/
 
 if(BUILD_TESTING)
   enable_testing()
+  add_executable(test-textedit tests/textedit.cpp)
+  target_include_directories(test-textedit PRIVATE src)
+  target_link_libraries(test-textedit PRIVATE Qt6::Core)
+  add_test(NAME textedit COMMAND test-textedit)
   add_executable(test-modeldownload tests/modeldownload.cpp)
   target_include_directories(test-modeldownload PRIVATE src)
   target_link_libraries(test-modeldownload PRIVATE Qt6::Core)
