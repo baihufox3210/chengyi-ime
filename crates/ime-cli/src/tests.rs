@@ -163,7 +163,14 @@ fn compiled_bigrams_load_back_through_a_mapped_file() {
         assert_eq!(mapped.get(a, b).to_bits(), plain.get(a, b).to_bits());
     }
     assert_eq!(mapped.backoff("。"), 0.4);
+    std::fs::write(&tsv, "。\t\t0.7\n。\t再\t0.8\n").unwrap();
+    assert_eq!(compile_bigram(&tsv, &bin).unwrap(), ExitCode::SUCCESS);
+    let updated = PairTable::load(Arc::new(MappedFile::open(&bin).unwrap())).unwrap();
+    assert_eq!(updated.backoff("。"), 0.7);
+    assert_eq!(mapped.backoff("。"), 0.4);
+    let valid = std::fs::read(&bin).unwrap();
     std::fs::write(&tsv, "他\t在\t0.12345\n").unwrap();
     assert!(compile_bigram(&tsv, &bin).is_err());
+    assert_eq!(std::fs::read(&bin).unwrap(), valid);
     std::fs::remove_dir_all(dir).unwrap();
 }
