@@ -577,7 +577,7 @@ fn invalid(msg: impl Into<String>) -> io::Error {
 
 mod store;
 
-pub use store::FileStore;
+pub use store::{FileStore, HistorySnapshot};
 
 #[cfg(test)]
 mod tests;

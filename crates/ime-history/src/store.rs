@@ -1,4 +1,5 @@
 use super::*;
+use sha2::Digest;
 use std::io::{BufRead, BufReader, BufWriter, Seek, SeekFrom};
 
 fn random<const N: usize>() -> io::Result<[u8; N]> {
@@ -278,6 +279,8 @@ fn scan(master: &Key, path: &Path, lines: &[String]) -> io::Result<Option<Scan>>
     }))
 }
 
+pub type HistorySnapshot = (String, Vec<(u64, HistoryEvent)>);
+
 pub struct FileStore {
     path: PathBuf,
     master: Zeroizing<Key>,
@@ -372,6 +375,16 @@ impl FileStore {
 
     pub fn set_size_limit(&mut self, bytes: u64) {
         self.limit = bytes.clamp(MIN_FILE_BYTES, MAX_FILE_BYTES);
+    }
+
+    /// Return a non-plaintext file identity and the events from the same scan.
+    /// Appending preserves this identity. Rewriting creates a new header.
+    pub fn events_with_id(&self) -> io::Result<HistorySnapshot> {
+        let scan = self.scan()?.ok_or_else(|| invalid("紀錄檔缺少檔頭"))?;
+        Ok((
+            format!("{:x}", Sha256::digest(scan.header.as_bytes())),
+            scan.events,
+        ))
     }
 
     fn compact_with(&mut self, ev: &HistoryEvent, len: u64) -> io::Result<()> {

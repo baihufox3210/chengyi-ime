@@ -214,7 +214,7 @@ pub(super) fn ghost_replay(ime: &Ime, opts: GhostOpts) -> CliResult<ExitCode> {
     if !opts.phrases && !opts.model && opts.complete.is_none() {
         return Err("--no-phrases 和 --no-model 不能同時使用（除非加 --complete）".into());
     }
-    let events = open_history()?.events()?;
+    let (history_id, events) = open_history()?.events_with_id()?;
     let readings = ime.lex.word_readings();
     #[cfg(feature = "llama")]
     let mut predictor = if opts.model {
@@ -295,7 +295,7 @@ pub(super) fn ghost_replay(ime: &Ime, opts: GhostOpts) -> CliResult<ExitCode> {
             from_model.or_else(|| word(&mut predictor))
         });
         let total: usize = chars.iter().map(|&(_, k)| k).sum();
-        rows.push_str(&format!("{event_idx}\t{saved}\t{total}\n"));
+        rows.push_str(&format!("{history_id}:{event_idx}\t{saved}\t{total}\n"));
         last.insert(program, (ts, want));
         if opts.first.is_some_and(|n| tally.sentences >= n) {
             break;

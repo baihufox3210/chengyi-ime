@@ -13,7 +13,7 @@ use ime_core::syllable::{Syllable, Tone};
 use ime_core::{
     Dachen, Effect, Engine, EngineConfig, EnglishLexicon, MemLexicon, english, raw_from_str,
 };
-use ime_history::{FileStore, HistoryEvent, HistoryStore};
+use ime_history::{FileStore, HistoryEvent};
 use ime_platform::mapped::MappedFile;
 use ime_platform::{FileKeyStore, paths};
 use ime_protocol::{Action, CtxId, KeyEvent, ShellMsg};
@@ -49,7 +49,7 @@ const USAGE: &str = "\
                                  用自己的輸入紀錄評估：把送出過的句子依詞庫讀音轉回大千按鍵重打，
                                  只印統計數字；--show 另外列出轉錯的句子（只輸出到終端機）；
                                  --first N 只用最早的 N 句（固定範圍才能公平比較模型）；
-                                 --out 檔案 逐句寫入 1／0（不含內容），供 eval/bench/compare.py 做配對檢定
+                                 --out 檔案 逐句寫入「紀錄ID:事件序號<TAB>1／0」（不含內容），供 eval/bench/compare.py 做配對檢定
   ime-cli ghost-replay [--no-phrases] [--no-model] [--complete 信心門檻 [--complete-first]] [--first N] [--out 檔案]
                                  用自己的輸入紀錄評估幽靈文字：逐字以正確的前文與已打部分詢問，
                                  先查常用片語（只用該句之前的紀錄建立）再問語言模型；提示完全吻合就按右鍵，
@@ -683,16 +683,20 @@ fn bench_lm(ime: &Ime, args: &[String]) -> CliResult<ExitCode> {
     const BPC_CHARS: usize = 100;
     let history = args.iter().any(|a| a == "--history");
     let corpus = flag_value(args, "--corpus")?;
+    let mut id_prefix = String::new();
     let mut sentences = match (history, corpus) {
-        (true, None) => open_history()?
-            .events()?
-            .into_iter()
-            .filter_map(|(_, ev)| match ev {
-                HistoryEvent::Committed { words, .. } => Some(words.concat()),
-                _ => None,
-            })
-            .filter(|s| s.chars().count() >= 4)
-            .collect(),
+        (true, None) => {
+            let (history_id, events) = open_history()?.events_with_id()?;
+            id_prefix = format!("{history_id}:");
+            events
+                .into_iter()
+                .filter_map(|(_, ev)| match ev {
+                    HistoryEvent::Committed { words, .. } => Some(words.concat()),
+                    _ => None,
+                })
+                .filter(|s| s.chars().count() >= 4)
+                .collect()
+        }
         (false, Some(path)) => split_sentences(&std::fs::read_to_string(path)?),
         _ => return Err("bench-lm 需要 --corpus 檔案 或 --history 其中一個".into()),
     };
@@ -721,7 +725,7 @@ fn bench_lm(ime: &Ime, args: &[String]) -> CliResult<ExitCode> {
         };
         nats += f64::from(-lp);
         chars += s.chars().count();
-        rows.push_str(&format!("b\t{i}\t{:.4}\n", -lp));
+        rows.push_str(&format!("b\t{id_prefix}{i}\t{:.4}\n", -lp));
     }
 
     let (mut n, mut top1, mut recip, mut margin) = (0usize, 0usize, 0.0f64, 0.0f64);
@@ -746,7 +750,10 @@ fn bench_lm(ime: &Ime, args: &[String]) -> CliResult<ExitCode> {
             let slot = &mut by_len[usize::from(case.word_chars > 1)];
             slot.0 += 1;
             slot.1 += usize::from(o.rank == 0);
-            rows.push_str(&format!("h\t{i}.{k}\t{}\n", u8::from(o.rank == 0)));
+            rows.push_str(&format!(
+                "h\t{id_prefix}{i}.{k}\t{}\n",
+                u8::from(o.rank == 0)
+            ));
         }
     }
     if n == 0 {

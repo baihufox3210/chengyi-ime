@@ -113,7 +113,7 @@ pub(super) fn replay(ime: &Ime, opts: ReplayOpts) -> CliResult<ExitCode> {
     if llm && !cfg!(feature = "llama") {
         return Err("--llm 需要以 llama 功能編譯：cargo run -p ime-cli --features llama".into());
     }
-    let events = open_history()?.events()?;
+    let (history_id, events) = open_history()?.events_with_id()?;
     let readings = ime.lex.word_readings();
     let mut typist = Typist::new(ime, llm)?;
     let mut plain = Typist::new(ime, false)?;
@@ -123,7 +123,7 @@ pub(super) fn replay(ime: &Ime, opts: ReplayOpts) -> CliResult<ExitCode> {
     let (mut chars, mut right) = (0usize, 0usize);
     let mut last: HashMap<String, (u64, String)> = HashMap::new();
 
-    for (ts, ev) in events {
+    for (event_idx, (ts, ev)) in events.into_iter().enumerate() {
         let HistoryEvent::Committed { program, words } = ev else {
             continue;
         };
@@ -147,7 +147,10 @@ pub(super) fn replay(ime: &Ime, opts: ReplayOpts) -> CliResult<ExitCode> {
             broken += usize::from(base == want && got != want);
         }
         total += 1;
-        outcomes.push_str(if got == want { "1\n" } else { "0\n" });
+        outcomes.push_str(&format!(
+            "{history_id}:{event_idx}\t{}\n",
+            u8::from(got == want)
+        ));
         chars += want.chars().count();
         right += want
             .chars()

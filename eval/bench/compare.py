@@ -9,13 +9,22 @@ def read(name, fname, kind):
     path = ROOT / name / fname
     if not path.is_file():
         return None
-    out = []
-    for line in path.read_text().splitlines():
+    out = {}
+    for n, line in enumerate(path.read_text().splitlines()):
         parts = line.split("\t")
-        if len(parts) == 1:
-            out.append(float(parts[0]))
+        if kind is None:
+            if len(parts) == 1:
+                # Unkeyed legacy rows contribute to totals only.
+                key, value = (name, n), parts[0]
+            else:
+                key, value = parts
         elif parts[0] == kind:
-            out.append((parts[1], float(parts[2])))
+            _, key, value = parts
+        else:
+            continue
+        out[key] = float(value)
+    if any(isinstance(key, tuple) for key in out):
+        print(f"  {name} 舊版重打資料沒有句 ID，只計總分，不做配對")
     return out
 
 
@@ -41,31 +50,15 @@ def mcnemar(a, b):
     return only_a, only_b, min(1.0, 2 * p)
 
 
-def flags(name, fname, kind):
-    rows = read(name, fname, kind)
-    if rows is None:
-        return None
-    if kind is None:
-        return {str(i): v for i, v in enumerate(rows)}
-    return dict(rows)
-
-
-def bpc(name, fname):
-    rows = read(name, fname, "b")
-    if rows is None:
-        return None
-    return {i: v for i, v in rows}
-
-
 def ghost(name):
     path = ROOT / name / "ghost.tsv"
     if not path.is_file():
         return None
     out = {}
     for n, line in enumerate(path.read_text().splitlines()):
-        f = list(map(int, line.split("\t")))
-        # 新格式：句 ID、省鍵、總鍵；舊格式只有省鍵、總鍵，以行號當 ID
-        out[str(f[0]) if len(f) == 3 else str(n)] = tuple(f[-2:])
+        fields = line.split("\t")
+        key = fields[0] if len(fields) == 3 else (name, n)
+        out[key] = tuple(map(int, fields[-2:]))
     return out
 
 
@@ -85,7 +78,7 @@ def main():
     ]
     print(f"基準：{base}（差值 = 對照 − 基準；p 為配對 McNemar 精確檢定）\n")
     for label, fname, kind in sets:
-        series = {n: flags(n, fname, kind) for n in names}
+        series = {n: read(n, fname, kind) for n in names}
         have = {n: s for n, s in series.items() if s}
         if base not in have:
             continue
@@ -113,7 +106,7 @@ def main():
     for label, fname in [(f"{s} 每字位元數", f"{s}.tsv") for s in stems] + [
         ("輸入紀錄每字位元數", "history.tsv")
     ]:
-        vals = {n: bpc(n, fname) for n in names}
+        vals = {n: read(n, fname, "b") for n in names}
         if not vals[base]:
             continue
         print(f"## {label}：逐句 nats 的平均差（對照 − 基準），負值表示對照較好")
@@ -153,4 +146,5 @@ def main():
         print()
 
 
-main()
+if __name__ == "__main__":
+    main()

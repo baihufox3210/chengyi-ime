@@ -867,6 +867,22 @@ fn forgetting_overlapping_phrases_also_removes_reverted_corrections() {
 }
 
 #[test]
+fn replay_identity_tracks_rewrites_but_not_appends() {
+    let dir = TempDir::new();
+    let mut store = open(&dir);
+    let (id, events) = store.events_with_id().unwrap();
+    assert_eq!(id.len(), 64);
+    assert!(id.bytes().all(|b| b.is_ascii_hexdigit()));
+    assert!(events.is_empty());
+    store.append(&chosen("kate", "敢")).unwrap();
+    let (after_append, events) = store.events_with_id().unwrap();
+    assert_eq!(id, after_append);
+    assert_eq!(events, store.events().unwrap());
+    store.rewrite(events).unwrap();
+    assert_ne!(id, store.events_with_id().unwrap().0);
+}
+
+#[test]
 fn oversized_forget_keeps_the_original_records_readable() {
     let dir = TempDir::new();
     let mut store = open(&dir);
