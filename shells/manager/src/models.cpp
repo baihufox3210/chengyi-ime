@@ -1,6 +1,6 @@
 #include "models.h"
 #include "modeldownload.h"
-#include <QFile>
+#include <optional>
 
 #include <QDesktopServices>
 #include <QDir>
@@ -19,11 +19,6 @@ constexpr auto kRepoDi = "https://huggingface.co/baihufox/chengyi-di/resolve/"
                          "2be7348f6615f973af769b45f7f85d08d032c78f/";
 constexpr auto kRepoLan = "https://huggingface.co/baihufox/chengyi-lan/resolve/"
                           "63ba3b4a1c76da3fdd767452b6083ceb09a027ac/";
-
-QString canonical(const QString &path) {
-    const QString c = QFileInfo(path).canonicalFilePath();
-    return c.isEmpty() ? path : c;
-}
 
 }
 
@@ -64,7 +59,7 @@ static const CatalogItem *byFile(const QString &file) {
 }
 
 Models::Models(const char *endpoint, QObject *parent)
-    : QObject(parent), client_(ime_client_new(endpoint)) {
+    : QObject(parent), channel_(endpoint) {
     poller_.setInterval(500);
     connect(&poller_, &QTimer::timeout, this, &Models::poll);
 }
@@ -74,34 +69,67 @@ Models::~Models() {
         reply_->disconnect(this);
         reply_->abort();
     }
-    ime_client_free(client_);
-}
-
-void Models::onStatus(void *user, const char *path, uint32_t state, const char *device,
-                      const char *error, int locked) {
-    auto *self = static_cast<Models *>(user);
-    self->activePath_ = QString::fromUtf8(path);
-    self->state_ = static_cast<int>(state);
-    self->device_ = QString::fromUtf8(device);
-    self->error_ = QString::fromUtf8(error);
-    self->locked_ = locked != 0;
 }
 
 void Models::refresh() {
     poll();
-    scan();
 }
 
 void Models::poll() {
+    request(Action::Poll);
+}
+
+void Models::use(const QString &path) {
+    request(Action::Use, path);
+}
+
+void Models::remove(const QString &path) {
+    request(Action::Remove, path);
+}
+
+void Models::request(Action action, const QString &path) {
+    if (pending()) return;
+    struct Result {
+        std::optional<ModelStatus> status;
+        QString failure;
+    };
+    channel_.run(this, [action, path, dir = userDir()](ImeClient *client) {
+        Result r;
+        // Serialize the fresh status check and deletion against other managers'
+        // switches. When the daemon is still loading, neither model is removable.
+        std::optional<ModelChangeLock> lock;
+        if (action != Action::Poll) {
+            lock.emplace(dir);
+            if (!lock->locked()) {
+                r.failure = QStringLiteral("無法鎖定模型資料夾，請稍後再試或檢查寫入權限");
+                return r;
+            }
+        }
+        if (action == Action::Use && !ime_admin_set_model(client, path.toUtf8().constData()))
+            r.failure = QString::fromUtf8(ime_admin_error(client));
+        r.status = ModelStatus::read(client);
+        if (action == Action::Remove)
+            r.failure = r.status->removeLocal(path, dir);
+        return r;
+    }, [this, action, path](Result r) {
+        if (r.status) applyStatus(*r.status);
+        emit pendingChanged();
+        if (!r.failure.isEmpty()) emit failed(r.failure);
+        else if (action == Action::Remove)
+            emit notice(QStringLiteral("已刪除 %1").arg(QFileInfo(path).fileName()));
+    });
+    emit pendingChanged();
+}
+
+void Models::applyStatus(const ModelStatus &status) {
     const int before = state_;
     const QString oldError = error_;
-    connected_ = ime_admin_model_status(client_, onStatus, this) != 0;
-    if (!connected_) {
-        state_ = IME_MODEL_DISABLED;
-        activePath_.clear();
-        device_.clear();
-        error_.clear();
-    }
+    connected_ = status.connected;
+    state_ = status.state;
+    activePath_ = status.path;
+    device_ = status.device;
+    error_ = status.error;
+    locked_ = status.locked;
     if (state_ == IME_MODEL_LOADING) {
         if (!poller_.isActive()) poller_.start();
     } else {
@@ -111,9 +139,9 @@ void Models::poll() {
                 emit failed(error_);
             else if (state_ == IME_MODEL_READY)
                 emit notice(QStringLiteral("已切換到「%1」").arg(activeName()));
-            scan();
         }
     }
+    scan();
     emit statusChanged();
 }
 
@@ -172,35 +200,6 @@ void Models::scan() {
     local_ = local;
     catalog_ = catalog;
     emit listChanged();
-}
-
-bool Models::use(const QString &path) {
-    const QByteArray utf8 = path.toUtf8();
-    if (!ime_admin_set_model(client_, utf8.constData())) {
-        emit failed(QString::fromUtf8(ime_admin_error(client_)));
-        return false;
-    }
-    poll();
-    return true;
-}
-
-bool Models::remove(const QString &path) {
-    const QFileInfo info(path);
-    if (canonical(info.absolutePath()) != canonical(userDir())) {
-        emit failed(QStringLiteral("只能刪除個人資料夾裡的模型"));
-        return false;
-    }
-    if (!activePath_.isEmpty() && canonical(path) == canonical(activePath_)) {
-        emit failed(QStringLiteral("正在使用的模型不能刪除，請先切換到其他模型"));
-        return false;
-    }
-    if (!QFile::remove(path)) {
-        emit failed(QStringLiteral("無法刪除 %1").arg(info.fileName()));
-        return false;
-    }
-    emit notice(QStringLiteral("已刪除 %1").arg(info.fileName()));
-    scan();
-    return true;
 }
 
 void Models::download(const QString &file) {

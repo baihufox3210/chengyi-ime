@@ -9,9 +9,8 @@
 #include <QVariantList>
 #include <QtQml/qqmlregistration.h>
 
-extern "C" {
-#include "ime_client.h"
-}
+#include "adminchannel.h"
+#include "modelstatus.h"
 
 class QNetworkReply;
 class ModelDownload;
@@ -20,6 +19,7 @@ class Models : public QObject {
     Q_OBJECT
     QML_ELEMENT
     QML_UNCREATABLE("Provided by the manager")
+    Q_PROPERTY(bool pending READ pending NOTIFY pendingChanged)
     Q_PROPERTY(bool connected READ connected NOTIFY statusChanged)
     Q_PROPERTY(int state READ state NOTIFY statusChanged)
     Q_PROPERTY(QString activePath READ activePath NOTIFY statusChanged)
@@ -36,6 +36,7 @@ public:
     explicit Models(const char *endpoint = nullptr, QObject *parent = nullptr);
     ~Models() override;
 
+    bool pending() const { return channel_.busy(); }
     bool connected() const { return connected_; }
     int state() const { return state_; }
     QString activePath() const { return activePath_; }
@@ -49,13 +50,14 @@ public:
     double progress() const { return progress_; }
 
     Q_INVOKABLE void refresh();
-    Q_INVOKABLE bool use(const QString &path);
-    Q_INVOKABLE bool remove(const QString &path);
+    Q_INVOKABLE void use(const QString &path);
+    Q_INVOKABLE void remove(const QString &path);
     Q_INVOKABLE void download(const QString &file);
     Q_INVOKABLE void cancelDownload();
     Q_INVOKABLE void openFolder();
 
 signals:
+    void pendingChanged();
     void statusChanged();
     void listChanged();
     void downloadChanged();
@@ -63,15 +65,16 @@ signals:
     void notice(const QString &message);
 
 private:
-    static void onStatus(void *user, const char *path, uint32_t state, const char *device,
-                         const char *error, int locked);
+    void applyStatus(const ModelStatus &status);
+    enum class Action { Poll, Use, Remove };
+    void request(Action action, const QString &path = {});
     void poll();
     void scan();
     QString userDir() const;
     void finishDownload();
     void stopDownload();
 
-    ImeClient *client_ = nullptr;
+    AdminChannel channel_;
     QTimer poller_;
     bool connected_ = false;
     int state_ = IME_MODEL_DISABLED;

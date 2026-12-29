@@ -39,11 +39,7 @@ void collectPlugin(void *user, const char *name, const char *description, uint32
 }
 
 Backend::Backend(const char *endpoint, QObject *parent)
-    : QObject(parent), client_(ime_client_new(endpoint)) {}
-
-Backend::~Backend() {
-    ime_client_free(client_);
-}
+    : QObject(parent), wordsChannel_(endpoint), pluginsChannel_(endpoint) {}
 
 void Backend::setCandidateTheme(const QString &mode) {
     const bool followSystem = mode == QLatin1String("system");
@@ -78,21 +74,46 @@ void Backend::applyColorScheme(const QString &mode) {
 }
 
 void Backend::refresh() {
-    QVariantList list;
-    uint32_t total = 0;
-    const bool ok = ime_admin_list(client_, collect, &list, &total) != 0;
-    connected_ = ok;
-    words_ = ok ? list : QVariantList{};
-    total_ = ok ? static_cast<int>(total) : 0;
-    emit wordsChanged();
-    if (!ok) emit failed(QString::fromUtf8(ime_admin_error(client_)));
+    if (busy()) return;
+    struct Result {
+        QVariantList list;
+        uint32_t total = 0;
+        bool ok = false;
+        QString error;
+    };
+    wordsChannel_.run(this, [](ImeClient *client) {
+        Result r;
+        r.ok = ime_admin_list(client, collect, &r.list, &r.total) != 0;
+        if (!r.ok) r.error = QString::fromUtf8(ime_admin_error(client));
+        return r;
+    }, [this](Result r) {
+        connected_ = r.ok;
+        words_ = r.ok ? std::move(r.list) : QVariantList{};
+        total_ = r.ok ? static_cast<int>(r.total) : 0;
+        emit wordsChanged();
+        emit busyChanged();
+        if (!r.ok) emit failed(r.error);
+    });
+    emit busyChanged();
 }
 
 void Backend::refreshPlugins() {
-    plugins_.clear();
-    pluginsAvailable_ = ime_admin_list_plugins(client_, collectPlugin, &plugins_) != 0;
-    pluginsError_ = pluginsAvailable_ ? QString() : QString::fromUtf8(ime_admin_error(client_));
-    emit pluginsChanged();
+    struct Result {
+        QVariantList list;
+        bool ok = false;
+        QString error;
+    };
+    pluginsChannel_.run(this, [](ImeClient *client) {
+        Result r;
+        r.ok = ime_admin_list_plugins(client, collectPlugin, &r.list) != 0;
+        if (!r.ok) r.error = QString::fromUtf8(ime_admin_error(client));
+        return r;
+    }, [this](Result r) {
+        plugins_ = std::move(r.list);
+        pluginsAvailable_ = r.ok;
+        pluginsError_ = r.error;
+        emit pluginsChanged();
+    });
 }
 
 void Backend::openPluginFolder() {
@@ -103,27 +124,38 @@ void Backend::openPluginFolder() {
     }
 }
 
-bool Backend::finish(int ok, bool reload) {
-    if (!ok) {
-        emit failed(QString::fromUtf8(ime_admin_error(client_)));
-        return false;
-    }
-    if (reload) refresh();
-    return true;
+void Backend::updateWords(std::function<int(ImeClient *)> operation, std::function<void()> onSuccess) {
+    if (busy()) return;
+    wordsChannel_.run(this, [operation](ImeClient *client) {
+        return operation(client) ? QString() : QString::fromUtf8(ime_admin_error(client));
+    }, [this, onSuccess](const QString &error) {
+        if (!error.isNull()) {
+            emit busyChanged();
+            emit failed(error);
+            return;
+        }
+        onSuccess();
+        refresh();
+    });
+    emit busyChanged();
 }
 
-bool Backend::addWord(const QString &zhuyin, const QString &text) {
-    return finish(ime_admin_add(client_, zhuyin.toUtf8().constData(), text.toUtf8().constData()), true);
+void Backend::addWord(const QString &zhuyin, const QString &text) {
+    updateWords([zhuyin, text](ImeClient *client) {
+        return ime_admin_add(client, zhuyin.toUtf8().constData(), text.toUtf8().constData());
+    }, [this, zhuyin, text] { emit wordAdded(zhuyin, text); });
 }
 
-bool Backend::forgetWord(const QString &text) {
-    return finish(ime_admin_forget(client_, text.toUtf8().constData()), true);
+void Backend::forgetWord(const QString &text) {
+    updateWords([text](ImeClient *client) {
+        return ime_admin_forget(client, text.toUtf8().constData());
+    }, [this, text] { emit notice(QStringLiteral("已忘記「%1」").arg(text)); });
 }
 
-bool Backend::forgetLearned() {
-    return finish(ime_admin_forget_learned(client_), true);
+void Backend::forgetLearned() {
+    updateWords(ime_admin_forget_learned, [this] { emit notice(QStringLiteral("已清除所有已學到的詞")); });
 }
 
-bool Backend::clearHistory() {
-    return finish(ime_admin_clear_history(client_), true);
+void Backend::clearHistory() {
+    updateWords(ime_admin_clear_history, [this] { emit notice(QStringLiteral("已清除全部輸入紀錄")); });
 }

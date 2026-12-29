@@ -7,7 +7,7 @@ set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_AUTOMOC ON)
 include(GNUInstallDirs)
 
-find_package(Qt6 6.5 REQUIRED COMPONENTS Core DBus Gui Network Qml Quick QuickControls2)
+find_package(Qt6 6.5 REQUIRED COMPONENTS Core Concurrent DBus Gui Network Qml Quick QuickControls2)
 find_program(CARGO cargo REQUIRED)
 
 get_filename_component(REPO_ROOT "${CMAKE_CURRENT_SOURCE_DIR}/../.." ABSOLUTE)
@@ -65,7 +65,7 @@ qt_add_qml_module(chengyi-ime-manager
     qml/TestPage.qml)
 
 target_link_libraries(chengyi-ime-manager PRIVATE
-  Qt6::Core Qt6::DBus Qt6::Gui Qt6::Network Qt6::Qml Qt6::Quick Qt6::QuickControls2
+  Qt6::Core Qt6::Concurrent Qt6::DBus Qt6::Gui Qt6::Network Qt6::Qml Qt6::Quick Qt6::QuickControls2
   "${FFI_LIB}" pthread dl m)
 
 install(TARGETS chengyi-ime-manager RUNTIME DESTINATION "${CMAKE_INSTALL_BINDIR}")
@@ -73,6 +73,11 @@ install(FILES chengyi-ime-manager.desktop DESTINATION "${CMAKE_INSTALL_DATADIR}/
 
 if(BUILD_TESTING)
   enable_testing()
+  add_executable(test-admin tests/admin.cpp)
+  add_dependencies(test-admin ime_client_ffi_manager)
+  target_include_directories(test-admin PRIVATE src "${REPO_ROOT}/shells/fcitx5/src")
+  target_link_libraries(test-admin PRIVATE Qt6::Core Qt6::Concurrent "${FFI_LIB}" pthread dl m)
+  add_test(NAME admin COMMAND test-admin)
   add_executable(test-textedit tests/textedit.cpp)
   target_include_directories(test-textedit PRIVATE src)
   target_link_libraries(test-textedit PRIVATE Qt6::Core)

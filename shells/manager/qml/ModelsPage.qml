@@ -12,7 +12,7 @@ Item {
     signal notify(string message)
     signal failure(string message)
 
-    readonly property bool busy: models.state === 1
+    readonly property bool busy: models.pending || models.state === 1
     readonly property bool canSwitch: models.connected && !models.locked && models.state !== 0 && !busy
     readonly property bool downloading: models.downloading.length > 0
 
@@ -258,6 +258,7 @@ Item {
                                 }
                                 Btn {
                                     visible: !localRow.modelData.system && !localRow.modelData.active
+                                    enabled: root.models.connected && !root.busy
                                     iconName: "trash"
                                     tone: "danger"
                                     implicitHeight: 30

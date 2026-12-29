@@ -21,11 +21,18 @@ Item {
             wordField.forceActiveFocus()
             return
         }
-        if (backend.addWord(zhuyinField.text, text)) {
+        if (!backend.busy && backend.connected) backend.addWord(zhuyinField.text, text)
+    }
+
+    Connections {
+        target: root.backend
+        function onNotice(message) { root.notify(message) }
+        function onWordAdded(zhuyin, text) {
             root.notify("已新增「" + text + "」")
+            if (wordField.text.trim() !== text || zhuyinField.text !== zhuyin || wordField.composing) return
             wordField.clear()
             zhuyinField.clear()
-            wordField.forceActiveFocus()
+            if (root.visible) wordField.forceActiveFocus()
         }
     }
 
@@ -82,7 +89,7 @@ Item {
                         iconName: "plus"
                         tone: "primary"
                         implicitHeight: Theme.controlHeight + 2
-                        enabled: root.backend.connected && wordField.text.trim().length > 0
+                        enabled: !root.backend.busy && root.backend.connected && wordField.text.trim().length > 0
                         onClicked: root.submit()
                     }
                 }
@@ -131,6 +138,7 @@ Item {
                 iconName: "refresh"
                 implicitHeight: 30
                 ToolTip.text: "重新整理"
+                enabled: !root.backend.busy
                 onClicked: root.backend.refresh()
             }
         }
@@ -217,8 +225,8 @@ Item {
                             text: "忘記"
                             tone: "ghost"
                             implicitHeight: 30
-                            onClicked: if (root.backend.forgetWord(row.modelData.text))
-                                root.notify("已忘記「" + row.modelData.text + "」")
+                            enabled: !root.backend.busy
+                            onClicked: root.backend.forgetWord(row.modelData.text)
                         }
                     }
 
@@ -257,7 +265,7 @@ Item {
                 Text {
                     Layout.alignment: Qt.AlignHCenter
                     Layout.topMargin: 14
-                    text: root.backend.connected ? "還沒有詞彙" : "無法連線到輸入法服務"
+                    text: root.backend.busy ? "讀取中…" : root.backend.connected ? "還沒有詞彙" : "無法連線到輸入法服務"
                     color: Theme.text
                     font.pixelSize: Theme.sizeHeading
                     font.weight: Font.DemiBold
@@ -266,6 +274,7 @@ Item {
                     Layout.fillWidth: true
                     Layout.topMargin: 6
                     horizontalAlignment: Text.AlignHCenter
+                    visible: !root.backend.busy
                     text: root.backend.connected ? "在上方新增，或打字時選字組成新詞，就會出現在這裡。"
                                             : "確認 chengyi-ime-daemon 已啟動後，再按上方的重新整理按鈕。"
                     color: Theme.textDim
@@ -285,7 +294,7 @@ Item {
             Btn {
                 text: "清除所有已學到的詞"
                 tone: "ghost"
-                enabled: root.backend.total > 0
+                enabled: !root.backend.busy && root.backend.total > 0
                 onClicked: learnedDialog.open()
             }
             Item { Layout.fillWidth: true }
@@ -293,7 +302,7 @@ Item {
                 text: "清除全部輸入紀錄"
                 iconName: "trash"
                 tone: "danger"
-                enabled: root.backend.connected
+                enabled: !root.backend.busy && root.backend.connected
                 onClicked: historyDialog.open()
             }
         }
@@ -306,7 +315,7 @@ Item {
         title: "清除所有已學到的詞？"
         message: "自動學到的詞和手動新增的詞都會被刪除。選字頻率與詞組搭配不受影響。"
         confirmText: "清除"
-        onConfirmed: if (root.backend.forgetLearned()) root.notify("已清除所有已學到的詞")
+        onConfirmed: root.backend.forgetLearned()
     }
 
     ConfirmDialog {
@@ -314,6 +323,6 @@ Item {
         title: "清除全部輸入紀錄？"
         message: "選字頻率、詞組搭配、已學到的詞與手動新增的詞都會被刪除，無法復原。"
         confirmText: "全部清除"
-        onConfirmed: if (root.backend.clearHistory()) root.notify("已清除全部輸入紀錄")
+        onConfirmed: root.backend.clearHistory()
     }
 }
