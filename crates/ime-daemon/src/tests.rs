@@ -25,6 +25,9 @@ fn parses_flags_and_values() {
         "0",
         "--llm-idle",
         "60",
+        "--check",
+        "--endpoint",
+        "test.sock",
         "--no-history",
     ])
     .unwrap()
@@ -34,6 +37,8 @@ fn parses_flags_and_values() {
     assert_eq!(a.llm_threads, Some(4));
     assert_eq!(a.gpu_layers, Some(0));
     assert_eq!(a.llm_idle, Some(60));
+    assert_eq!(a.endpoint.as_deref(), Some("test.sock"));
+    assert!(a.check);
     assert!(a.no_history && !a.no_llm);
     assert_eq!(args(&["--help"]), Ok(None));
 }
@@ -120,6 +125,25 @@ fn refuses_to_steal_a_live_endpoint() {
         io::ErrorKind::AddrInUse
     );
     std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn service_check_requires_a_live_protocol_reply() {
+    let dir = TempDir::new();
+    let endpoint = dir.0.join("daemon.sock").to_string_lossy().into_owned();
+    let (listener, _instance_lock) = transport::bind_exclusive(&endpoint).unwrap();
+    let (shared, _worker) = shared();
+    let server = thread::spawn(move || {
+        let (stream, _) = listener.accept().unwrap();
+        assert_eq!(
+            serve(&shared, stream).unwrap_err().kind(),
+            io::ErrorKind::UnexpectedEof
+        );
+    });
+
+    check_service(Some(endpoint.clone())).unwrap();
+    server.join().unwrap();
+    assert!(check_service(Some(endpoint)).is_err());
 }
 
 fn shared() -> (Arc<Shared>, PredictorWorker) {

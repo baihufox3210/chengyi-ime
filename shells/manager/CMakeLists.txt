@@ -81,6 +81,7 @@ install(FILES chengyi-ime-manager.desktop DESTINATION "${CMAKE_INSTALL_DATADIR}/
 if(BUILD_TESTING)
   enable_testing()
   add_test(NAME updater COMMAND bash "${CMAKE_CURRENT_SOURCE_DIR}/tests/update.sh" "${CMAKE_CURRENT_SOURCE_DIR}/update.sh")
+  add_test(NAME reload-session COMMAND bash "${REPO_ROOT}/dist/fcitx5/tests/reload-session.sh")
   add_executable(test-admin tests/admin.cpp)
   add_dependencies(test-admin ime_client_ffi_manager)
   target_include_directories(test-admin PRIVATE src "${REPO_ROOT}/shells/fcitx5/src")

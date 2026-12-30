@@ -67,6 +67,7 @@ const USAGE: &str = "\
   --llm-idle SECS     閒置多少秒後卸載語言模型以釋放記憶體，打字時自動重新載入
                       （預設 300，0 為不卸載）
   --endpoint PATH     IPC 位址
+  --check             檢查指定（或預設）IPC 位址的背景服務是否就緒
   --no-llm            停用語言模型
   --no-history        停用輸入紀錄
   --no-harden         不關閉 core dump 與 ptrace（方便除錯）
@@ -95,6 +96,7 @@ struct Args {
     gpu_layers: Option<u32>,
     llm_idle: Option<u64>,
     endpoint: Option<String>,
+    check: bool,
     no_llm: bool,
     no_history: bool,
     no_harden: bool,
@@ -120,6 +122,7 @@ fn parse_args(args: impl IntoIterator<Item = String>) -> Result<Option<Args>, St
             "--english" => a.english = Some(value()?.into()),
             "--model" => a.model = Some(value()?.into()),
             "--endpoint" => a.endpoint = Some(value()?),
+            "--check" => a.check = true,
             "--llm-threads" => {
                 let v = value()?;
                 a.llm_threads = Some(
@@ -1197,6 +1200,30 @@ fn plugin_catalog(loaded: Vec<ime_plugin::LoadedPlugin>) -> AdminReply {
     reply
 }
 
+fn check_service(endpoint: Option<String>) -> io::Result<()> {
+    let endpoint = endpoint.unwrap_or_else(paths::ipc_endpoint);
+    let mut stream = transport::connect(&endpoint)?;
+    stream.set_read_timeout(Some(WRITE_TIMEOUT))?;
+    stream.set_write_timeout(Some(WRITE_TIMEOUT))?;
+    write_frame(
+        &mut stream,
+        &Frame::Admin {
+            id: 1,
+            req: AdminReq::ModelStatus,
+        },
+    )?;
+    match read_frame(&mut stream)? {
+        Frame::AdminReply {
+            id: 1,
+            reply: AdminReply::Model(_),
+        } => Ok(()),
+        _ => Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "未收到澄意注音背景服務的狀態回覆",
+        )),
+    }
+}
+
 fn main() -> ExitCode {
     let args = match parse_args(std::env::args().skip(1)) {
         Ok(Some(a)) => a,
@@ -1209,7 +1236,12 @@ fn main() -> ExitCode {
             return ExitCode::from(2);
         }
     };
-    match run(args) {
+    let result = if args.check {
+        check_service(args.endpoint)
+    } else {
+        run(args)
+    };
+    match result {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
             log!("{e}");
