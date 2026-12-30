@@ -18,6 +18,8 @@ pub type LoadError = Box<dyn std::error::Error + Send + Sync>;
 
 const MIN_CTX: u32 = 64;
 const TOKENS_PER_CHAR: usize = 4;
+const TOKEN_CACHE_ENTRIES: usize = 64;
+const TOKEN_CACHE_MAX_TEXT_BYTES: usize = 4096;
 // Bound CPU graph scratch and the dense logits of a short right-context
 // batch separately. llama.cpp reserves output rows for the entire decode.
 const CPU_BATCH: usize = 32;
@@ -202,6 +204,7 @@ pub struct LlamaModel {
     n_ctx: usize,
     on_gpu: bool,
     device: String,
+    token_cache: HashMap<String, Arc<[LlamaToken]>>,
     pieces: Option<TokenPieces>,
     prefix_sets: HashMap<LlamaToken, Arc<[LlamaToken]>>,
 }
@@ -245,6 +248,7 @@ impl LlamaModel {
             n_ctx: n_ctx as usize,
             on_gpu: gpu.is_some(),
             device: gpu.unwrap_or_else(|| "CPU".into()),
+            token_cache: HashMap::new(),
             pieces: None,
             prefix_sets: HashMap::new(),
         })
@@ -263,6 +267,22 @@ impl LlamaModel {
                 return None;
             }
             tokens.push(bos);
+        }
+        Some(tokens)
+    }
+
+    fn cached_tokens(&mut self, text: &str) -> Option<Arc<[LlamaToken]>> {
+        // Tokenize the complete text so merges across edit boundaries are preserved.
+        if let Some(tokens) = self.token_cache.get(text) {
+            return Some(Arc::clone(tokens));
+        }
+        let tokens: Arc<_> = self.prefix_tokens(text)?.into();
+        if text.len() <= TOKEN_CACHE_MAX_TEXT_BYTES {
+            if self.token_cache.len() >= TOKEN_CACHE_ENTRIES {
+                self.token_cache.clear();
+            }
+            self.token_cache
+                .insert(text.to_owned(), Arc::clone(&tokens));
         }
         Some(tokens)
     }
@@ -300,6 +320,7 @@ impl LlamaModel {
         self.cached.clear();
         self.last_logits.clear();
         self.last_lse = None;
+        self.token_cache.clear();
     }
 
     fn clear_seq(&mut self, seq: i32) -> bool {
@@ -369,7 +390,7 @@ impl LlamaModel {
         &mut self,
         start: usize,
         items: &[usize],
-        tails: &[Vec<LlamaToken>],
+        tails: &[&[LlamaToken]],
         sets: &[Arc<[LlamaToken]>],
         scores: &mut [f32],
         stop: &dyn Fn() -> bool,
@@ -470,7 +491,7 @@ impl LlamaModel {
         &mut self,
         start: usize,
         items: &[usize],
-        tails: &[Vec<LlamaToken>],
+        tails: &[&[LlamaToken]],
         sets: &[Arc<[LlamaToken]>],
         scores: &mut [f32],
         stop: &dyn Fn() -> bool,
@@ -525,29 +546,33 @@ impl LlamaModel {
         if stop() {
             return None;
         }
-        let prefix = self.prefix_tokens(context)?;
+        let prefix = self.cached_tokens(context)?;
         if right.is_empty() && candidates.iter().all(String::is_empty) {
             self.sync_main(&prefix)?;
             return (!stop()).then(|| vec![0.0; candidates.len()]);
         }
         let mut text = context.to_owned();
-        let mut tails: Vec<Vec<LlamaToken>> = candidates
+        let joints: Vec<Arc<[LlamaToken]>> = candidates
             .iter()
             .map(|c| {
                 if c.is_empty() && right.is_empty() {
-                    return Some(prefix.clone());
+                    return Some(Arc::clone(&prefix));
                 }
                 text.truncate(context.len());
                 text.push_str(c);
                 text.push_str(right);
-                let mut joint = self.prefix_tokens(&text)?;
+                let joint = self.cached_tokens(&text)?;
                 if prefix.first() != joint.first() && prefix.len() == 1 {
-                    joint.insert(0, prefix[0]);
+                    return Some(
+                        std::iter::once(prefix[0])
+                            .chain(joint.iter().copied())
+                            .collect(),
+                    );
                 }
                 Some(joint)
             })
             .collect::<Option<_>>()?;
-        let keep = tails
+        let keep = joints
             .iter()
             .map(|j| common_prefix(&prefix, j))
             .min()
@@ -555,14 +580,12 @@ impl LlamaModel {
             .max(1)
             .min(prefix.len());
         let base = &prefix[..keep];
-        if tails.iter().any(|j| !j.starts_with(base)) {
+        if joints.iter().any(|j| !j.starts_with(base)) {
             return None;
         }
         self.sync_main(base)?;
         let start = keep;
-        for tail in &mut tails {
-            tail.drain(..keep);
-        }
+        let tails: Vec<_> = joints.iter().map(|joint| &joint[keep..]).collect();
         let sets: Vec<Arc<[LlamaToken]>> = tails
             .iter()
             .map(|t| t.last().map(|&l| self.last_set(l)).unwrap_or_default())
@@ -714,7 +737,7 @@ impl LanguageModel for LlamaModel {
         if max_chars == 0 || stop() {
             return None;
         }
-        let tokens = self.prefix_tokens(text)?;
+        let tokens = self.cached_tokens(text)?;
         if tokens.len() > self.n_ctx {
             return None;
         }

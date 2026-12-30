@@ -117,6 +117,42 @@ fn cached_scores_match_fresh_scores() {
 
 #[test]
 #[ignore = "需要 IME_LLAMA_MODEL 指向 GGUF 模型檔"]
+fn joint_word_checks_reuse_tokens_but_score_their_own_batch() {
+    let mut m = real_model();
+    let context = "昨天下了一整天的雨，";
+    let right = "適合出去走走。";
+    let initial = strings(&[
+        "今天天汽很好",
+        "今天天氣真好",
+        "今天天氣很好",
+        "今天添氣很好",
+    ]);
+    let checks = strings(&["今天天氣很好", "今天天汽真好", "今天天氣真好"]);
+    m.score_candidates(context, &initial, right, &|| false)
+        .unwrap();
+    let winner = format!("{context}{}{right}", checks[0]);
+    let winner_tokens = Arc::clone(&m.token_cache[&winner]);
+    let before = m.token_cache.len();
+
+    let got = m
+        .score_candidates(context, &checks, right, &|| false)
+        .unwrap();
+    assert_eq!(m.token_cache.len(), before + 1);
+    assert!(Arc::ptr_eq(&m.token_cache[&winner], &winner_tokens));
+    assert!(
+        m.score_candidates(context, &checks, right, &|| true)
+            .is_none()
+    );
+
+    m.token_cache.clear();
+    let uncached = m
+        .score_candidates(context, &checks, right, &|| false)
+        .unwrap();
+    assert_eq!(got, uncached);
+}
+
+#[test]
+#[ignore = "需要 IME_LLAMA_MODEL 指向 GGUF 模型檔"]
 fn grouped_batches_keep_the_original_candidate_scores() {
     let mut cands = strings(&[
         "要準時出席活動",
