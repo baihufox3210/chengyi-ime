@@ -752,7 +752,7 @@ fn dispatch(shared: &Arc<Shared>, effects: Vec<Effect>) {
                 shared.predictor.submit_request(request, move || {
                     let shared = shared_weak.upgrade()?;
                     let snapshot = lock(&shared.engine).snapshot_llm(request)?;
-                    let prepared = snapshot.prepare();
+                    let prepared = snapshot.prepare_if_current()?;
                     lock(&shared.engine).install_llm(prepared)
                 });
             }

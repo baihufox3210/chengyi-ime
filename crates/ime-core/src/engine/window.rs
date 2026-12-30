@@ -85,7 +85,8 @@ pub(super) fn window_edits(
     lex: &dyn Lexicon,
     text: &str,
     parts: &[String],
-) -> Vec<WindowEdit> {
+    stale: &dyn Fn() -> bool,
+) -> Option<Vec<WindowEdit>> {
     let segs = &s.segments;
     let picks = s.character_picks();
     let editable = |g: &Segment| {
@@ -104,6 +105,9 @@ pub(super) fn window_edits(
     let mut out: Vec<WindowEdit> = Vec::new();
     let mut ends = Vec::with_capacity(WINDOW_SEGMENTS);
     for i in 0..segs.len() {
+        if stale() {
+            return None;
+        }
         ends.clear();
         let mut syllables = 0;
         for (j, g) in segs.iter().enumerate().take(i + WINDOW_SEGMENTS).skip(i) {
@@ -127,6 +131,9 @@ pub(super) fn window_edits(
         let prefixes = s.decoder.prefixes_with_picks(spans, lex, before, &picks);
         let (head, rest) = text.split_at(offsets[i]);
         for &(j, syllables) in &ends {
+            if stale() {
+                return None;
+            }
             let next = after_window(s, j);
             let paths = prefixes.nbest_with_penalty(syllables, WINDOW_NBEST, next, |path| {
                 if segs[i..=j]
@@ -138,6 +145,9 @@ pub(super) fn window_edits(
                     0.0
                 }
             });
+            if stale() {
+                return None;
+            }
             let (shown, tail) = rest.split_at(offsets[j + 1] - offsets[i]);
             let Some(base) = s
                 .decoder
@@ -274,6 +284,9 @@ pub(super) fn window_edits(
             }
         }
     }
+    if stale() {
+        return None;
+    }
     out.sort_by(|a, b| {
         a.disconnected
             .cmp(&b.disconnected)
@@ -281,7 +294,7 @@ pub(super) fn window_edits(
     });
     let mut seen = HashSet::new();
     out.retain(|e| seen.insert(e.text.clone()));
-    out
+    Some(out)
 }
 
 #[cfg(test)]

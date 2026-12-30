@@ -726,9 +726,11 @@ fn deferred_candidates_are_only_installed_for_the_current_composition() {
     };
     let stale = latest(&mut e);
     let old = e.snapshot_llm(stale).unwrap();
+    let prepared = e.snapshot_llm(stale).unwrap().prepare_if_current().unwrap();
     type_str(&mut e, "cl3");
     assert!(e.snapshot_llm(stale).is_none());
-    assert!(e.install_llm(old.prepare()).is_none());
+    assert!(old.prepare_if_current().is_none());
+    assert!(e.install_llm(prepared).is_none());
 
     let request = latest(&mut e);
     let job = e.snapshot_llm(request).unwrap().prepare();
@@ -745,6 +747,44 @@ fn deferred_candidates_are_only_installed_for_the_current_composition() {
     });
     assert!(e.snapshot_llm(request).is_none());
     assert!(e.install_llm(prepared).is_none());
+}
+
+#[test]
+fn clearing_composition_cancels_preparation_without_a_replacement_job() {
+    let mut e = engine();
+    type_str(&mut e, "su3");
+    let request = e
+        .take_deferred_effects()
+        .into_iter()
+        .rev()
+        .find_map(|effect| match effect {
+            Effect::PrepareLlm(request) => Some(request),
+            _ => None,
+        })
+        .unwrap();
+    let old = e.snapshot_llm(request).unwrap();
+    named(&mut e, NamedKey::Escape);
+    assert!(e.take_deferred_effects().is_empty());
+    assert!(old.prepare_if_current().is_none());
+}
+
+#[test]
+fn candidate_windows_stop_when_preparation_is_cancelled() {
+    let mut e = engine_with(LEX_SPLIT, EngineConfig::default());
+    type_str(&mut e, "su3cl3su3cl3");
+    let s = &e.ctxs[&CTX];
+    let parts: Vec<String> = s.segments.iter().map(|g| s.seg_text(g)).collect();
+    let text = parts.concat();
+    assert!(s.segments.len() > 1);
+    assert!(window_edits(s, &*e.lex, &text, &parts, &|| false).is_some());
+
+    let checks = std::cell::Cell::new(0);
+    let stale = || {
+        checks.set(checks.get() + 1);
+        checks.get() >= 3
+    };
+    assert!(window_edits(s, &*e.lex, &text, &parts, &stale).is_none());
+    assert_eq!(checks.get(), 3);
 }
 
 fn with_ghost(e: &mut Engine, ghost: &str, breaks: Vec<usize>) {

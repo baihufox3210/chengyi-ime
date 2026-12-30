@@ -20,7 +20,7 @@ use ime_protocol::{
 };
 use std::collections::HashMap;
 use std::ops::Range;
-use std::sync::Arc;
+use std::sync::{Arc, Weak};
 
 mod slide;
 mod state;
@@ -132,6 +132,7 @@ impl LlmRequest {
 
 pub struct LlmPreparation {
     request: LlmRequest,
+    current: Weak<()>,
     state: CtxState,
     lex: Arc<dyn Lexicon>,
     en: Arc<EnglishLexicon>,
@@ -142,10 +143,25 @@ pub struct LlmPreparation {
 pub struct PreparedLlm {
     job: LlmJob,
     alts: Vec<Option<Vec<WordEdit>>>,
+    current: Weak<()>,
 }
 
 impl LlmPreparation {
-    pub fn prepare(mut self) -> PreparedLlm {
+    pub fn prepare(self) -> PreparedLlm {
+        self.build(false)
+            .expect("uncancelled candidate preparation")
+    }
+
+    /// Prepare on a background thread until the engine invalidates this snapshot.
+    pub fn prepare_if_current(self) -> Option<PreparedLlm> {
+        self.build(true)
+    }
+
+    fn build(mut self, cancellable: bool) -> Option<PreparedLlm> {
+        let stale = || cancellable && self.current.strong_count() == 0;
+        if stale() {
+            return None;
+        }
         let recent = Arc::clone(&self.state.recent);
         let lex = recent.over_with_pronoun(&*self.lex, self.state.pronoun_hint);
         let mut job = Engine::make_job(
@@ -154,17 +170,22 @@ impl LlmPreparation {
             &lex,
             &self.en,
             self.max_candidates,
-        );
+            &stale,
+        )?;
         job.want_prediction = self.request.prediction && job.want_prediction;
         if job.want_prediction
             && let Some(min) = self.completion
         {
             job.completion = Engine::word_completion(&self.state, &*self.lex, min);
         }
-        PreparedLlm {
+        if stale() {
+            return None;
+        }
+        Some(PreparedLlm {
             job,
             alts: self.state.job_alts,
-        }
+            current: self.current,
+        })
     }
 }
 
@@ -344,6 +365,11 @@ impl Engine {
 
     pub fn set_llm(&mut self, on: bool) {
         self.cfg.enable_llm = on;
+        if !on {
+            for s in self.ctxs.values_mut() {
+                s.cancel_preparation();
+            }
+        }
     }
 
     pub fn llm_enabled(&self) -> bool {
@@ -390,6 +416,7 @@ impl Engine {
                 prediction: request.prediction && self.cfg.ghost_chars > 0,
                 ..request
             },
+            current: s.preparation_token(),
             state: CtxState {
                 raw: s.raw.clone(),
                 cursor: s.cursor,
@@ -414,7 +441,9 @@ impl Engine {
 
     pub fn install_llm(&mut self, prepared: PreparedLlm) -> Option<LlmJob> {
         let s = self.ctxs.get_mut(&prepared.job.ctx)?;
-        if !Self::can_apply_llm(self.cfg.enable_llm, s, prepared.job.generation) {
+        if prepared.current.strong_count() == 0
+            || !Self::can_apply_llm(self.cfg.enable_llm, s, prepared.job.generation)
+        {
             return None;
         }
         s.job_alts = prepared.alts;
@@ -500,6 +529,7 @@ impl Engine {
                 }
                 let page_size = self.cfg.page_size;
                 let s = self.state_mut(ctx);
+                s.cancel_preparation();
                 s.caps = caps;
                 s.program = program;
                 s.page_size = page_size;
@@ -582,6 +612,7 @@ impl Engine {
             && self.palettes.contains(shortcut)
         {
             let s = self.ctxs.get_mut(&ctx).unwrap();
+            s.cancel_preparation();
             s.ghost = None;
             let grid = key.mods & mods::SYMBOL_GRID != 0;
             s.cand = Some(CandMode {
@@ -938,6 +969,7 @@ impl Engine {
             items.insert(0, c);
         }
         if !items.is_empty() {
+            s.cancel_preparation();
             s.cand = Some(CandMode {
                 palette: None,
                 items,
@@ -1540,7 +1572,8 @@ impl Engine {
         lex: &dyn Lexicon,
         en: &EnglishLexicon,
         max: usize,
-    ) -> LlmJob {
+        stale: &dyn Fn() -> bool,
+    ) -> Option<LlmJob> {
         let mut candidates = vec![s.text()];
         let mut costs = vec![None];
         let mut job_alts = vec![None];
@@ -1550,9 +1583,12 @@ impl Engine {
             costs[0] = Some(0.0);
             let shown: Vec<char> = candidates[0].chars().collect();
             let mut spent = 0;
-            for e in window_edits(s, lex, &candidates[0], &parts) {
+            for e in window_edits(s, lex, &candidates[0], &parts, stale)? {
                 if candidates.len() >= max {
                     break;
+                }
+                if stale() {
+                    return None;
                 }
                 let chars: Vec<char> = e.text.chars().collect();
                 let shared = chars.iter().zip(&shown).take_while(|(a, b)| a == b).count();
@@ -1575,6 +1611,9 @@ impl Engine {
             'words: for (i, g) in s.segments.iter().enumerate().rev() {
                 if candidates.len() >= max {
                     break;
+                }
+                if stale() {
+                    return None;
                 }
                 let word = !g.text.is_empty()
                     && g.text.chars().all(|c| c.is_ascii_alphabetic() || c == '\'');
@@ -1626,7 +1665,7 @@ impl Engine {
             }
         }
 
-        LlmJob {
+        Some(LlmJob {
             ctx,
             generation: s.generation,
             context: s.context.text().to_string(),
@@ -1641,7 +1680,7 @@ impl Engine {
             splits,
             want_prediction: Self::wants_prediction(s),
             completion: None,
-        }
+        })
     }
 
     pub fn apply_llm(&mut self, res: LlmResult) -> Option<Vec<Action>> {

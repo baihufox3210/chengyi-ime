@@ -1,4 +1,5 @@
 use super::*;
+use std::sync::OnceLock;
 
 #[derive(Debug, Clone)]
 pub(super) struct Override {
@@ -62,6 +63,7 @@ pub(super) struct CtxState {
     pub(super) segments: Vec<Segment>,
     pub(super) agreements: Vec<Agreement>,
     pub(super) generation: u64,
+    pub(super) preparation: OnceLock<Arc<()>>,
     pub(super) ghost: Option<String>,
     pub(super) local_ghost: bool,
     pub(super) ghost_withdrawn: bool,
@@ -81,7 +83,18 @@ pub(super) struct CtxState {
 }
 
 impl CtxState {
+    pub(super) fn preparation_token(&self) -> Weak<()> {
+        // Only the live context holds a strong reference. Its removal also
+        // cancels any snapshot, without locking the engine from the worker.
+        Arc::downgrade(self.preparation.get_or_init(|| Arc::new(())))
+    }
+
+    pub(super) fn cancel_preparation(&mut self) {
+        self.preparation.take();
+    }
+
     pub(super) fn invalidate_prediction(&mut self, generation: u64) {
+        self.cancel_preparation();
         self.generation = generation;
         self.job_alts.clear();
         self.refined = 0;
