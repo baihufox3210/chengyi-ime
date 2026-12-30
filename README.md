@@ -47,7 +47,7 @@ No mode switch. Nothing leaves your computer.</p>
 curl -fsSL https://raw.githubusercontent.com/baihufox3210/chengyi-ime/master/install.sh | bash
 ```
 
-This downloads the latest release package, checks its SHA-256, installs it (sudo is asked only for `pacman -U`), enables the daemon and restarts fcitx5 with the patched Classic UI. No re-login needed. Run it again to upgrade, or choose **首頁 → 一鍵更新** in the manager. The latter requires a pacman installation, curl, polkit and a desktop authentication agent. It checks GitHub for a newer stable version, verifies the package checksum, name and version, then asks for system authorization to install with pacman. It restarts the daemon and reloads Fcitx in the current desktop session. Reopen the manager to use the new interface.
+This downloads the latest release package, checks its SHA-256, installs it (sudo is asked only for `pacman -U`), enables the daemon and restarts fcitx5 with the patched Classic UI. No re-login needed. Run it again to upgrade, or choose **首頁 → 一鍵更新** in the manager. The latter requires a pacman installation, curl, polkit and a desktop authentication agent. It checks GitHub for a newer stable version, verifies the package checksum, name and version, then asks for system authorization to install with pacman. The manager can reuse a verified package if authorization or installation fails. After installation it checks that the daemon responds and that Fcitx has loaded the new addon. If that check fails, **重新載入** retries the desktop reload. Reopen the manager to use the new interface.
 
 Then add **澄意注音** in `fcitx5-configtool`.
 
