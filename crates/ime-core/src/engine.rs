@@ -521,22 +521,21 @@ impl Engine {
                 pass()
             }
             ShellMsg::Surrounding { ctx, text, cursor } => {
-                let composing = self
-                    .ctxs
-                    .get_mut(&ctx)
-                    .filter(|s| s.record())
-                    .is_some_and(|s| {
-                        let end = text.floor_char_boundary(cursor as usize);
-                        let chars = text[..end].chars().count();
-                        s.context.set_surrounding(&text, chars) && !s.raw.is_empty()
-                    });
-                if composing {
-                    let s = self.ctxs.get_mut(&ctx).unwrap();
-                    let recompute = s.cand.is_none();
-                    s.surrounding_changed_while_choosing = !recompute;
-                    return pass_with(self.refresh(ctx, recompute));
+                let Some(s) = self.ctxs.get_mut(&ctx).filter(|s| s.record()) else {
+                    return pass();
+                };
+                let end = text.floor_char_boundary(cursor as usize);
+                let chars = text[..end].chars().count();
+                let changed = s.context.set_surrounding(&text, chars);
+                if !s.raw.is_empty() {
+                    if changed {
+                        let recompute = s.cand.is_none();
+                        s.surrounding_changed_while_choosing = !recompute;
+                        return pass_with(self.refresh(ctx, recompute));
+                    }
+                } else if changed || s.prime_after_commit {
+                    self.prime(ctx);
                 }
-                self.prime(ctx);
                 pass()
             }
             ShellMsg::Reset { ctx } => {
@@ -553,11 +552,12 @@ impl Engine {
         if !self.cfg.enable_llm {
             return;
         }
-        if let Some(s) = self.ctxs.get(&ctx)
+        if let Some(s) = self.ctxs.get_mut(&ctx)
             && s.record()
             && s.raw.is_empty()
             && !s.context.text().is_empty()
         {
+            s.prime_after_commit = false;
             self.effects.push(Effect::Llm(LlmJob::priming(
                 ctx,
                 s.generation,
@@ -1848,6 +1848,7 @@ impl Engine {
         let words = s.words(&s.segments);
         let learned = s.learned_words(&*self.lex);
         s.context.push_committed(&text);
+        s.prime_after_commit = true;
         let (program, record) = s.meta();
         Self::clear(s);
         let mut acts = vec![];
@@ -1942,6 +1943,7 @@ impl Engine {
         s.cand = None;
         s.decoder.invalidate();
         s.context.push_committed(&text);
+        s.prime_after_commit = true;
         let (program, record) = s.meta();
         for (zhuyin, word) in learned {
             self.effects.push(Effect::WordLearned {

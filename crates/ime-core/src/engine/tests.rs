@@ -1295,6 +1295,9 @@ fn known_context_primes_the_model_when_nothing_is_being_typed() {
     assert!(job.is_priming());
     assert_eq!(job.context, "你好");
 
+    surrounding(&mut e, "你好");
+    assert!(e.take_effects().is_empty());
+
     type_str(&mut e, "su3");
     let old = last_job(&mut e);
     surrounding(&mut e, "你好嗎");
@@ -1309,6 +1312,23 @@ fn known_context_primes_the_model_when_nothing_is_being_typed() {
     assert!(!new.is_priming());
     assert_eq!(new.context, "你好嗎");
     surrounding(&mut e, "你好嗎");
+    assert!(e.take_effects().is_empty());
+}
+
+#[test]
+fn first_surrounding_after_commit_primes_once_even_when_context_matches() {
+    let mut e = engine();
+    surrounding(&mut e, "前文");
+    type_str(&mut e, "su3");
+    named(&mut e, NamedKey::Enter);
+    e.take_effects();
+
+    surrounding(&mut e, "前文你");
+    let job = last_job(&mut e);
+    assert!(job.is_priming());
+    assert_eq!(job.context, "前文你");
+
+    surrounding(&mut e, "前文你");
     assert!(e.take_effects().is_empty());
 }
 

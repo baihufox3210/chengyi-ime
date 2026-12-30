@@ -70,6 +70,7 @@ pub(super) struct CtxState {
     pub(super) page_size: usize,
     pub(super) context: ContextBuffer,
     pub(super) surrounding_changed_while_choosing: bool,
+    pub(super) prime_after_commit: bool,
     pub(super) recent: Arc<Recent>,
     pub(super) pronoun_hint: Option<&'static str>,
     pub(super) last_auto: Option<AutoEdit>,
