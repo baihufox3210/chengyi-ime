@@ -12,6 +12,8 @@ python3 -I eval/bench/compare.py chengyi-di chengyi-lan
 
 若要分析模型何時會改錯，請參考[首輪模型重排校準](calibrate.md)。工具會分別統計誤改與修正，並用獨立保留集檢查效果。
 
+[同音候選對比實驗](contrast.md)用同一份首輪候選快取比較逐候選機率校準與成對排序。
+
 ## 指標
 
 | 指標 | 資料 | 說明 |
