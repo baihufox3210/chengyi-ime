@@ -55,23 +55,13 @@ qt_add_qml_module(chengyi-ime-manager
     qml/Icon.qml
     qml/Logo.qml
     qml/Card.qml
+    qml/ModelPicker.qml
+    qml/Panel.qml
     qml/Elevated.qml
     qml/Sheet.qml
     qml/PageHeader.qml
-    qml/ThemeToggle.qml
-    qml/FieldFrame.qml
-    qml/Field.qml
-    qml/ZhuyinField.qml
-    qml/ImeInput.qml
-    qml/ConfirmDialog.qml
-    qml/WordsPage.qml
-    qml/ModelsPage.qml
-    qml/PluginsPage.qml
-    qml/HomePage.qml
-    qml/InputSettingsPage.qml
     qml/PageFrame.qml
     qml/ScrollColumn.qml
-    qml/Panel.qml
     qml/Segmented.qml
     qml/CardTitle.qml
     qml/GroupLabel.qml
@@ -82,13 +72,20 @@ qt_add_qml_module(chengyi-ime-manager
     qml/NumberRow.qml
     qml/ChoiceRow.qml
     qml/ActionRow.qml
-    qml/SettingsPage.qml
-    qml/SettingsWriter.qml
-    qml/ModelPicker.qml
-    qml/ModelState.qml
+    qml/FieldFrame.qml
+    qml/Field.qml
+    qml/ZhuyinField.qml
+    qml/ImeInput.qml
     qml/WordAddForm.qml
+    qml/ConfirmDialog.qml
+    qml/SettingsWriter.qml
+    qml/ModelState.qml
     qml/UpdatePanel.qml
-    qml/TestPage.qml)
+    qml/HomePage.qml
+    qml/WordsPage.qml
+    qml/ModelsPage.qml
+    qml/PluginsPage.qml
+    qml/SettingsPage.qml)
 
 target_link_libraries(chengyi-ime-manager PRIVATE
   Qt6::Core Qt6::Concurrent Qt6::DBus Qt6::Gui Qt6::Network Qt6::Qml Qt6::Quick Qt6::QuickControls2

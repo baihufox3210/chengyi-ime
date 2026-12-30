@@ -2,46 +2,29 @@ import QtQuick
 import QtQuick.Layouts
 import ChengyiManager
 
+// Fixed height, so the first card starts at the same position on every page.
 Item {
     id: header
 
     property string title: ""
-    property string subtitle: ""
-    default property alias actions: actionRow.data
+    property alias actions: actionRow.data
 
-    implicitHeight: row.implicitHeight
+    implicitHeight: Theme.controlHeight
 
     RowLayout {
-        id: row
         anchors.fill: parent
         spacing: 12
 
-        ColumnLayout {
+        Text {
             Layout.fillWidth: true
-            Layout.alignment: Qt.AlignBottom
-            spacing: 4
-
-            Text {
-                Layout.fillWidth: true
-                text: header.title
-                color: Theme.text
-                font.pixelSize: Theme.sizeTitle
-                font.weight: Font.DemiBold
-                elide: Text.ElideRight
-            }
-            Text {
-                Layout.fillWidth: true
-                visible: text.length > 0
-                text: header.subtitle
-                color: Theme.textDim
-                font.pixelSize: 13
-                wrapMode: Text.Wrap
-            }
+            text: header.title
+            color: Theme.text
+            font.pixelSize: Theme.sizeTitle
+            font.weight: Font.DemiBold
+            elide: Text.ElideRight
         }
-
         RowLayout {
             id: actionRow
-            Layout.alignment: Qt.AlignBottom
             spacing: 8
         }
     }

@@ -11,7 +11,7 @@ ApplicationWindow {
     required property Models models
     property bool openPlugins: false
 
-    width: 900
+    width: Theme.windowWidth
     height: 720
     minimumWidth: 720
     minimumHeight: 540
@@ -19,6 +19,16 @@ ApplicationWindow {
     title: "澄意注音"
     color: Theme.bg
     font.pixelSize: Theme.sizeBody
+
+    // Index into `sections` and the StackLayout below.
+    readonly property var sections: [
+        { title: "首頁", icon: "home" },
+        { title: "詞彙", icon: "words" },
+        { title: "模型", icon: "model" },
+        { title: "外掛", icon: "plugins" },
+        { title: "設定", icon: "settings" }
+    ]
+    readonly property int pluginsIndex: 3
 
     onClosing: close => {
         if (backend.updating) {
@@ -31,19 +41,11 @@ ApplicationWindow {
     onThemeModeChanged: backend.applyColorScheme(themeMode)
     Component.onCompleted: {
         backend.applyColorScheme(themeMode)
-        pages.currentIndex = openPlugins ? 4 : 0
+        pages.currentIndex = openPlugins ? window.pluginsIndex : 0
         backend.checkForUpdates()
         Qt.callLater(pages.activate)
     }
 
-    readonly property var sections: [
-        { title: "首頁", icon: "home" },
-        { title: "個人詞彙", icon: "words" },
-        { title: "語言模型", icon: "model" },
-        { title: "輸入測試", icon: "keyboard" },
-        { title: "外掛", icon: "plugins" },
-        { title: "輸入設定", icon: "settings" }
-    ]
     Timer {
         interval: 6 * 60 * 60 * 1000
         running: true
@@ -58,9 +60,24 @@ ApplicationWindow {
         toastTimer.restart()
     }
 
+    // Every notice and failure from the backends is shown here, once.
     Connections {
         target: window.backend
         function onFailed(message) { window.toast(message.length > 0 ? message : "操作失敗", true) }
+        function onNotice(message) { window.toast(message) }
+        function onWordAdded(zhuyin, text) { window.toast("已新增「" + text + "」") }
+    }
+
+    Connections {
+        target: window.models
+        function onFailed(message) { window.toast(message.length > 0 ? message : "操作失敗", true) }
+        function onNotice(message) { window.toast(message) }
+    }
+
+    SettingsWriter {
+        id: settingsWriter
+        backend: window.backend
+        onSaved: window.toast("已儲存。重啟輸入法背景服務後套用模型設定。")
     }
 
     Rectangle {
@@ -68,7 +85,7 @@ ApplicationWindow {
         anchors.top: parent.top
         anchors.bottom: parent.bottom
         anchors.left: parent.left
-        width: 196
+        width: Theme.sidebarWidth
         color: Theme.sidebar
 
         Rectangle {
@@ -81,14 +98,16 @@ ApplicationWindow {
         ColumnLayout {
             anchors.fill: parent
             anchors.margins: 12
+            anchors.topMargin: Theme.gutter
             anchors.rightMargin: 13
+            anchors.bottomMargin: Theme.gutter
             spacing: 2
 
             RowLayout {
                 Layout.fillWidth: true
                 Layout.leftMargin: 6
-                Layout.topMargin: 8
-                Layout.bottomMargin: 24
+                Layout.preferredHeight: Theme.controlHeight
+                Layout.bottomMargin: Theme.gap - parent.spacing
                 spacing: 10
 
                 Logo { size: 36 }
@@ -120,10 +139,10 @@ ApplicationWindow {
                     activeFocusOnTab: true
 
                     Accessible.role: Accessible.PageTab
-                    Accessible.name: modelData.title
-                    Accessible.onPressAction: pages.currentIndex = index
-                    Keys.onSpacePressed: pages.currentIndex = index
-                    Keys.onReturnPressed: pages.currentIndex = index
+                    Accessible.name: item.modelData.title
+                    Accessible.onPressAction: pages.currentIndex = item.index
+                    Keys.onSpacePressed: pages.currentIndex = item.index
+                    Keys.onReturnPressed: pages.currentIndex = item.index
 
                     HoverHandler { id: hover; cursorShape: Qt.PointingHandCursor }
                     TapHandler { onTapped: pages.currentIndex = item.index }
@@ -174,36 +193,28 @@ ApplicationWindow {
 
             Rectangle {
                 Layout.fillWidth: true
-                Layout.bottomMargin: 10
+                Layout.bottomMargin: 12
                 implicitHeight: 1
                 color: Theme.border
             }
 
-            Btn {
-                Layout.fillWidth: true
-                Layout.bottomMargin: 6
-                visible: window.backend.reloadPending || window.backend.availableVersion.length > 0 ||
-                         window.backend.updating
-                enabled: !window.backend.updating && !window.backend.busy &&
-                         (window.backend.reloadPending || !window.backend.checkingUpdate)
-                iconName: "download"
-                tone: "primary"
-                text: window.backend.updating ? "處理中…"
-                    : window.backend.reloadPending ? "重新載入輸入法" : "更新 " + window.backend.availableVersion
-                onClicked: {
-                    pages.currentIndex = 0
-                    if (window.backend.reloadPending)
-                        window.backend.retryReload()
-                    else
-                        window.backend.updateSoftware()
-                }
+            UpdatePanel {
+                backend: window.backend
+                Layout.bottomMargin: 12
             }
 
-            ThemeToggle {
+            Segmented {
                 Layout.fillWidth: true
-                onModeSelected: mode => {
+                iconOnly: true
+                value: Theme.mode
+                options: [
+                    { value: "light", label: "淺色", icon: "sun" },
+                    { value: "dark", label: "深色", icon: "moon" },
+                    { value: "system", label: "跟隨系統", icon: "monitor" }
+                ]
+                onSelected: mode => {
                     Theme.setMode(mode)
-                    backend.setCandidateTheme(mode)
+                    window.backend.setCandidateTheme(mode)
                 }
             }
         }
@@ -225,24 +236,21 @@ ApplicationWindow {
 
         HomePage {
             backend: window.backend
-            onNavigate: index => pages.currentIndex = index
+            models: window.models
+            writer: settingsWriter
         }
         WordsPage {
             backend: window.backend
-            onNotify: message => window.toast(message)
         }
         ModelsPage {
             models: window.models
-            onNotify: message => window.toast(message)
-            onFailure: message => window.toast(message, true)
         }
-        TestPage {}
-        PluginsPage { backend: window.backend }
-        InputSettingsPage {
+        PluginsPage {
             backend: window.backend
-            onSaved: restartRequired => window.toast(restartRequired
-                ? "已儲存。重啟輸入法背景服務後套用模型設定。"
-                : "已儲存輸入設定")
+        }
+        SettingsPage {
+            backend: window.backend
+            writer: settingsWriter
         }
     }
 
@@ -252,7 +260,7 @@ ApplicationWindow {
         property bool error: false
         anchors.horizontalCenter: pages.horizontalCenter
         anchors.bottom: parent.bottom
-        anchors.bottomMargin: (pages.currentIndex === 3 ? 96 : 28) - (shown ? 0 : 12)
+        anchors.bottomMargin: 28 - (shown ? 0 : 12)
         width: Math.min(toastRow.implicitWidth + 36, pages.width - 48)
         height: 40
         radius: Theme.radius

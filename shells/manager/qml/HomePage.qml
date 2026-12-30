@@ -6,140 +6,204 @@ import ChengyiManager
 
 Item {
     id: root
+
     required property Backend backend
-    signal navigate(int index)
+    required property Models models
+    required property SettingsWriter writer
 
-    function activate() {}
+    readonly property int maxTestLines: 5
 
-    ColumnLayout {
-        anchors.top: parent.top
-        anchors.left: parent.left
-        anchors.right: parent.right
-        anchors.margins: Theme.gutter
-        spacing: 16
+    ListModel { id: testLines }
 
-        PageHeader {
-            Layout.fillWidth: true
-            title: "首頁"
-        }
+    ModelState {
+        id: modelState
+        models: root.models
+    }
 
-        Card {
-            Layout.fillWidth: true
-            implicitHeight: updateRow.implicitHeight + 2 * Theme.pad
+    function activate() {
+        root.writer.load()
+        root.backend.refresh()
+        root.models.refresh()
+    }
 
-            RowLayout {
-                id: updateRow
-                anchors.fill: parent
-                anchors.margins: Theme.pad
-                spacing: 12
+    function addTestLine() {
+        const text = testInput.text.trim()
+        if (text.length === 0) return
+        if (testLines.count >= root.maxTestLines) testLines.remove(0)
+        testLines.append({ body: text })
+        testInput.clear()
+    }
 
-                Icon {
-                    name: "download"
-                    size: 22
-                    color: Theme.accent
-                }
+    PageFrame {
+        anchors.fill: parent
+        title: "首頁"
 
-                ColumnLayout {
+        ScrollColumn {
+                Panel {
                     Layout.fillWidth: true
-                    spacing: 4
 
-                    Text {
+                    RowLayout {
                         Layout.fillWidth: true
-                        text: root.backend.reloadPending ? "等待重新載入輸入法"
-                            : root.backend.availableVersion.length > 0
-                                ? "有新版 " + root.backend.availableVersion : "程式更新"
-                        color: Theme.text
-                        font.pixelSize: Theme.sizeHeading
-                        font.weight: Font.DemiBold
+                        spacing: 8
+
+                        ColumnLayout {
+                            Layout.fillWidth: true
+                            spacing: 2
+
+                            CardTitle { text: "試打" }
+                            GroupLabel { text: "試打內容不會寫入輸入紀錄。" }
+                        }
+                        Btn {
+                            tone: "ghost"
+                            text: "清除"
+                            visible: testLines.count > 0
+                            onClicked: testLines.clear()
+                        }
                     }
 
-                    Text {
+                    Column {
                         Layout.fillWidth: true
-                        visible: text.length > 0
-                        text: {
-                            const details = []
-                            if (root.backend.installedVersion.length > 0)
-                                details.push("已安裝 " + root.backend.installedVersion)
-                            const checked = root.backend.lastUpdateCheck
-                            if (checked && !isNaN(checked.getTime()))
-                                details.push("上次檢查 " + Qt.formatDateTime(checked, "MM/dd HH:mm"))
-                            return details.join(" · ")
-                        }
-                        color: Theme.textDim
-                        font.pixelSize: Theme.sizeCaption
-                        wrapMode: Text.Wrap
-                    }
+                        spacing: 6
+                        visible: testLines.count > 0
 
-                    Text {
-                        Layout.fillWidth: true
-                        visible: text.length > 0
-                        text: {
-                            if (root.backend.updating || root.backend.reloadPending)
-                                return root.backend.updateStatus
-                            if (root.backend.checkingUpdate) return "正在檢查更新…"
-                            if (root.backend.updateCheckError.length > 0) return root.backend.updateCheckError
-                            if (root.backend.updateStatus.length > 0) return root.backend.updateStatus
-                            if (root.backend.availableVersion.length === 0 &&
-                                    root.backend.installedVersion.length > 0) return "已是最新版本。"
-                            return ""
+                        Repeater {
+                            model: testLines
+
+                            delegate: Text {
+                                id: line
+                                required property string body
+                                width: line.parent ? line.parent.width : 0
+                                text: line.body
+                                textFormat: Text.PlainText
+                                wrapMode: Text.WrapAtWordBoundaryOrAnywhere
+                                color: Theme.text
+                                font.pixelSize: 15
+                            }
                         }
-                        color: Theme.textDim
-                        font.pixelSize: Theme.sizeCaption
-                        wrapMode: Text.Wrap
+                    }
+                    ImeInput {
+                        id: testInput
+                        Layout.fillWidth: true
+                        placeholderText: "輸入訊息，按 Enter 加入上方"
+                        onAccepted: root.addTestLine()
                     }
                 }
 
-                Btn {
-                    text: root.backend.updating ? "處理中…"
-                        : root.backend.reloadPending ? "重新載入"
-                        : root.backend.availableVersion.length > 0 ? "一鍵更新" : "檢查更新"
-                    tone: root.backend.reloadPending || root.backend.availableVersion.length > 0
-                        ? "primary" : "secondary"
-                    enabled: !root.backend.updating && !root.backend.busy &&
-                             (root.backend.reloadPending || !root.backend.checkingUpdate)
-                    onClicked: {
-                        if (root.backend.reloadPending)
-                            root.backend.retryReload()
-                        else if (root.backend.availableVersion.length > 0)
-                            root.backend.updateSoftware()
-                        else
-                            root.backend.checkForUpdates()
-                    }
-                }
-            }
-        }
-
-        Text {
-            text: "快捷操作"
-            color: Theme.text
-            font.pixelSize: Theme.sizeHeading
-            font.weight: Font.DemiBold
-        }
-
-        GridLayout {
-            Layout.fillWidth: true
-            columns: 2
-            columnSpacing: 12
-            rowSpacing: 10
-
-            Repeater {
-                model: [
-                    { label: "個人詞彙", icon: "words", page: 1 },
-                    { label: "輸入測試", icon: "keyboard", page: 3 },
-                    { label: "語言模型", icon: "model", page: 2 },
-                    { label: "輸入設定", icon: "settings", page: 5 }
-                ]
-
-                delegate: Btn {
-                    required property var modelData
+                // Two equal columns at full width, one below the other when narrow.
+                GridLayout {
                     Layout.fillWidth: true
-                    Layout.preferredWidth: 1
-                    implicitHeight: 50
-                    iconName: modelData.icon
-                    text: modelData.label
-                    onClicked: root.navigate(modelData.page)
+                    Layout.fillHeight: true
+                    columns: width >= 560 ? 2 : 1
+                    columnSpacing: Theme.gap
+                    rowSpacing: Theme.gap
+
+                    Panel {
+                        Layout.fillWidth: true
+                        // Matches the right column's height; stacked, it keeps its own.
+                        Layout.fillHeight: parent.columns === 2
+                        Layout.preferredWidth: 1
+                        enabled: root.writer.ready
+
+                        CardTitle { text: "快速開關" }
+                        ToggleRow {
+                            title: "聲調容錯"
+                            stored: root.backend.wrongTones
+                            onRequested: value => root.writer.save({ wrongTones: value })
+                        }
+                        Divider {}
+                        ToggleRow {
+                            title: "按鍵容錯"
+                            description: "修正單一音節的漏按、順序或鄰近鍵誤按"
+                            stored: root.backend.typoFixing
+                            onRequested: value => root.writer.save({ typoFixing: value })
+                        }
+                        Divider {}
+                        ToggleRow {
+                            title: "續寫建議"
+                            stored: root.backend.ghostChars > 0
+                            onRequested: value => root.writer.setGhost(value)
+                        }
+                        Divider {}
+                        ToggleRow {
+                            title: "輸入紀錄"
+                            description: "關閉後不再新增紀錄，已有的紀錄會保留。"
+                            stored: root.backend.history
+                            onRequested: value => root.writer.save({ history: value })
+                        }
+                        Item { Layout.fillHeight: true }
+                    }
+
+                    ColumnLayout {
+                        Layout.fillWidth: true
+                        Layout.fillHeight: true
+                        Layout.preferredWidth: 1
+                        spacing: Theme.gap
+
+                        Panel {
+                            Layout.fillWidth: true
+
+                            CardTitle { text: "語言模型" }
+                            RowLayout {
+                                Layout.fillWidth: true
+                                spacing: 8
+
+                                Rectangle {
+                                    Layout.alignment: Qt.AlignVCenter
+                                    implicitWidth: 8
+                                    implicitHeight: 8
+                                    radius: 4
+                                    color: modelState.stateColor
+                                }
+                                Text {
+                                    Layout.fillWidth: true
+                                    text: modelState.stateText
+                                    color: Theme.textDim
+                                    font.pixelSize: Theme.sizeCaption
+                                    elide: Text.ElideRight
+                                }
+                            }
+                            ModelPicker {
+                            Layout.fillWidth: true
+                            models: root.models
+                            canSwitch: modelState.canSwitch
+                        }
+                        GroupLabel {
+                                Layout.fillWidth: true
+                                visible: root.models.local.length === 0
+                                text: "沒有本機模型，請到「模型」頁下載。"
+                            }
+                            GroupLabel {
+                                Layout.fillWidth: true
+                                visible: root.models.locked && root.models.state !== 0
+                                text: "模型由 --model 或 IME_LLAMA_MODEL 指定，無法在這裡切換。"
+                            }
+                            GroupLabel {
+                                Layout.fillWidth: true
+                                visible: root.models.error.length > 0
+                                text: root.models.error
+                                color: Theme.danger
+                            }
+                        }
+
+                        Panel {
+                            Layout.fillWidth: true
+                            Layout.fillHeight: true
+
+                            CardTitle { text: "快速新增詞彙" }
+                            WordAddForm {
+                                Layout.fillWidth: true
+                                backend: root.backend
+                            }
+                            GroupLabel {
+                                Layout.fillWidth: true
+                                text: root.backend.connected
+                                    ? "已收錄 " + root.backend.total + " 個詞"
+                                    : "無法連線到輸入法服務"
+                            }
+                            Item { Layout.fillHeight: true }
+                        }
+                    }
                 }
-            }
         }
     }
 }
