@@ -18,11 +18,39 @@ def load(path):
     return module
 
 
+boundary = load(Path("scripts/build_boundary_eval.py"))
 corpus = load(Path("scripts/build_corpus.py"))
 compare = load(Path("eval/bench/compare.py"))
 
 
 class PipelineTests(unittest.TestCase):
+    def test_boundary_cases_preserve_context_and_tone_spaces(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            source = Path(tmp) / "cases.tsv"
+            row = "ji3rul gj 1l \t我交書包\t昨天\n"
+            source.write_text(row * 2 + "abc\t英文\n", encoding="utf-8")
+            cases = boundary.probes([source])
+        self.assertEqual(cases["insert"], {
+            ("rul ", "交", "昨天我", "書包"),
+            ("gj ", "書", "昨天我交", "包"),
+        })
+        self.assertEqual(cases["split"], {
+            ("rul gj 1l ", "交書包", "昨天我"),
+            ("gj 1l ", "書包", "昨天我交"),
+        })
+
+    def test_boundary_cases(self):
+        seen = {}
+        for path in sorted((ROOT / "eval/boundary").glob("*.tsv")):
+            for number, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
+                if not line.strip() or line.lstrip().startswith("#"):
+                    continue
+                location = f"{path.name}:{number}"
+                keys, expected, left, right = line.split("\t")
+                self.assertTrue(keys.strip() and expected and 1 <= len(right) <= 8, location)
+                first = seen.setdefault((keys, left, right), location)
+                self.assertEqual(first, location, f"Duplicate input: {first}, {location}")
+
     def test_eval_cases_are_unique(self):
         seen = {}
         for path in sorted((ROOT / "eval").glob("*.tsv")):

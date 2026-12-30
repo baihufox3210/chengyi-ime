@@ -38,7 +38,7 @@ IME_LEXICON=~/.local/share/chengyi-ime/lexicon.tsv cargo run -p ime-cli -- nbest
 
 ### Evals
 
-Each eval row starts with the keys and expected text in separate tab-delimited columns. The optional third column is the text before the cursor. Subsequent columns list accepted spellings for that case. Leave the third column empty when listing alternate spellings without context. `eval/cases.tsv` and `eval/homophones.tsv` guard against regressions. `eval/hard.tsv` holds everyday sentences the decoder alone still gets wrong. Move resolved cases to a matching regression suite once both decoder and model pass. Run `python3 -I scripts/test_pipeline.py` to check for duplicate cases across suites. Add `--llm` to run the full engine with the model.
+Each eval row starts with the keys and expected text in separate tab-delimited columns. The optional third column is the text before the cursor. Subsequent columns list accepted spellings for that case. Leave the third column empty when listing alternate spellings without context. `eval/cases.tsv` and `eval/homophones.tsv` guard against regressions. `eval/hard.tsv` tracks ambiguous everyday sentences separately from the regression suites. Run `python3 -I scripts/test_pipeline.py` to check for duplicate cases across suites. Add `--llm` to run the full engine with the model.
 
 For [offline reranking calibration](../eval/bench/calibrate.md), `ime-cli jobs --llm` reads one line of keystrokes and optional tab-separated context per case. It prints the model settings followed by one JSON object per line with candidates, decoder costs and raw scores. Use separate training and evaluation files to compare corrections and unwanted changes.
 
@@ -56,6 +56,32 @@ CI reports decoder and local model accuracy for the challenge set and measures k
 Model benchmarks live in [`eval/lm`](../eval/lm/README.md) and [`eval/bench`](../eval/bench/README.md).
 
 Set `IME_LLM_TIMING=1` on the daemon to log model reload and warm-up, candidate preparation, reranking and prediction times. Queue time includes the debounce and any reload that overlaps it. The timing logs contain durations and stage names. Use the `ime-client-ffi` example `latency` to measure from the last key to the first asynchronous preedit update. On a test daemon, use `--llm-idle 1` to measure idle reloads, or `--llm-idle 0` to measure a resident model.
+
+### Testing homophones across a composition boundary
+
+Use the packaged dictionary, English list, bigrams and unigram overrides from `dist/arch/PKGBUILD` with the four environment variables above. The following commands use the decoder with the model disabled.
+
+```sh
+cli=target/release/ime-cli
+"$cli" eval --right eval/boundary/cursor.tsv
+"$cli" eval --right eval/boundary/words.tsv
+"$cli" eval --right eval/boundary/zai.tsv
+python3 -I scripts/build_boundary_eval.py target/probes
+"$cli" eval target/probes/split.tsv
+"$cli" eval --right target/probes/insert.tsv
+python3 -I scripts/build_boundary_eval.py --right-chars 8 target/full
+"$cli" eval --right target/full/insert.tsv
+"$cli" keys 1 <eval/lm/heldout.txt >target/heldout.tsv
+python3 -I scripts/build_boundary_eval.py target/held target/heldout.tsv
+"$cli" eval target/held/split.tsv
+"$cli" eval --right target/held/insert.tsv
+```
+
+For 在, 再 and 載, count rows whose key field starts with `y94`. A split case passes only when the entire retyped suffix is correct. The two no-context pronoun cases in `eval/hard.tsv` expect 他. Keep them separate when comparing with versions that expected 它 and 牠.
+
+The generator selects 21 Daqian readings in aligned Han sentences and uses the first expected spelling. Split cases commit a nonempty prefix and retype the entire remaining suffix. Insertion cases type one syllable between the original prefix and up to two or eight following characters. Identical rows count once. Truncation can leave different answers with identical visible context. Keep the generated files fixed across decoder versions. These are diagnostics and the CLI exits with status 1 when any row fails.
+
+With `--right` the fourth column is required and contains existing text after the cursor. Later columns list acceptable alternatives. The same format works with `--llm --right`.
 
 ### Replay your own typing
 

@@ -1,5 +1,5 @@
 pkgname=chengyi-ime
-pkgver=1.10.4
+pkgver=1.11.0
 pkgrel=1
 pkgdesc='Chinese-English zhuyin input method for fcitx5 with an on-device language model'
 arch=('x86_64')
@@ -118,6 +118,9 @@ check_data() (
     "$cli" eval eval/moe.tsv &&
     "$cli" eval eval/readings.tsv &&
     "$cli" eval eval/context.tsv &&
+    "$cli" eval --right eval/boundary/cursor.tsv &&
+    "$cli" eval --right eval/boundary/words.tsv &&
+    "$cli" eval --right eval/boundary/zai.tsv &&
     "$cli" eval eval/spoken.tsv &&
     "$cli" eval eval/mixed.tsv &&
     "$cli" eval eval/everyday.tsv &&

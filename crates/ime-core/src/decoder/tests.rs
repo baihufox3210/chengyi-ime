@@ -149,7 +149,7 @@ fn skipping_alternatives_preserves_configured_search_width() {
         ..DecodeConfig::default()
     });
 
-    let lean = decoder.decode_without_alternatives(&spans, &learned, Constraints::words(&[]));
+    let lean = decoder.decode_without_alternatives(&spans, &learned, Constraints::words(&[]), "");
     assert_eq!(texts(&lean), ["他", "在"]);
     assert!(lean.iter().all(|g| g.alternatives.is_empty()));
 
@@ -491,7 +491,7 @@ fn changing_picks_rebuilds_the_cached_lattice_and_takes_priority_over_word_locks
             locks: &locks,
             picks: &picks,
         };
-        let one = dec.decode_without_alternatives(&spans, &lex, constraints);
+        let one = dec.decode_without_alternatives(&spans, &lex, constraints, "");
         let nbest = dec.nbest_scored_cached(&spans, &lex, constraints, 1);
         assert_eq!(texts(&one), [expected]);
         assert_eq!(texts(&nbest[0].1), [expected]);

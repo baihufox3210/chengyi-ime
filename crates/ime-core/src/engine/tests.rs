@@ -1004,6 +1004,17 @@ const LEX_PRONOUNS: &str = "他	ㄊㄚ	1000
 ";
 
 #[test]
+fn no_antecedent_defaults_to_the_personal_pronoun() {
+    // Make the non-human pronoun more frequent to test the default explicitly.
+    let lex = LEX_PRONOUNS.replace("它\tㄊㄚ\t90", "它\tㄊㄚ\t2000");
+    for keys in ["w8 ", "w8 1j6ru04xk7", "w8 cp3dk394"] {
+        let mut e = engine_with(&lex, EngineConfig::default());
+        type_str(&mut e, keys);
+        assert!(e.composition(CTX).starts_with('他'), "{keys:?}");
+    }
+}
+
+#[test]
 fn llm_candidates_include_animal_and_object_pronouns_without_context() {
     for (keys, predicate) in [("w8 1j6ru04xk7", "不見了"), ("w8 cp3dk394", "很可愛")] {
         let mut e = engine_with(LEX_PRONOUNS, EngineConfig::default());

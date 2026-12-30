@@ -6,7 +6,7 @@ use crate::decoder::{
 use crate::english;
 use crate::grammar::{Agreement, characters, preference};
 use crate::keymap::{Keymap, can_start_preedit};
-use crate::lexicon::{EnglishLexicon, Lexicon, bigram_after, bigram_before, context_tail};
+use crate::lexicon::{EnglishLexicon, Lexicon, bigram_after, bigram_before};
 use crate::llm::{CompletionHint, LlmJob, LlmResult};
 use crate::palette::{GRID_COLUMNS, GRID_PAGE_SIZE, SymbolPalettes};
 use crate::phrases::PhraseBook;
@@ -203,6 +203,7 @@ const WORD_COMPLETION_CONF: f32 = 0.15;
 const WORD_KEYS_PER_SYLLABLE: f32 = 3.0;
 const WORD_ATTENTION: f32 = 0.5;
 const WORD_TAIL_SEGMENTS: usize = 3;
+const GRAMMAR_LEAD_CHARS: usize = 12;
 const PREEDIT_CHARS: usize = 20;
 const KEYS_PER_PREEDIT_CHAR: usize = 5;
 // Allow a word to be inserted at the start of a full composition without
@@ -1383,7 +1384,15 @@ impl Engine {
     ) {
         s.surrounding_changed_while_choosing = false;
         let spans = segment_with_pins(&s.raw, km, lex, en, costs, s.picks.iter().map(|p| &p.span));
-        s.decoder.set_lead(context_tail(s.context.text()));
+        // Grammar can look past intervening words. The bigram scorer keeps
+        // its own shorter limit in bigram_after.
+        let text = s.context.text();
+        let start = text
+            .char_indices()
+            .rev()
+            .nth(GRAMMAR_LEAD_CHARS - 1)
+            .map_or(0, |(i, _)| i);
+        s.decoder.set_lead(&text[start..]);
         if s.recent.text() != s.context.text() {
             s.recent = Arc::new(Recent::new(s.context.text(), lex));
             s.decoder.invalidate();
@@ -1405,6 +1414,7 @@ impl Engine {
                 locks: &locks,
                 picks: &picks,
             },
+            s.context.right(),
         );
         let english_end = segs
             .iter()

@@ -1,7 +1,11 @@
-use crate::grammar::{self, Agreement, Grammar, WordCache};
+mod boundary;
+mod revision;
+
+use crate::grammar::Agreement;
 use crate::lexicon::{BOUNDARY, Entry, Lexicon, bigram_after, context_tail, is_han};
 use crate::segment::{Span, SpanKind};
 use crate::syllable::Syllable;
+use revision::Revision;
 
 use std::cmp::Ordering;
 use std::collections::{BinaryHeap, HashSet};
@@ -90,21 +94,11 @@ pub struct Decoder {
     agreements: Vec<Agreement>,
 }
 
-#[derive(Debug, Default)]
-struct Revision {
-    words: WordCache,
-    run: RunCache,
-}
-
 impl Decoder {
     pub fn new(cfg: DecodeConfig) -> Self {
-        Decoder {
+        Self {
             cfg,
-            runs: Vec::new(),
-            lead: String::new(),
-            nbest_cache: NbestCache::default(),
-            revision: Revision::default(),
-            agreements: Vec::new(),
+            ..Self::default()
         }
     }
 
@@ -143,6 +137,7 @@ impl Decoder {
             lex,
             Constraints::words(locks),
             self.cfg.max_alternatives,
+            "",
         )
     }
 
@@ -151,8 +146,9 @@ impl Decoder {
         spans: &[Span],
         lex: &dyn Lexicon,
         constraints: Constraints<'_>,
+        right: &str,
     ) -> Vec<Segment> {
-        self.decode_inner(spans, lex, constraints, 0)
+        self.decode_inner(spans, lex, constraints, 0, right)
     }
 
     fn decode_inner(
@@ -161,6 +157,7 @@ impl Decoder {
         lex: &dyn Lexicon,
         constraints: Constraints<'_>,
         max_alts: usize,
+        right: &str,
     ) -> Vec<Segment> {
         let mut out = Vec::new();
         let mut run_idx = 0;
@@ -179,24 +176,29 @@ impl Decoder {
                 0 => self.lead.as_str(),
                 _ => groups[gi - 1].last().map_or("", typed_text),
             };
-            let after = groups.get(gi + 1).map_or("", |next| typed_text(&next[0]));
+            let suffix = if gi + 1 == groups.len() { right } else { "" };
+            let after = groups
+                .get(gi + 1)
+                .map_or(suffix, |next| typed_text(&next[0]));
             let alone = !before.ends_with(char::is_alphanumeric)
                 && !after.starts_with(char::is_alphanumeric);
-            let run = &mut self.runs[run_idx];
-            let words = run.decode(group, lex, &self.cfg, constraints, lead, max_alts);
+            let items = run_items(group);
+            let run = Run {
+                spans: group,
+                syls: items.iter().map(|it| it.0).collect(),
+                items,
+                lex,
+                cfg: &self.cfg,
+                lead,
+                right: suffix,
+                alone,
+                max_alts,
+            };
+            let cache = &mut self.runs[run_idx];
+            let words = cache.decode(&run, constraints);
             if self.cfg.grammar {
-                let first = (run.cost, words);
-                let (words, agreements) = revise(
-                    &mut self.revision,
-                    group,
-                    lex,
-                    &self.cfg,
-                    constraints,
-                    lead,
-                    alone,
-                    first,
-                    max_alts,
-                );
+                let (words, agreements) =
+                    self.revision.revise(&run, constraints, cache.cost, words);
                 out.extend(words);
                 self.agreements.extend(agreements);
             } else {
@@ -1076,20 +1078,25 @@ struct RunCache {
     cost: f32,
 }
 
+// Immutable input shared by the initial decode and all grammar revisions.
+struct Run<'a> {
+    spans: &'a [Span],
+    items: Vec<(Syllable, usize, usize)>,
+    syls: Vec<Syllable>,
+    lex: &'a dyn Lexicon,
+    cfg: &'a DecodeConfig,
+    lead: &'a str,
+    right: &'a str,
+    alone: bool,
+    max_alts: usize,
+}
+
 impl RunCache {
-    fn decode(
-        &mut self,
-        run: &[Span],
-        lex: &dyn Lexicon,
-        cfg: &DecodeConfig,
-        constraints: Constraints<'_>,
-        lead: &str,
-        max_alts: usize,
-    ) -> Vec<Segment> {
-        let items = run_items(run);
-        let syls: Vec<Syllable> = items.iter().map(|x| x.0).collect();
+    fn decode(&mut self, run: &Run<'_>, constraints: Constraints<'_>) -> Vec<Segment> {
+        let (lex, lead) = (run.lex, run.lead);
+        let (items, syls) = (&run.items, &run.syls);
         let max_len = lex.max_word_len();
-        let run_locks = map_locks(&items, constraints);
+        let run_locks = map_locks(items, constraints);
 
         let p = if self.max_len == max_len
             && self.locks == run_locks
@@ -1098,7 +1105,7 @@ impl RunCache {
         {
             self.syls
                 .iter()
-                .zip(&syls)
+                .zip(syls)
                 .take_while(|(a, b)| a == b)
                 .count()
         } else {
@@ -1106,130 +1113,19 @@ impl RunCache {
         };
 
         let before = Before::lead(lead);
-        self.lattice.extend(&syls, &run_locks, p, lex, cfg, before);
-        let (cost, words) = self.lattice.best_path(&items, &syls, lex, before, max_alts);
+        self.lattice
+            .extend(syls, &run_locks, p, lex, run.cfg, before);
+        let (cost, words) = self
+            .lattice
+            .best_path(items, syls, lex, before, run.max_alts);
         self.cost = cost;
 
-        self.syls = syls;
+        self.syls.clone_from(syls);
         lead.clone_into(&mut self.lead);
         self.locks = run_locks;
         self.max_len = max_len;
         words
     }
-}
-
-const REVISIONS: usize = 6;
-const SPLIT_WORD_COST: f32 = 3.0;
-
-#[allow(clippy::too_many_arguments)]
-fn revise(
-    scratch: &mut Revision,
-    run: &[Span],
-    lex: &dyn Lexicon,
-    cfg: &DecodeConfig,
-    constraints: Constraints<'_>,
-    lead: &str,
-    alone: bool,
-    first: (f32, Vec<Segment>),
-    max_alts: usize,
-) -> (Vec<Segment>, Vec<Agreement>) {
-    let (mut cost, mut words) = first;
-    let items = run_items(run);
-    let mut reading = Grammar::builtin().read(&items, lex, lead, alone, &mut scratch.words);
-    let fixed = fixed_characters(&items, constraints);
-    let decided = |p: &Lock| fixed.iter().find(|(raw, _)| *raw == p.raw).map(|(_, c)| *c);
-    let allowed = |a: &Agreement| {
-        let mut picks = a.picks.iter();
-        picks.all(|p| decided(p).is_none_or(|c| c.is_some_and(|c| p.text.starts_with(c))))
-    };
-    let mut found: Vec<Agreement> = Vec::new();
-    let mut tried: Vec<Vec<Lock>> = Vec::new();
-    for round in 0..=REVISIONS {
-        let shown = grammar::characters(&words, run);
-        let (met, unmet): (Vec<_>, Vec<_>) = reading
-            .agreements(&shown, &words)
-            .into_iter()
-            .partition(|(_, met)| *met);
-        let met: Vec<_> = met.into_iter().map(|(a, _)| a).collect();
-        let unmet: Vec<_> = unmet.into_iter().map(|(a, _)| a).collect();
-        let next = unmet
-            .iter()
-            .find(|a| round < REVISIONS && allowed(a) && !tried.contains(&a.picks))
-            .cloned();
-        found = met;
-        let kept = found.len();
-        found.extend(unmet);
-        let Some(next) = next else {
-            break;
-        };
-        let mut picks = constraints.picks.to_vec();
-        let kept = found[..kept]
-            .iter()
-            .filter(|a| allowed(a) && !a.picks.iter().any(|p| conflicts(p, &next.picks)));
-        for a in kept.chain([&next]) {
-            picks.extend(a.picks.iter().filter(|p| decided(p).is_none()).cloned());
-        }
-        picks.sort_by_key(|p| p.raw.start);
-        picks.dedup();
-        let revised = scratch.run.decode(
-            run,
-            lex,
-            cfg,
-            Constraints {
-                locks: constraints.locks,
-                picks: &picks,
-            },
-            lead,
-            max_alts,
-        );
-        let gain = grammar::preference(&found, &shown, &grammar::characters(&revised, run));
-        let split = SPLIT_WORD_COST * split_words(&words, &next) as f32;
-        if scratch.run.cost + split - gain < cost {
-            cost = scratch.run.cost;
-            words = revised;
-        }
-        tried.push(next.picks);
-    }
-    (words, found)
-}
-
-type FixedCharacter = (Range<usize>, Option<char>);
-
-fn fixed_characters(
-    items: &[(Syllable, usize, usize)],
-    constraints: Constraints<'_>,
-) -> Vec<FixedCharacter> {
-    let mut out = Vec::new();
-    for l in constraints.locks.iter().chain(constraints.picks) {
-        let inside: Vec<_> = items
-            .iter()
-            .filter(|it| it.1 < l.raw.end && l.raw.start < it.2)
-            .collect();
-        let known = inside.len() == l.text.chars().count();
-        let mut chars = l.text.chars();
-        for it in inside {
-            out.push((it.1..it.2, chars.next().filter(|_| known)));
-        }
-    }
-    out
-}
-
-fn split_words(words: &[Segment], change: &Agreement) -> usize {
-    words
-        .iter()
-        .filter(|g| g.syllables.len() > 1 && !change.words.contains(&g.raw))
-        .filter(|g| {
-            change.picks.iter().any(|p| {
-                g.raw.start <= p.raw.start && p.raw.end <= g.raw.end && !g.text.contains(&p.text)
-            })
-        })
-        .count()
-}
-
-fn conflicts(pick: &Lock, others: &[Lock]) -> bool {
-    others
-        .iter()
-        .any(|o| o.raw == pick.raw && o.text != pick.text)
 }
 
 fn run_items(run: &[Span]) -> Vec<(Syllable, usize, usize)> {

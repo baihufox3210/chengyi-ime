@@ -38,7 +38,7 @@ const USAGE: &str = "\
 用法：
   ime-cli decode [按鍵...]       顯示分段與轉換結果；沒有按鍵參數時從 stdin 逐行讀取
   ime-cli nbest <k> [按鍵...]    列出前 k 名整句候選；沒有按鍵參數時從 stdin 逐行讀取
-  ime-cli eval --llm --right <cases.tsv>  欄位依序為按鍵、期望文字、前文、後文、其他可接受寫法
+  ime-cli eval [--llm] --right <cases.tsv>  欄位依序為按鍵、期望文字、前文、後文、其他可接受寫法
   ime-cli eval [--llm] <cases.tsv>
                                  跑評估集（按鍵<TAB>期望文字[<TAB>前文[<TAB>可接受的其他寫法…]]），有失敗案例時結束碼為 1；
                                  --llm 透過完整輸入引擎與語言模型轉換（需 llama 功能）
@@ -682,6 +682,7 @@ enum EvalMode {
     Decoder,
     Model,
     ModelRight,
+    DecoderRight,
     Candidates,
 }
 
@@ -710,7 +711,7 @@ fn eval(ime: &Ime, path: &str, mode: EvalMode) -> CliResult<ExitCode> {
             return Err(format!("{path}:{line_no}：缺少 <TAB> 分隔的期望文字").into());
         };
         let context = fields.next().unwrap_or("");
-        let right = if mode == EvalMode::ModelRight {
+        let right = if matches!(mode, EvalMode::DecoderRight | EvalMode::ModelRight) {
             fields
                 .next()
                 .ok_or_else(|| format!("{path}:{line_no}：需提供前文與後文欄位"))?
@@ -747,7 +748,7 @@ fn eval(ime: &Ime, path: &str, mode: EvalMode) -> CliResult<ExitCode> {
                 .join("] 或 [");
             writeln!(
                 out,
-                "✗ {path}:{line_no} {keys:?}\n    期望 {context}[{expected}]\n    得到 {context}[{got}]"
+                "✗ {path}:{line_no} {keys:?}\n    期望 {context}[{expected}]{right}\n    得到 {context}[{got}]{right}"
             )?;
         }
     }
@@ -1035,11 +1036,12 @@ fn run() -> CliResult<ExitCode> {
                 eval(&Ime::load()?, path, EvalMode::ModelRight)
             }
             [path] => eval(&Ime::load()?, path, EvalMode::Decoder),
+            [flag, path] if flag == "--right" => eval(&Ime::load()?, path, EvalMode::DecoderRight),
             [flag, path] if flag == "--llm" => eval(&Ime::load()?, path, EvalMode::Model),
             [flag, path] if flag == "--candidates" => {
                 eval(&Ime::load()?, path, EvalMode::Candidates)
             }
-            _ => Err("用法：ime-cli eval [--llm | --candidates] <cases.tsv>".into()),
+            _ => Err("用法：ime-cli eval [[--llm] [--right] | --candidates] <cases.tsv>".into()),
         },
         "replay" => {
             let known = ["--llm", "--show", "--first", "--out"];

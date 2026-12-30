@@ -191,10 +191,19 @@ impl Recent {
     }
 
     pub(crate) fn pronoun_hint(&self, spans: &[Span], lex: &dyn Lexicon) -> Option<&'static str> {
-        let pronoun = self.referent_pronoun?;
         let (subject, after) = spans.split_first()?;
         let SpanKind::Zhuyin(subject) = subject.kind else {
             return None;
+        };
+        let pronoun = if self.text.is_empty() {
+            // Only the ordinary ㄊㄚ reading is a pronoun. Keep explicit
+            // choices available and allow a more specific grammar rule to win.
+            if lex.primary_reading('他') != Some(subject) {
+                return None;
+            }
+            "他"
+        } else {
+            self.referent_pronoun?
         };
         if subject.is_pending() || !lex.reads_as_typed(pronoun, &[subject]) {
             return None;
@@ -205,6 +214,9 @@ impl Recent {
             .any(|span| span.kind == SpanKind::Zhuyin(subject))
         {
             return None;
+        }
+        if pronoun == "他" {
+            return Some(pronoun);
         }
         let mut predicate = [Syllable::default(); 3];
         let mut len = 0;
@@ -302,12 +314,12 @@ impl RecentLexicon<'_> {
         }
     }
 
-    fn prefer_referent_pronoun(&self, entries: &mut [Entry], syls: &[Syllable]) {
+    fn prefer_referent_pronoun(&self, entries: &mut [Entry], syls: &[Syllable]) -> bool {
         let Some(pronoun) = self.pronoun else {
-            return;
+            return false;
         };
         if syls.len() != 1 || syls[0].is_pending() || !self.base.reads_as_typed(pronoun, syls) {
-            return;
+            return false;
         }
         let Some(best) = entries
             .iter()
@@ -315,11 +327,17 @@ impl RecentLexicon<'_> {
             .map(|e| e.cost)
             .reduce(f32::min)
         else {
-            return;
+            return false;
         };
-        if let Some(entry) = entries.iter_mut().find(|e| e.text == pronoun) {
-            entry.cost = entry.cost.min((best - OTHER_PRONOUN_COST).max(0.0));
+        let cost = (best - OTHER_PRONOUN_COST).max(0.0);
+        if let Some(entry) = entries
+            .iter_mut()
+            .find(|e| e.text == pronoun && e.cost > cost)
+        {
+            entry.cost = cost;
+            return true;
         }
+        false
     }
 
     fn bigram_siblings(&self, word: &str) -> Vec<String> {
@@ -345,6 +363,9 @@ impl Lexicon for RecentLexicon<'_> {
     fn lookup(&self, syls: &[Syllable]) -> Vec<Entry> {
         let mut entries = self.base.lookup(syls);
         if self.recent.chars.is_empty() {
+            if self.prefer_referent_pronoun(&mut entries, syls) {
+                entries.sort_by(|a, b| a.cost.total_cmp(&b.cost).then_with(|| a.text.cmp(&b.text)));
+            }
             return entries;
         }
         if let Some(chars) = self.repeated(syls)

@@ -1,7 +1,6 @@
-# 已知失敗評估集：只用解碼器（不含語言模型）時目前會選錯的日常聊天句，用來追蹤改善，不用來擋退步
+# 無前文時，人稱代詞預設用「他」。有明確前文的對照組收在 context.tsv。
 # 格式：按鍵<TAB>期望文字[<TAB>前文]；按鍵由詞庫的常用讀音產生（大千鍵盤，完整詞庫）
 # 只用解碼器：ime-cli eval eval/hard.tsv
 # 含語言模型：IME_LLAMA_MODEL=... cargo run --release -p ime-cli --features llama -- eval --llm eval/hard.tsv
-# 無前文的人稱歧義；有明確前文的對照組收在 context.tsv。
-w8 1j6ru04xk7	它不見了
-w8 cp3dk394	牠很可愛
+w8 1j6ru04xk7	他不見了
+w8 cp3dk394	他很可愛
