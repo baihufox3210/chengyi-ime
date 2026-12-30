@@ -871,3 +871,210 @@ fn opt_in_surrounding_does_not_send_text_for_private_or_inactive_contexts() {
     assert!(matches!(rx.recv().unwrap().1, ShellMsg::FocusOut { .. }));
     assert_eq!(snapshot(&mut c), 0);
 }
+
+#[test]
+fn synced_surrounding_deduplicates_bounded_text_and_preserves_cursor_and_selection() {
+    let d = Dir::new();
+    let ep = d.endpoint();
+    let rx = server(&ep, 1, Box::new(|s, id, _| reply(s, id, false, vec![])));
+    let mut c = client_for(&ep);
+    c.request(
+        ShellMsg::FocusIn {
+            ctx: 2,
+            program: "kate".into(),
+            caps: 0,
+        },
+        2,
+    );
+    assert!(matches!(rx.recv().unwrap().1, ShellMsg::FocusIn { .. }));
+
+    let left = "字".repeat(ime_protocol::SURROUNDING_CHARS - 1) + "a";
+    let mut doc = "無".repeat(90_000) + &left + "右😀末";
+    let cursor = doc.len() - "右😀末".len();
+    let sync = |c: &mut ImeClient, doc: &str, cursor, right| unsafe {
+        ime_sync_surrounding_n(c, 2, doc.as_ptr().cast(), doc.len(), cursor, right)
+    };
+    sync(&mut c, &doc, cursor, 2);
+    for _ in 0..1_000 {
+        sync(&mut c, &doc, cursor, 2);
+    }
+    doc.replace_range(.."無".len(), "外");
+    sync(&mut c, &doc, cursor, 2);
+    doc.replace_range(cursor..cursor + "右".len(), "新");
+    sync(&mut c, &doc, cursor, 2);
+    sync(&mut c, &doc, cursor, 0);
+    sync(&mut c, "左😀", "左".len(), 2);
+    sync(&mut c, "左😀", "左😀".len(), 2);
+    sync(&mut c, "", 0, 0);
+    sync(&mut c, "", 0, 0);
+    assert_eq!(c.contexts[&2].surrounding.as_ref().unwrap().text.len(), 0);
+    c.request(key(2, 'x'), 2);
+
+    for (left, right) in [
+        (left.as_str(), "右😀"),
+        (left.as_str(), "新😀"),
+        (left.as_str(), ""),
+        ("左", "😀"),
+        ("左😀", ""),
+        ("", ""),
+    ] {
+        assert_eq!(
+            rx.recv().unwrap().1,
+            ShellMsg::Surrounding {
+                ctx: 2,
+                text: format!("{left}{right}"),
+                cursor: left.len() as u32,
+            }
+        );
+    }
+    assert_eq!(rx.recv().unwrap().1, key(2, 'x'));
+}
+
+#[test]
+fn synced_surrounding_replays_latest_before_keys_and_resends_after_a_commit() {
+    let d = Dir::new();
+    let ep = d.endpoint();
+    let rx = server(
+        &ep,
+        2,
+        Box::new(|s, id, msg| match msg {
+            ShellMsg::Surrounding { text, .. } if text == "失敗" => {
+                s.shutdown(std::net::Shutdown::Both).ok();
+            }
+            ShellMsg::Key { key, .. } if key.ch == Some('a') => {
+                reply(s, id, true, vec![Action::Commit("提交".into())]);
+            }
+            _ => reply(s, id, false, vec![]),
+        }),
+    );
+    let mut c = client_for(&ep);
+    let focus = ShellMsg::FocusIn {
+        ctx: 2,
+        program: "kate".into(),
+        caps: 0,
+    };
+    let snapshot = |text: &str| ShellMsg::Surrounding {
+        ctx: 2,
+        text: text.into(),
+        cursor: text.len() as u32,
+    };
+    c.request(focus.clone(), 2);
+    let epoch = unsafe { ime_client_connection_epoch(&mut c) };
+    c.sync_surrounding(2, "成功".as_bytes(), "成功".len(), 0);
+    c.request(key(2, 'a'), 2);
+    c.sync_surrounding(2, "成功".as_bytes(), "成功".len(), 0);
+    c.sync_surrounding(2, "失敗".as_bytes(), "失敗".len(), 0);
+    assert_eq!(unsafe { ime_client_connection_epoch(&mut c) }, 0);
+    c.reconnect_interval = Duration::MAX;
+    c.sync_surrounding(2, "最新".as_bytes(), "最新".len(), 0);
+    c.reconnect_interval = Duration::ZERO;
+    c.request(key(2, 'b'), 2);
+    assert_ne!(unsafe { ime_client_connection_epoch(&mut c) }, epoch);
+    c.sync_surrounding(2, "最新".as_bytes(), "最新".len(), 0);
+    c.request(key(2, 'c'), 2);
+
+    for expected in [
+        (0, focus.clone()),
+        (0, snapshot("成功")),
+        (0, key(2, 'a')),
+        (0, snapshot("成功")),
+        (0, snapshot("失敗")),
+        (1, focus),
+        (1, snapshot("最新")),
+        (1, key(2, 'b')),
+        (1, key(2, 'c')),
+    ] {
+        assert_eq!(rx.recv().unwrap(), expected);
+    }
+}
+
+#[test]
+fn synced_surrounding_drops_the_snapshot_on_privacy_and_focus_boundaries() {
+    let d = Dir::new();
+    let ep = d.endpoint();
+    let rx = server(&ep, 1, Box::new(|s, id, _| reply(s, id, false, vec![])));
+    let mut c = client_for(&ep);
+    c.sync_surrounding(2, b"secret", 0, usize::MAX);
+    for (program, flags, is_private) in [
+        ("kate", 0, false),
+        ("kate", caps::PASSWORD, true),
+        ("org.kde.konsole", 0, true),
+        ("org.keepassxc.KeePassXC", 0, true),
+        ("kate", caps::SENSITIVE, true),
+        ("kate", caps::TERMINAL, true),
+        ("kate", 0, false),
+    ] {
+        let focus = ShellMsg::FocusIn {
+            ctx: 2,
+            program: program.into(),
+            caps: flags,
+        };
+        c.request(focus.clone(), 2);
+        c.sync_surrounding(2, b"public", 3, 2);
+        assert_eq!(rx.recv().unwrap().1, focus);
+        if is_private {
+            assert!(c.contexts[&2].surrounding.is_none());
+        } else {
+            assert_eq!(
+                rx.recv().unwrap().1,
+                ShellMsg::Surrounding {
+                    ctx: 2,
+                    text: "publi".into(),
+                    cursor: 3
+                }
+            );
+        }
+    }
+    c.request(ShellMsg::FocusOut { ctx: 2 }, 2);
+    c.sync_surrounding(2, b"secret", 0, usize::MAX);
+    c.request(key(3, 'x'), 3);
+    assert_eq!(rx.recv().unwrap().1, ShellMsg::FocusOut { ctx: 2 });
+    assert_eq!(rx.recv().unwrap().1, key(3, 'x'));
+}
+
+#[test]
+fn surrounding_response_replaces_earlier_push_with_stale_preedit() {
+    let d = Dir::new();
+    let ep = d.endpoint();
+    let preedit = |text: &str| Action::Preedit {
+        segments: vec![PreeditSeg {
+            text: text.into(),
+            style: 0,
+        }],
+        cursor: 0,
+    };
+    let _rx = server(
+        &ep,
+        1,
+        Box::new(move |s, id, msg| {
+            let actions = if matches!(msg, ShellMsg::Surrounding { .. }) {
+                write_frame(
+                    s,
+                    &Frame::Push {
+                        ctx: 2,
+                        actions: vec![preedit("舊"), Action::Notice("保留".into())],
+                    },
+                )
+                .unwrap();
+                vec![preedit("新")]
+            } else {
+                vec![]
+            };
+            reply(s, id, false, actions);
+        }),
+    );
+    let mut c = client_for(&ep);
+    c.request(
+        ShellMsg::FocusIn {
+            ctx: 2,
+            program: "kate".into(),
+            caps: 0,
+        },
+        2,
+    );
+    c.sync_surrounding(2, b"new", 1, 2);
+    assert_eq!(
+        c.take_actions(),
+        [(2, Action::Notice("保留".into())), (2, preedit("新"))]
+    );
+}

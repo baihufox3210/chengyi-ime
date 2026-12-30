@@ -82,6 +82,8 @@ void ime_client_free(ImeClient *c);
 
 int ime_client_fd(ImeClient *c);
 int ime_client_current_fd(ImeClient *c);
+/* Identity of the live connection, or zero while disconnected. */
+uint64_t ime_client_connection_epoch(ImeClient *c);
 void ime_client_read_ready(ImeClient *c);
 size_t ime_client_drain(ImeClient *c, ImeActionFn f, void *user);
 
@@ -97,6 +99,11 @@ int ime_surrounding_n(ImeClient *c, uint64_t ctx, const char *text, size_t len, 
  * Call only with no selection. text points to len readable bytes. */
 int ime_surrounding_with_right_n(ImeClient *c, uint64_t ctx, const char *text, size_t len,
                                  size_t cursor_bytes);
+/* Keep the latest bounded snapshot for this active, non-private context and send changes.
+ * text points to len readable bytes. right_chars is capped by the protocol, and must be
+ * zero while text is selected. Use an empty snapshot to clear earlier surrounding text. */
+void ime_sync_surrounding_n(ImeClient *c, uint64_t ctx, const char *text, size_t len,
+                            size_t cursor_bytes, size_t right_chars);
 int ime_key(ImeClient *c, uint64_t ctx, uint32_t unicode, uint32_t named, uint32_t mods);
 
 int ime_admin_list(ImeClient *c, ImeWordFn f, void *user, uint32_t *total);

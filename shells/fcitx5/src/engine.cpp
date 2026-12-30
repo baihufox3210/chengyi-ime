@@ -274,6 +274,13 @@ constexpr auto kSymbolGridHint = static_cast<fcitx::CandidateLayoutHint>(3);
 ChengyiImeEngine::ChengyiImeEngine(fcitx::Instance *instance)
     : instance_(instance), client_(ime_client_new(nullptr)) {
     reloadConfig();
+    surroundingEvent_ = instance_->eventLoop().addDeferEvent([this](fcitx::EventSource *) {
+        flushPendingSurrounding();
+        watchFd();
+        apply();
+        return true;
+    });
+    surroundingEvent_->setEnabled(false);
     watchers_.emplace_back(instance_->watchEvent(
         fcitx::EventType::InputContextDestroyed, fcitx::EventWatcherPhase::Default,
         [this](fcitx::Event &e) {
@@ -287,7 +294,9 @@ ChengyiImeEngine::ChengyiImeEngine(fcitx::Instance *instance)
         fcitx::EventType::InputContextSurroundingTextUpdated, fcitx::EventWatcherPhase::Default,
         [this](fcitx::Event &e) {
             auto *ic = static_cast<fcitx::InputContextEvent &>(e).inputContext();
-            if (auto id = knownId(ic)) sendSurrounding(ic, *id);
+            if (auto id = knownId(ic); id && activeContexts_.contains(*id) && !isPrivate(ic)) {
+                queueSurrounding(*id);
+            }
         }));
     watchers_.emplace_back(instance_->watchEvent(
         fcitx::EventType::InputContextCapabilityChanged, fcitx::EventWatcherPhase::Default,
@@ -302,14 +311,13 @@ ChengyiImeEngine::ChengyiImeEngine(fcitx::Instance *instance)
             const auto changed = active->second.caps ^ caps;
             active->second.caps = caps;
             if (!(changed & privacy)) {
-                if (changed & IME_CAP_SURROUNDING_TEXT) sendSurrounding(ic, *id);
+                if (changed & IME_CAP_SURROUNDING_TEXT) queueSurrounding(*id);
                 return;
             }
             // Focus-in resets the engine state across a privacy boundary.
-            sentSurrounding_.erase(*id);
             focusIn(ic, *id, caps);
-            apply();
             watchFd();
+            apply();
         }));
     watchFd();
 }
@@ -317,6 +325,7 @@ ChengyiImeEngine::ChengyiImeEngine(fcitx::Instance *instance)
 ChengyiImeEngine::~ChengyiImeEngine() {
     watchers_.clear();
     ioEvent_.reset();
+    surroundingEvent_.reset();
     ime_client_free(client_);
 }
 
@@ -434,7 +443,7 @@ std::optional<uint64_t> ChengyiImeEngine::knownId(fcitx::InputContext *ic) const
 void ChengyiImeEngine::forget(fcitx::InputContext *ic) {
     auto it = ids_.find(ic->uuid());
     if (it == ids_.end()) return;
-    sentSurrounding_.erase(it->second);
+    pendingSurrounding_.erase(it->second);
     activeContexts_.erase(it->second);
     uuids_.erase(it->second);
     ids_.erase(it);
@@ -446,33 +455,49 @@ fcitx::InputContext *ChengyiImeEngine::find(uint64_t id) {
     return instance_->inputContextManager().findByUUID(it->second);
 }
 
+void ChengyiImeEngine::queueSurrounding(uint64_t id) {
+    if (pendingSurrounding_.empty()) surroundingEvent_->setEnabled(true);
+    pendingSurrounding_.insert(id);
+}
+
+void ChengyiImeEngine::flushSurrounding(fcitx::InputContext *ic, uint64_t id) {
+    if (!pendingSurrounding_.erase(id)) return;
+    if (pendingSurrounding_.empty()) surroundingEvent_->setEnabled(false);
+    sendSurrounding(ic, id);
+}
+
+void ChengyiImeEngine::flushPendingSurrounding() {
+    surroundingEvent_->setEnabled(false);
+    // One observation of the latest frontend state covers all pending updates.
+    const auto pending = std::exchange(pendingSurrounding_, {});
+    for (auto id : pending) {
+        if (auto *ic = find(id)) sendSurrounding(ic, id);
+    }
+}
+
 void ChengyiImeEngine::sendSurrounding(fcitx::InputContext *ic, uint64_t id) {
-    if (!activeContexts_.contains(id) || isPrivate(ic)) return;
+    auto active = activeContexts_.find(id);
+    if (active == activeContexts_.end() || isPrivate(ic)) return;
     const auto &st = ic->surroundingText();
     if (!ic->capabilityFlags().test(fcitx::CapabilityFlag::SurroundingText) || !st.isValid()) {
-        // Invalidate a previously sent snapshot once. Editors that never
+        // Invalidate a previously observed snapshot once. Editors that never
         // supply surrounding text can still rely on local commit history.
-        if (!sentSurrounding_.erase(id)) return;
-        ime_surrounding_n(client_, id, "", 0, 0);
-    } else {
-        const auto &text = st.text();
-        const auto cursor = charsToBytes(text, st.cursor());
-        sentSurrounding_.insert(id);
-        if (rightContext_ != RightContext::Off && st.cursor() == st.anchor()) {
-            // Clip before IPC so the fast path never sends unused editor text.
-            const auto end = rightContext_ == RightContext::Fast
-                ? cursor + charsToBytes(std::string_view(text).substr(cursor), 2)
-                : text.size();
-            ime_surrounding_with_right_n(client_, id, text.data(), end, cursor);
-        } else {
-            ime_surrounding_n(client_, id, text.data(), text.size(), cursor);
+        if (std::exchange(active->second.hasSurrounding, false)) {
+            ime_sync_surrounding_n(client_, id, "", 0, 0, 0);
         }
+        return;
     }
-    apply();
+    const auto &text = st.text();
+    const auto cursor = charsToBytes(text, st.cursor());
+    const size_t rightChars = st.cursor() != st.anchor() || rightContext_ == RightContext::Off ? 0
+                            : rightContext_ == RightContext::Fast ? 2 : SIZE_MAX;
+    active->second.hasSurrounding = true;
+    ime_sync_surrounding_n(client_, id, text.data(), text.size(), cursor, rightChars);
 }
 
 void ChengyiImeEngine::focusIn(fcitx::InputContext *ic, uint64_t id, uint32_t caps) {
     reloadConfig();
+    pendingSurrounding_.erase(id);
     activeContexts_.insert_or_assign(id, ActiveContext{caps, *config_.pageSize});
     ime_focus_in(client_, id, ic->program().c_str(), caps);
 }
@@ -481,17 +506,18 @@ void ChengyiImeEngine::activate(const fcitx::InputMethodEntry &, fcitx::InputCon
     auto *ic = event.inputContext();
     uint64_t id = idFor(ic);
     focusIn(ic, id, capsOf(ic));
-    sendSurrounding(ic, id);
-    apply();
+    queueSurrounding(id);
     watchFd();
+    apply();
 }
 
 void ChengyiImeEngine::deactivate(const fcitx::InputMethodEntry &, fcitx::InputContextEvent &event) {
     auto *ic = event.inputContext();
     if (auto id = knownId(ic)) {
-        sentSurrounding_.erase(*id);
+        flushSurrounding(ic, *id);
         activeContexts_.erase(*id);
         ime_focus_out(client_, *id);
+        watchFd();
         apply();
     }
     ic->inputPanel().reset();
@@ -501,7 +527,9 @@ void ChengyiImeEngine::deactivate(const fcitx::InputMethodEntry &, fcitx::InputC
 
 void ChengyiImeEngine::reset(const fcitx::InputMethodEntry &, fcitx::InputContextEvent &event) {
     if (auto id = knownId(event.inputContext())) {
+        flushSurrounding(event.inputContext(), *id);
         ime_reset(client_, *id);
+        watchFd();
         apply();
     }
 }
@@ -520,9 +548,11 @@ void ChengyiImeEngine::keyEvent(const fcitx::InputMethodEntry &, fcitx::KeyEvent
     if (mods == (IME_MOD_CTRL | IME_MOD_ALT) && std::getenv("CHENGYI_SYMBOL_GRID")) {
         mods |= IME_MOD_SYMBOL_GRID;
     }
-    int handled = ime_key(client_, idFor(ic), uni, named, mods);
-    apply();
+    const auto id = idFor(ic);
+    flushSurrounding(ic, id);
+    int handled = ime_key(client_, id, uni, named, mods);
     watchFd();
+    apply();
     if (handled) keyEvent.filterAndAccept();
 }
 
@@ -531,33 +561,43 @@ void ChengyiImeEngine::selectCandidate(fcitx::InputContext *ic, int index) {
     if (!id || isPassword(ic)) return;
     auto active = activeContexts_.find(*id);
     if (active == activeContexts_.end()) return;
+    uint32_t named = IME_KEY_NONE;
+    uint32_t uni = 0;
     if (index == kPreviousPage || index == kNextPage) {
-        ime_key(client_, idFor(ic), 0, index == kPreviousPage ? IME_KEY_PAGE_UP : IME_KEY_PAGE_DOWN, 0);
+        named = index == kPreviousPage ? IME_KEY_PAGE_UP : IME_KEY_PAGE_DOWN;
     } else if (index >= 0 && index < kGridPageSize && symbolPicker_ && std::getenv("CHENGYI_SYMBOL_GRID")) {
-        ime_key(client_, idFor(ic), static_cast<uint32_t>(0xe000 + index), IME_KEY_NONE, 0);
+        uni = static_cast<uint32_t>(0xe000 + index);
     } else if (index >= 0 && index < active->second.pageSize) {
-        ime_key(client_, idFor(ic), static_cast<uint32_t>('1' + index), IME_KEY_NONE, 0);
+        uni = static_cast<uint32_t>('1' + index);
     } else {
         return;
     }
-    apply();
+    flushSurrounding(ic, *id);
+    ime_key(client_, *id, uni, named, 0);
     watchFd();
+    apply();
 }
 
 void ChengyiImeEngine::apply() { ime_client_drain(client_, &ChengyiImeEngine::onAction, this); }
 
 void ChengyiImeEngine::watchFd() {
     int fd = ime_client_fd(client_);
-    if (fd == watchedFd_ && ioEvent_ && ioEvent_->isEnabled()) return;
+    const auto connection = ime_client_connection_epoch(client_);
+    if (connection == watchedConnection_ && ioEvent_ && ioEvent_->isEnabled()) return;
     ioEvent_.reset();
-    watchedFd_ = fd;
+    watchedConnection_ = connection;
     if (fd < 0) return;
     ioEvent_ = instance_->eventLoop().addIOEvent(
         fd, fcitx::IOEventFlags{fcitx::IOEventFlag::In, fcitx::IOEventFlag::Err, fcitx::IOEventFlag::Hup},
         [this](fcitx::EventSourceIO *src, int, fcitx::IOEventFlags) {
             ime_client_read_ready(client_);
+            if (!pendingSurrounding_.empty()) flushPendingSurrounding();
+            const auto connection = ime_client_connection_epoch(client_);
+            if (connection != watchedConnection_) {
+                src->setEnabled(false);
+                if (connection != 0) surroundingEvent_->setEnabled(true);
+            }
             apply();
-            if (ime_client_current_fd(client_) != watchedFd_) src->setEnabled(false);
             return true;
         });
 }

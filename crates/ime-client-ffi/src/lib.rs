@@ -5,6 +5,7 @@ use ime_protocol::{
     Action, AdminReply, AdminReq, CtxId, Frame, FrameBuf, KeyEvent, ModelInfo, ModelState,
     NamedKey, ShellMsg, WordInfo, caps, privacy,
 };
+use std::borrow::Cow;
 use std::collections::{HashMap, VecDeque};
 use std::ffi::{CStr, CString, c_char, c_int, c_void};
 use std::io::{self, Read, Write};
@@ -68,10 +69,26 @@ pub type ImeModelFn = extern "C" fn(
 
 const UNEXPECTED_REPLY: &str = "輸入法服務回應了非預期的內容";
 
-#[derive(Debug, Clone)]
 struct Focus {
     program: String,
     caps: u32,
+    private: bool,
+    surrounding: Option<SurroundingSnapshot>,
+}
+
+struct SurroundingSnapshot {
+    text: String,
+    cursor: u32,
+}
+
+impl SurroundingSnapshot {
+    fn message(&self, ctx: CtxId) -> ShellMsg {
+        ShellMsg::Surrounding {
+            ctx,
+            text: self.text.clone(),
+            cursor: self.cursor,
+        }
+    }
 }
 
 fn is_timeout(e: &io::Error) -> bool {
@@ -84,6 +101,7 @@ fn is_timeout(e: &io::Error) -> bool {
 pub struct ImeClient {
     endpoint: String,
     stream: Option<transport::Stream>,
+    connection_epoch: u64,
     buf: FrameBuf,
     queue: VecDeque<(CtxId, Action)>,
     contexts: HashMap<CtxId, Focus>,
@@ -97,11 +115,19 @@ pub struct ImeClient {
     last_error: CString,
 }
 
+#[derive(Clone, Copy)]
+enum ResponseBoundary {
+    Ordinary,
+    Focus,
+    Surrounding,
+}
+
 impl ImeClient {
     pub fn new(endpoint: impl Into<String>) -> Self {
         ImeClient {
             endpoint: endpoint.into(),
             stream: None,
+            connection_epoch: 0,
             buf: FrameBuf::default(),
             queue: VecDeque::new(),
             contexts: HashMap::new(),
@@ -165,23 +191,28 @@ impl ImeClient {
             return false;
         }
         self.stream = Some(stream);
+        self.connection_epoch = self.connection_epoch.wrapping_add(1).max(1);
         self.buf = FrameBuf::default();
 
-        let replay: Vec<(CtxId, Focus)> = self
+        let replay: Vec<_> = self
             .contexts
             .iter()
             .filter(|(c, _)| Some(**c) != skip)
-            .map(|(c, f)| (*c, f.clone()))
+            .map(|(&ctx, f)| (ctx, f.program.clone(), f.caps))
             .collect();
-        for (ctx, f) in replay {
+        for (ctx, program, caps) in replay {
             self.exchange(
-                ShellMsg::FocusIn {
-                    ctx,
-                    program: f.program,
-                    caps: f.caps,
-                },
+                ShellMsg::FocusIn { ctx, program, caps },
                 ctx,
+                ResponseBoundary::Focus,
             );
+            if let Some(msg) = self.contexts[&ctx]
+                .surrounding
+                .as_ref()
+                .map(|snapshot| snapshot.message(ctx))
+            {
+                self.exchange(msg, ctx, ResponseBoundary::Surrounding);
+            }
             if self.stream.is_none() {
                 return false;
             }
@@ -189,7 +220,7 @@ impl ImeClient {
         true
     }
 
-    fn pump(&mut self, want: Option<(u32, CtxId, bool)>) -> io::Result<Option<bool>> {
+    fn pump(&mut self, want: Option<(u32, CtxId, ResponseBoundary)>) -> io::Result<Option<bool>> {
         let stream = self.stream.as_mut().ok_or(io::ErrorKind::NotConnected)?;
         let mut tmp = [0u8; 8192];
         let n = stream.read(&mut tmp)?;
@@ -210,21 +241,44 @@ impl ImeClient {
             match frame {
                 Frame::Response { id, resp } => {
                     if let Some((_, ctx, boundary)) = want.filter(|&(wanted, _, _)| wanted == id) {
-                        // Pushes before this response describe the previous field.
-                        // Keep commits and notices, but never render stale composition.
-                        if boundary {
-                            self.queue.retain(|(target, action)| {
-                                *target != ctx
-                                    || matches!(action, Action::Commit(_) | Action::Notice(_))
-                            });
+                        match boundary {
+                            ResponseBoundary::Focus => {
+                                // Keep commits and notices across field transitions.
+                                self.queue.retain(|(target, action)| {
+                                    *target != ctx
+                                        || matches!(action, Action::Commit(_) | Action::Notice(_))
+                                });
+                            }
+                            ResponseBoundary::Surrounding => {
+                                // An earlier push can describe the old surrounding text.
+                                // Keep each UI element unless the response replaces it.
+                                let preedit = resp
+                                    .actions
+                                    .iter()
+                                    .any(|a| matches!(a, Action::Preedit { .. }));
+                                let candidates = resp
+                                    .actions
+                                    .iter()
+                                    .any(|a| matches!(a, Action::Candidates { .. }));
+                                if preedit || candidates {
+                                    self.queue.retain(|(target, action)| {
+                                        *target != ctx
+                                            || match action {
+                                                Action::Preedit { .. } => !preedit,
+                                                Action::Candidates { .. } => !candidates,
+                                                _ => true,
+                                            }
+                                    });
+                                }
+                            }
+                            ResponseBoundary::Ordinary => {}
                         }
-                        self.queue
-                            .extend(resp.actions.into_iter().map(|a| (ctx, a)));
+                        self.queue_actions(ctx, resp.actions);
                         found = Some(resp.handled);
                     }
                 }
                 Frame::Push { ctx, actions } => {
-                    self.queue.extend(actions.into_iter().map(|a| (ctx, a)));
+                    self.queue_actions(ctx, actions);
                 }
                 Frame::AdminReply { id, reply } => {
                     // Only the awaited id may fill the slot; stale replies must not overwrite it.
@@ -238,16 +292,23 @@ impl ImeClient {
         Ok(found)
     }
 
-    fn exchange(&mut self, msg: ShellMsg, ctx: CtxId) -> Option<bool> {
+    fn queue_actions(&mut self, ctx: CtxId, actions: Vec<Action>) {
+        if actions
+            .iter()
+            .any(|action| matches!(action, Action::Commit(_)))
+            && let Some(focus) = self.contexts.get_mut(&ctx)
+        {
+            // The daemon appends committed text to its own context. The next
+            // editor snapshot must replace that context even if its bytes repeat.
+            focus.surrounding = None;
+        }
+        self.queue
+            .extend(actions.into_iter().map(|action| (ctx, action)));
+    }
+
+    fn exchange(&mut self, msg: ShellMsg, ctx: CtxId, boundary: ResponseBoundary) -> Option<bool> {
         let id = self.next_id;
         self.next_id = self.next_id.wrapping_add(1);
-        let boundary = matches!(
-            msg,
-            ShellMsg::FocusIn { .. }
-                | ShellMsg::FocusOut { .. }
-                | ShellMsg::Reset { .. }
-                | ShellMsg::Destroy { .. }
-        );
         let frame = Frame::Request { id, msg }.encode().ok()?;
         let written = self.stream.as_mut()?.write_all(&frame);
         if written.is_err() {
@@ -362,25 +423,67 @@ impl ImeClient {
 
     pub fn request(&mut self, msg: ShellMsg, ctx: CtxId) -> bool {
         let focusing = matches!(msg, ShellMsg::FocusIn { .. });
-        match &msg {
+        let boundary = match &msg {
             ShellMsg::FocusIn { program, caps, .. } => {
+                let privacy = caps::PASSWORD | caps::SENSITIVE | caps::TERMINAL;
                 self.contexts.insert(
                     ctx,
                     Focus {
                         program: program.clone(),
                         caps: *caps,
+                        private: (*caps | privacy::caps_for(program)) & privacy != 0,
+                        surrounding: None,
                     },
                 );
+                ResponseBoundary::Focus
             }
             ShellMsg::Destroy { .. } | ShellMsg::FocusOut { .. } => {
                 self.contexts.remove(&ctx);
+                ResponseBoundary::Focus
             }
-            _ => {}
-        }
+            ShellMsg::Reset { .. } => ResponseBoundary::Focus,
+            _ => ResponseBoundary::Ordinary,
+        };
         if !self.connect(focusing.then_some(ctx)) {
             return false;
         }
-        self.exchange(msg, ctx).unwrap_or(false)
+        self.exchange(msg, ctx, boundary).unwrap_or(false)
+    }
+
+    fn sync_surrounding(&mut self, ctx: CtxId, bytes: &[u8], cursor: usize, right_chars: usize) {
+        let Some(focus) = self.contexts.get_mut(&ctx) else {
+            return;
+        };
+        if focus.private {
+            return;
+        }
+
+        let (left, right) = surrounding_parts(bytes, cursor, right_chars);
+        let changed = !focus.surrounding.as_ref().is_some_and(|snapshot| {
+            let (prev_left, prev_right) = snapshot.text.split_at(snapshot.cursor as usize);
+            prev_left == left && prev_right == right
+        });
+        if changed {
+            let mut text = String::with_capacity(left.len() + right.len());
+            text.push_str(&left);
+            text.push_str(right);
+            focus.surrounding = Some(SurroundingSnapshot {
+                text,
+                cursor: left.len() as u32,
+            });
+        }
+
+        if !self.is_connected() {
+            // Reconnect sends the newest snapshot following its FocusIn.
+            self.connect(None);
+        } else if changed {
+            let msg = self.contexts[&ctx]
+                .surrounding
+                .as_ref()
+                .unwrap()
+                .message(ctx);
+            self.exchange(msg, ctx, ResponseBoundary::Surrounding);
+        }
     }
 
     pub fn read_ready(&mut self) {
@@ -477,6 +580,15 @@ pub unsafe extern "C" fn ime_client_current_fd(c: *mut ImeClient) -> c_int {
 }
 
 #[unsafe(no_mangle)]
+pub unsafe extern "C" fn ime_client_connection_epoch(c: *mut ImeClient) -> u64 {
+    guard(0, || {
+        unsafe { client(c) }
+            .filter(|c| c.is_connected())
+            .map_or(0, |c| c.connection_epoch)
+    })
+}
+
+#[unsafe(no_mangle)]
 pub unsafe extern "C" fn ime_client_read_ready(c: *mut ImeClient) {
     guard((), || {
         if let Some(c) = unsafe { client(c) } {
@@ -525,7 +637,7 @@ pub extern "C" fn ime_surrounding_chars() -> usize {
     ime_protocol::SURROUNDING_CHARS
 }
 
-fn surrounding_window(bytes: &[u8], cursor: usize, include_right: bool) -> (String, u32) {
+fn surrounding_parts(bytes: &[u8], cursor: usize, right_chars: usize) -> (Cow<'_, str>, &str) {
     // Bound reads and allocation even when the caller supplies the entire document.
     let mut end = cursor.min(bytes.len());
     while end > 0 && end < bytes.len() && bytes[end] & 0xc0 == 0x80 {
@@ -541,28 +653,41 @@ fn surrounding_window(bytes: &[u8], cursor: usize, include_right: bool) -> (Stri
         .rev()
         .nth(ime_protocol::SURROUNDING_CHARS - 1)
         .map_or(0, |(i, _)| i);
-    let mut text = prefix[offset..].to_owned();
-    let wire_cursor = text.len() as u32;
-    if include_right && end == cursor {
-        let mut right_end = end
-            .saturating_add(4 * ime_protocol::RIGHT_CONTEXT_CHARS)
-            .min(bytes.len());
+    let left = match prefix {
+        Cow::Borrowed(prefix) => Cow::Borrowed(&prefix[offset..]),
+        Cow::Owned(mut prefix) => {
+            prefix.drain(..offset);
+            Cow::Owned(prefix)
+        }
+    };
+    let mut suffix = "";
+    let right_chars = right_chars.min(ime_protocol::RIGHT_CONTEXT_CHARS);
+    if right_chars != 0 && end == cursor {
+        let mut right_end = end.saturating_add(4 * right_chars).min(bytes.len());
         while right_end > end && right_end < bytes.len() && bytes[right_end] & 0xc0 == 0x80 {
             right_end -= 1;
         }
         if let Ok(right) = std::str::from_utf8(&bytes[end..right_end]) {
             let cut = right
                 .char_indices()
-                .nth(ime_protocol::RIGHT_CONTEXT_CHARS)
+                .nth(right_chars)
                 .map_or(right.len(), |(i, _)| i);
-            text.push_str(&right[..cut]);
+            suffix = &right[..cut];
         }
     }
+    (left, suffix)
+}
+
+fn surrounding_window(bytes: &[u8], cursor: usize, right_chars: usize) -> (String, u32) {
+    let (left, right) = surrounding_parts(bytes, cursor, right_chars);
+    let wire_cursor = left.len() as u32;
+    let mut text = left.into_owned();
+    text.push_str(right);
     (text, wire_cursor)
 }
 
 fn send_surrounding(c: *mut ImeClient, ctx: u64, bytes: &[u8], cursor: usize) -> c_int {
-    let (text, cursor) = surrounding_window(bytes, cursor, false);
+    let (text, cursor) = surrounding_window(bytes, cursor, 0);
     send(c, ctx, ShellMsg::Surrounding { ctx, text, cursor })
 }
 
@@ -620,18 +745,36 @@ pub unsafe extern "C" fn ime_surrounding_with_right_n(
         let Some(focus) = c.contexts.get(&ctx) else {
             return 0;
         };
-        let caps = focus.caps | privacy::caps_for(&focus.program);
-        if caps & (caps::PASSWORD | caps::SENSITIVE | caps::TERMINAL) != 0
-            || text.is_null()
-            || len > isize::MAX as usize
-        {
+        if focus.private || text.is_null() || len > isize::MAX as usize {
             return 0;
         }
         // The caller supplies len readable bytes for the duration of the call.
         let bytes = unsafe { std::slice::from_raw_parts(text.cast(), len) };
-        let (text, cursor) = surrounding_window(bytes, cursor, true);
+        let (text, cursor) = surrounding_window(bytes, cursor, ime_protocol::RIGHT_CONTEXT_CHARS);
         c_int::from(c.request(ShellMsg::Surrounding { ctx, text, cursor }, ctx))
     })
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn ime_sync_surrounding_n(
+    c: *mut ImeClient,
+    ctx: u64,
+    text: *const c_char,
+    len: usize,
+    cursor: usize,
+    right_chars: usize,
+) {
+    guard((), || {
+        let Some(c) = (unsafe { client(c) }) else {
+            return;
+        };
+        if text.is_null() || len > isize::MAX as usize {
+            return;
+        }
+        // The caller supplies len readable bytes for the duration of the call.
+        let bytes = unsafe { std::slice::from_raw_parts(text.cast(), len) };
+        c.sync_surrounding(ctx, bytes, cursor, right_chars);
+    });
 }
 
 #[unsafe(no_mangle)]

@@ -56,6 +56,9 @@ private:
     void forget(fcitx::InputContext *ic);
     fcitx::InputContext *find(uint64_t id);
     void focusIn(fcitx::InputContext *ic, uint64_t id, uint32_t caps);
+    void queueSurrounding(uint64_t id);
+    void flushSurrounding(fcitx::InputContext *ic, uint64_t id);
+    void flushPendingSurrounding();
     void sendSurrounding(fcitx::InputContext *ic, uint64_t id);
     void apply();
     void watchFd();
@@ -68,10 +71,11 @@ private:
     std::optional<struct stat> configFileStamp_;
     bool configFileMissing_ = false;
     ImeClient *client_;
-    int watchedFd_ = -1;
+    uint64_t watchedConnection_ = 0;
     uint64_t nextId_ = 1;
     std::unique_ptr<fcitx::EventSourceIO> ioEvent_;
     std::unique_ptr<fcitx::EventSource> pageEvent_;
+    std::unique_ptr<fcitx::EventSource> surroundingEvent_;
     std::vector<std::unique_ptr<fcitx::HandlerTableEntry<fcitx::EventHandler>>> watchers_;
     std::map<fcitx::ICUUID, uint64_t> ids_;
     std::unordered_map<uint64_t, fcitx::ICUUID> uuids_;
@@ -79,9 +83,10 @@ private:
     struct ActiveContext {
         uint32_t caps;
         int pageSize;
+        bool hasSurrounding = false;
     };
     std::unordered_map<uint64_t, ActiveContext> activeContexts_;
-    std::unordered_set<uint64_t> sentSurrounding_;
+    std::unordered_set<uint64_t> pendingSurrounding_;
 
     fcitx::Text preedit_;
     uint32_t preeditCursor_ = 0;
