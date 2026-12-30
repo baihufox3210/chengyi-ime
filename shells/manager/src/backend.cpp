@@ -8,12 +8,28 @@
 #include <QDir>
 #include <QFile>
 #include <QGuiApplication>
+#include <QRegularExpression>
 #include <QStandardPaths>
 #include <QStyleHints>
 #include <QUrl>
 #include <QVariantMap>
 
 namespace {
+
+bool startUpdateScript(QProcess &process, bool checkOnly) {
+    QFile script(QStringLiteral(":/update.sh"));
+    if (!script.open(QIODevice::ReadOnly)) return false;
+
+    auto env = QProcessEnvironment::systemEnvironment();
+    env.insert("PATH", "/usr/bin");
+    env.remove("BASH_ENV");
+    process.setProcessEnvironment(env);
+    process.setStandardErrorFile(QProcess::nullDevice());
+    QStringList args{"-c", QString::fromUtf8(script.readAll()), "chengyi-update"};
+    if (checkOnly) args.append("--check");
+    process.start("/usr/bin/bash", args);
+    return true;
+}
 
 void collect(void *user, const char *zhuyin, const char *text, uint32_t count, int manual) {
     auto *out = static_cast<QVariantList *>(user);
@@ -54,6 +70,26 @@ Backend::Backend(const char *endpoint, QObject *parent)
     });
     connect(&updater_, &QProcess::finished, this, [this](int code, QProcess::ExitStatus) {
         if (code != 0) emit failed(updateStatus_);
+        checkForUpdates();
+    });
+    connect(&updateCheck_, &QProcess::stateChanged, this, &Backend::updateChanged);
+    connect(&updateCheck_, &QProcess::errorOccurred, this, [this](QProcess::ProcessError error) {
+        if (error != QProcess::FailedToStart || !interactiveUpdateCheck_) return;
+        updateStatus_ = QStringLiteral("無法啟動更新檢查。");
+        emit updateChanged();
+    });
+    connect(&updateCheck_, &QProcess::finished, this, [this](int code, QProcess::ExitStatus status) {
+        const auto output = QString::fromUtf8(updateCheck_.readAllStandardOutput()).trimmed();
+        if (status == QProcess::NormalExit && code == 0) {
+            static const QRegularExpression tag(QStringLiteral(R"(^v[0-9]+\.[0-9]+\.[0-9]+$)"));
+            availableVersion_ = tag.match(output).hasMatch() ? output : QString();
+            if (interactiveUpdateCheck_) {
+                updateStatus_ = availableVersion_.isEmpty() ? QStringLiteral("已是最新版本。") : QString();
+            }
+        } else if (interactiveUpdateCheck_) {
+            updateStatus_ = output.isEmpty() ? QStringLiteral("無法檢查更新。") : output;
+        }
+        emit updateChanged();
     });
 }
 
@@ -208,20 +244,23 @@ void Backend::forgetLearned() {
     updateWords(ime_admin_forget_learned, [this] { emit notice(QStringLiteral("已清除所有已學到的詞")); });
 }
 
-void Backend::updateSoftware() {
-    if (updating()) return;
-    QFile script(QStringLiteral(":/update.sh"));
-    if (!script.open(QIODevice::ReadOnly)) {
-        emit failed(QStringLiteral("無法讀取更新程式"));
-        return;
+void Backend::checkForUpdates(bool interactive) {
+    if (updating() || checkingUpdate()) return;
+    interactiveUpdateCheck_ = interactive;
+    if (!startUpdateScript(updateCheck_, true) && interactive) {
+        updateStatus_ = QStringLiteral("無法讀取更新程式。");
+        emit updateChanged();
     }
-    auto env = QProcessEnvironment::systemEnvironment();
-    env.insert("PATH", "/usr/bin");
-    env.remove("BASH_ENV");
-    updater_.setProcessEnvironment(env);
-    updater_.setStandardErrorFile(QProcess::nullDevice());
+}
+
+void Backend::updateSoftware() {
+    if (updating() || checkingUpdate()) return;
     updateStatus_ = QStringLiteral("正在檢查 GitHub 正式版…");
-    updater_.start("/usr/bin/bash", {"-c", QString::fromUtf8(script.readAll())});
+    if (!startUpdateScript(updater_, false)) {
+        updateStatus_ = QStringLiteral("無法讀取更新程式。");
+        emit updateChanged();
+        emit failed(updateStatus_);
+    }
 }
 
 void Backend::clearActivity() {

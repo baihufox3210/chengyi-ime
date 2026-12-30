@@ -67,6 +67,7 @@ qt_add_qml_module(chengyi-ime-manager
     qml/WordsPage.qml
     qml/ModelsPage.qml
     qml/PluginsPage.qml
+    qml/HomePage.qml
     qml/InputSettingsPage.qml
     qml/TestPage.qml)
 

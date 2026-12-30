@@ -10,6 +10,7 @@ Item {
     required property Backend backend
     signal saved(bool restartRequired)
 
+    property int section: 0
     property bool ready: false
     property string rightContext: "fast"
     readonly property int ghostChars: ghost.checked ? Number(ghostLength.text) : 0
@@ -86,9 +87,35 @@ Item {
         }
     }
 
+    RowLayout {
+        id: categories
+        anchors.top: header.bottom
+        anchors.left: header.left
+        anchors.right: header.right
+        anchors.topMargin: 14
+        spacing: 8
+
+        Repeater {
+            model: ["輸入與候選", "歷史紀錄", "模型資源"]
+
+            delegate: Btn {
+                required property string modelData
+                required property int index
+                text: modelData
+                tone: root.section === index ? "primary" : "secondary"
+                Accessible.role: Accessible.PageTab
+                Accessible.selected: root.section === index
+                onClicked: {
+                    root.section = index
+                    scroll.contentY = 0
+                }
+            }
+        }
+    }
+
     Flickable {
         id: scroll
-        anchors.top: header.bottom
+        anchors.top: categories.bottom
         anchors.left: parent.left
         anchors.right: parent.right
         anchors.bottom: parent.bottom
@@ -104,10 +131,11 @@ Item {
             width: scroll.width
             spacing: 16
 
-            SectionHeading { text: "選字與容錯" }
+            SectionHeading { text: "選字與容錯"; visible: root.section === 0 }
 
             Card {
                 Layout.fillWidth: true
+                visible: root.section === 0
                 implicitHeight: options.implicitHeight + 2 * Theme.pad
                 enabled: root.ready
 
@@ -186,10 +214,11 @@ Item {
                 }
             }
 
-            SectionHeading { text: "候選與續寫" }
+            SectionHeading { text: "候選與續寫"; visible: root.section === 0 }
 
             Card {
                 Layout.fillWidth: true
+                visible: root.section === 0
                 implicitHeight: advanced.implicitHeight + 2 * Theme.pad
                 enabled: root.ready
 
@@ -233,10 +262,11 @@ Item {
                 }
             }
 
-            SectionHeading { text: "歷史紀錄" }
+            SectionHeading { text: "歷史紀錄"; visible: root.section === 1 }
 
             Card {
                 Layout.fillWidth: true
+                visible: root.section === 1
                 implicitHeight: privacy.implicitHeight + 2 * Theme.pad
                 enabled: root.ready
 
@@ -277,10 +307,11 @@ Item {
                 }
             }
 
-            SectionHeading { text: "語言模型資源" }
+            SectionHeading { text: "語言模型資源"; visible: root.section === 2 }
 
             Card {
                 Layout.fillWidth: true
+                visible: root.section === 2
                 implicitHeight: model.implicitHeight + 2 * Theme.pad
                 enabled: root.ready
 
@@ -329,26 +360,7 @@ Item {
                     }
                 }
             }
-            Card {
-                Layout.fillWidth: true
-                implicitHeight: software.implicitHeight + 2 * Theme.pad
-                RowLayout {
-                    id: software
-                    anchors.fill: parent
-                    anchors.margins: Theme.pad
-                    spacing: 16
-                    SettingLabel {
-                        title: "澄意注音更新"
-                        description: root.backend.updateStatus
-                    }
-                    Btn {
-                        text: root.backend.updating ? "更新中…" : "一鍵更新"
-                        tone: "primary"
-                        enabled: !root.backend.updating && !root.backend.busy
-                        onClicked: root.backend.updateSoftware()
-                    }
-                }
-            }
+
         }
     }
 

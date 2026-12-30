@@ -37,7 +37,7 @@ vercmp() {
     esac
 }
 pkexec() {
-    [[ $* == "/usr/bin/pacman -U --needed --noconfirm $PWD/$asset" ]] || return 1
+    [[ $* == "--disable-internal-agent /usr/bin/pacman -U --needed --noconfirm $PWD/$asset" ]] || return 1
     touch "$dir/auth"
     [[ $scenario != cancel ]] || return 126
     echo 2.0.0-1 > "$dir/version"
@@ -73,3 +73,13 @@ for scenario in offline invalid current newer corrupt mismatch cancel success re
     if [[ $scenario != success && $scenario != reload_failed ]]; then [[ ! -f $dir/restarts ]]; fi
     if [[ -f $dir/download ]]; then [[ ! -d $(cat "$dir/download") ]]; fi
 done
+
+
+scenario=success
+tag_fixture=v2.0.0
+rm -f "$dir"/{download,auth}
+echo 1.8.0-1 > "$dir/version"
+[[ $(source "$script" --check) == v2.0.0 ]]
+[[ ! -e $dir/download && ! -e $dir/auth ]]
+echo 2.0.0-1 > "$dir/version"
+[[ -z $(source "$script" --check) ]]

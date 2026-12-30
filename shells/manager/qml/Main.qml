@@ -1,6 +1,5 @@
 pragma ComponentBehavior: Bound
 import QtQuick
-import QtCore
 import ChengyiManager
 import QtQuick.Controls.Basic
 import QtQuick.Layouts
@@ -32,24 +31,24 @@ ApplicationWindow {
     onThemeModeChanged: backend.applyColorScheme(themeMode)
     Component.onCompleted: {
         backend.applyColorScheme(themeMode)
-        pages.currentIndex = openPlugins ? 3 : (launch.opened ? 0 : 2)
-        launch.opened = true
+        pages.currentIndex = openPlugins ? 4 : 0
+        backend.checkForUpdates()
         Qt.callLater(pages.activate)
     }
 
     readonly property var sections: [
+        { title: "首頁", icon: "home" },
         { title: "個人詞彙", icon: "words" },
         { title: "語言模型", icon: "model" },
         { title: "輸入測試", icon: "keyboard" },
         { title: "外掛", icon: "plugins" },
         { title: "輸入設定", icon: "settings" }
     ]
-    readonly property bool online: backend.connected || models.connected || backend.pluginsAvailable
-
-    Settings {
-        id: launch
-        category: "startup"
-        property bool opened: false
+    Timer {
+        interval: 6 * 60 * 60 * 1000
+        running: true
+        repeat: true
+        onTriggered: window.backend.checkForUpdates()
     }
 
     function toast(message, error) {
@@ -180,33 +179,17 @@ ApplicationWindow {
                 color: Theme.border
             }
 
-            RowLayout {
+            Btn {
                 Layout.fillWidth: true
-                Layout.leftMargin: 8
-                Layout.bottomMargin: 10
-                spacing: 8
-
-                Rectangle {
-                    implicitWidth: 8
-                    implicitHeight: 8
-                    radius: 4
-                    color: window.online ? Theme.success : Theme.danger
-
-                    Rectangle {
-                        anchors.centerIn: parent
-                        width: 16
-                        height: 16
-                        radius: 8
-                        color: parent.color
-                        opacity: 0.18
-                    }
-                }
-                Text {
-                    Layout.fillWidth: true
-                    text: window.online ? "輸入法服務執行中" : "輸入法服務未連線"
-                    color: Theme.textDim
-                    font.pixelSize: Theme.sizeCaption
-                    elide: Text.ElideRight
+                Layout.bottomMargin: 6
+                visible: window.backend.availableVersion.length > 0 || window.backend.updating
+                enabled: !window.backend.updating && !window.backend.checkingUpdate && !window.backend.busy
+                iconName: "download"
+                tone: "primary"
+                text: window.backend.updating ? "更新中…" : "更新 " + window.backend.availableVersion
+                onClicked: {
+                    pages.currentIndex = 0
+                    window.backend.updateSoftware()
                 }
             }
 
@@ -234,6 +217,10 @@ ApplicationWindow {
 
         onCurrentIndexChanged: Qt.callLater(activate)
 
+        HomePage {
+            backend: window.backend
+            onNavigate: index => pages.currentIndex = index
+        }
         WordsPage {
             backend: window.backend
             onNotify: message => window.toast(message)
@@ -259,7 +246,7 @@ ApplicationWindow {
         property bool error: false
         anchors.horizontalCenter: pages.horizontalCenter
         anchors.bottom: parent.bottom
-        anchors.bottomMargin: (pages.currentIndex === 2 ? 96 : 28) - (shown ? 0 : 12)
+        anchors.bottomMargin: (pages.currentIndex === 3 ? 96 : 28) - (shown ? 0 : 12)
         width: Math.min(toastRow.implicitWidth + 36, pages.width - 48)
         height: 40
         radius: Theme.radius

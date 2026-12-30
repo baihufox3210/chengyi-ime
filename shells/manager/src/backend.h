@@ -37,6 +37,8 @@ class Backend : public QObject {
     Q_PROPERTY(int maxGhostChars READ maxGhostChars CONSTANT)
     Q_PROPERTY(int pageSize READ pageSize NOTIFY inputSettingsChanged)
     Q_PROPERTY(int maxPageSize READ maxPageSize CONSTANT)
+    Q_PROPERTY(bool checkingUpdate READ checkingUpdate NOTIFY updateChanged)
+    Q_PROPERTY(QString availableVersion READ availableVersion NOTIFY updateChanged)
     Q_PROPERTY(bool updating READ updating NOTIFY updateChanged)
     Q_PROPERTY(QString updateStatus READ updateStatus NOTIFY updateChanged)
     Q_PROPERTY(bool history READ history NOTIFY inputSettingsChanged)
@@ -71,6 +73,9 @@ public:
 
     bool updating() const { return updater_.state() != QProcess::NotRunning; }
     QString updateStatus() const { return updateStatus_; }
+    bool checkingUpdate() const { return updateCheck_.state() != QProcess::NotRunning; }
+    QString availableVersion() const { return availableVersion_; }
+    Q_INVOKABLE void checkForUpdates(bool interactive = false);
     Q_INVOKABLE void updateSoftware();
     Q_INVOKABLE void refresh();
     Q_INVOKABLE void refreshPlugins();
@@ -101,6 +106,9 @@ private:
     void updateWords(std::function<int(ImeClient *)> operation, std::function<void()> onSuccess);
 
     QProcess updater_;
+    QProcess updateCheck_;
+    QString availableVersion_;
+    bool interactiveUpdateCheck_ = false;
     QString updateStatus_;
     AdminChannel wordsChannel_;
     AdminChannel pluginsChannel_;

@@ -47,7 +47,7 @@ No mode switch. Nothing leaves your computer.</p>
 curl -fsSL https://raw.githubusercontent.com/baihufox3210/chengyi-ime/master/install.sh | bash
 ```
 
-This downloads the latest release package, checks its SHA-256, installs it (sudo is asked only for `pacman -U`), enables the daemon and restarts fcitx5 with the patched Classic UI. No re-login needed. Run it again to upgrade, or choose **輸入設定 → 一鍵更新** in the manager. The latter requires a pacman installation, curl, polkit and a desktop authentication agent. It checks GitHub for a newer stable version, verifies the package checksum, name and version, then asks for system authorization to install with pacman. It restarts the daemon and reloads Fcitx in the current desktop session. Reopen the manager to use the new interface.
+This downloads the latest release package, checks its SHA-256, installs it (sudo is asked only for `pacman -U`), enables the daemon and restarts fcitx5 with the patched Classic UI. No re-login needed. Run it again to upgrade, or choose **首頁 → 一鍵更新** in the manager. The latter requires a pacman installation, curl, polkit and a desktop authentication agent. It checks GitHub for a newer stable version, verifies the package checksum, name and version, then asks for system authorization to install with pacman. It restarts the daemon and reloads Fcitx in the current desktop session. Reopen the manager to use the new interface.
 
 Then add **澄意注音** in `fcitx5-configtool`.
 
@@ -228,7 +228,7 @@ Data files are looked up in `~/.local/share/chengyi-ime/`, then `/usr/share/chen
 
 <br>
 
-- The manager connects to the network only when you request a model download or software update. No input history is sent.
+- The manager checks GitHub for a new stable release at startup and every six hours while open. Package and model downloads start when you request them. No input history is sent.
 - History (`~/.local/share/chengyi-ime/history.log`) is encrypted with ChaCha20-Poly1305. The key is created on first run in `~/.config/chengyi-ime/keys/` (mode 0600).
 - Nothing is recorded in password fields, terminals or password managers. Terminals are also recognised by program name (`data/privacy.txt`), since many do not set fcitx5's terminal flag.
 - **Right context** defaults to fast mode. In eligible fields without a selection, Fcitx can send up to two characters after the cursor to the local daemon for scoring. Full mode allows up to eight. Choose Off in the manager to disable it. This suffix stays out of history and ghost text. See [the evaluation procedure](eval/lm/README.md#游標右文實驗).

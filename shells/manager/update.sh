@@ -7,7 +7,6 @@ repo=https://github.com/baihufox3210/chengyi-ime/releases
 asset=chengyi-ime-x86_64.pkg.tar.zst
 installed=$(pacman -Q chengyi-ime 2>/dev/null) || fail '僅支援以 pacman 安裝的澄意注音。'
 command -v curl >/dev/null || fail '請先安裝 curl 再檢查更新。'
-command -v pkexec >/dev/null || fail '請先安裝 polkit，或使用 install.sh 更新。'
 fetch() {
     curl -q -fsSL --proto '=https' --proto-redir '=https' --connect-timeout 15 \
         --speed-limit 1024 --speed-time 60 "$@"
@@ -22,10 +21,15 @@ version=${tag#v}
 newer() {
     [[ $(vercmp "$version" "${1#chengyi-ime }") == 1 ]]
 }
+if [[ ${1:-} == --check ]]; then
+    if newer "$installed"; then printf '%s\n' "$tag"; fi
+    exit 0
+fi
 if ! newer "$installed"; then
     echo "目前安裝的 ${installed#chengyi-ime } 已是最新或較新版本。"
     exit 0
 fi
+command -v pkexec >/dev/null || fail '請先安裝 polkit，或使用 install.sh 更新。'
 work=$(mktemp -d /tmp/chengyi-update.XXXXXXXX) || fail '無法建立更新暫存目錄。'
 trap 'rm -rf -- "$work"' EXIT
 cd "$work"
@@ -42,7 +46,7 @@ release=${package##*-}
 [[ $release =~ ^[0-9]+$ && $package == "chengyi-ime $version-$release" ]] || fail '套件名稱或版本不符，已停止更新。'
 installed=$(pacman -Q chengyi-ime) && newer "$installed" || fail '已安裝的版本有變動，請重新檢查。'
 echo "即將安裝 $tag，請在系統授權視窗確認。"
-pkexec /usr/bin/pacman -U --needed --noconfirm "$work/$asset" >/dev/null ||
+pkexec --disable-internal-agent /usr/bin/pacman -U --needed --noconfirm "$work/$asset" >/dev/null ||
     fail '授權已取消或安裝失敗，請檢查系統授權與套件管理器。'
 [[ $(pacman -Q chengyi-ime) == "$package" ]] || fail '無法確認安裝結果，請檢查套件版本。'
 echo "正在重新載入輸入法。"
