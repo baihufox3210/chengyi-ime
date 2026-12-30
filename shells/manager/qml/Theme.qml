@@ -53,7 +53,13 @@ QtObject {
 
     readonly property int radius: 10
     readonly property int pad: 18
-    readonly property int gutter: 26
+    readonly property int gutter: 24
+    // Space between cards, horizontally and vertically.
+    readonly property int gap: 16
+    readonly property int sidebarWidth: 196
+    // Every page uses the same column, so cards never change width between pages.
+    readonly property int columnWidth: 656
+    readonly property int windowWidth: sidebarWidth + columnWidth + 2 * gutter
     readonly property int controlHeight: 36
 
     readonly property int sizeTitle: 26

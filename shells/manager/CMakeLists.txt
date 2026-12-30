@@ -69,6 +69,19 @@ qt_add_qml_module(chengyi-ime-manager
     qml/PluginsPage.qml
     qml/HomePage.qml
     qml/InputSettingsPage.qml
+    qml/PageFrame.qml
+    qml/ScrollColumn.qml
+    qml/Panel.qml
+    qml/Segmented.qml
+    qml/CardTitle.qml
+    qml/GroupLabel.qml
+    qml/Divider.qml
+    qml/Toggle.qml
+    qml/SettingLabel.qml
+    qml/ToggleRow.qml
+    qml/NumberRow.qml
+    qml/ChoiceRow.qml
+    qml/ActionRow.qml
     qml/TestPage.qml)
 
 target_link_libraries(chengyi-ime-manager PRIVATE
