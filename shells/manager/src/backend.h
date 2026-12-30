@@ -1,5 +1,6 @@
 #pragma once
 
+#include <QDateTime>
 #include <QObject>
 #include <QProcess>
 #include <QString>
@@ -37,6 +38,10 @@ class Backend : public QObject {
     Q_PROPERTY(int maxGhostChars READ maxGhostChars CONSTANT)
     Q_PROPERTY(int pageSize READ pageSize NOTIFY inputSettingsChanged)
     Q_PROPERTY(int maxPageSize READ maxPageSize CONSTANT)
+    Q_PROPERTY(QString installedVersion READ installedVersion NOTIFY updateChanged)
+    Q_PROPERTY(QDateTime lastUpdateCheck READ lastUpdateCheck NOTIFY updateChanged)
+    Q_PROPERTY(QString updateCheckError READ updateCheckError NOTIFY updateChanged)
+    Q_PROPERTY(bool reloadPending READ reloadPending NOTIFY updateChanged)
     Q_PROPERTY(bool checkingUpdate READ checkingUpdate NOTIFY updateChanged)
     Q_PROPERTY(QString availableVersion READ availableVersion NOTIFY updateChanged)
     Q_PROPERTY(bool updating READ updating NOTIFY updateChanged)
@@ -75,7 +80,12 @@ public:
     QString updateStatus() const { return updateStatus_; }
     bool checkingUpdate() const { return updateCheck_.state() != QProcess::NotRunning; }
     QString availableVersion() const { return availableVersion_; }
-    Q_INVOKABLE void checkForUpdates(bool interactive = false);
+    QString installedVersion() const { return installedVersion_; }
+    QDateTime lastUpdateCheck() const { return lastUpdateCheck_; }
+    QString updateCheckError() const { return updateCheckError_; }
+    bool reloadPending() const { return reloadPending_; }
+    Q_INVOKABLE void checkForUpdates();
+    Q_INVOKABLE void retryReload();
     Q_INVOKABLE void updateSoftware();
     Q_INVOKABLE void refresh();
     Q_INVOKABLE void refreshPlugins();
@@ -108,7 +118,11 @@ private:
     QProcess updater_;
     QProcess updateCheck_;
     QString availableVersion_;
-    bool interactiveUpdateCheck_ = false;
+    QString installedVersion_;
+    QDateTime lastUpdateCheck_;
+    QString updateCheckError_;
+    bool reloadPending_ = false;
+    bool retryingReload_ = false;
     QString updateStatus_;
     AdminChannel wordsChannel_;
     AdminChannel pluginsChannel_;

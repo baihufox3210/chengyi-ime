@@ -9,6 +9,7 @@
 #include <QFile>
 #include <QGuiApplication>
 #include <QRegularExpression>
+#include <QSettings>
 #include <QStandardPaths>
 #include <QStyleHints>
 #include <QUrl>
@@ -16,17 +17,20 @@
 
 namespace {
 
-bool startUpdateScript(QProcess &process, bool checkOnly) {
-    QFile script(QStringLiteral(":/update.sh"));
-    if (!script.open(QIODevice::ReadOnly)) return false;
-
+void prepareUpdateProcess(QProcess &process) {
     auto env = QProcessEnvironment::systemEnvironment();
     env.insert("PATH", "/usr/bin");
     env.remove("BASH_ENV");
     process.setProcessEnvironment(env);
     process.setStandardErrorFile(QProcess::nullDevice());
+}
+
+bool startUpdateScript(QProcess &process, bool checkOnly) {
+    QFile script(QStringLiteral(":/update.sh"));
+    if (!script.open(QIODevice::ReadOnly)) return false;
+    prepareUpdateProcess(process);
     QStringList args{"-c", QString::fromUtf8(script.readAll()), "chengyi-update"};
-    if (checkOnly) args.append("--check");
+    if (checkOnly) args.append({"--check", "--report-installed"});
     process.start("/usr/bin/bash", args);
     return true;
 }
@@ -57,6 +61,11 @@ void collectPlugin(void *user, const char *name, const char *description, uint32
 
 Backend::Backend(const char *endpoint, QObject *parent)
     : QObject(parent), wordsChannel_(endpoint), pluginsChannel_(endpoint) {
+    constexpr auto reloadPendingKey = "updates/reloadPending";
+    constexpr int installedButReloadFailed = 4;
+    reloadPending_ = QSettings().value(reloadPendingKey, false).toBool();
+    lastUpdateCheck_ = QSettings().value("updates/lastSuccessfulCheck").toDateTime();
+    if (reloadPending_) updateStatus_ = QStringLiteral("新版已安裝，請重新載入輸入法。");
     connect(&updater_, &QProcess::stateChanged, this, &Backend::updateChanged);
     connect(&updater_, &QProcess::readyReadStandardOutput, this, [this] {
         while (updater_.canReadLine()) {
@@ -64,30 +73,50 @@ Backend::Backend(const char *endpoint, QObject *parent)
         }
         emit updateChanged();
     });
-    connect(&updater_, &QProcess::errorOccurred, this, [this] {
+    connect(&updater_, &QProcess::errorOccurred, this, [this](QProcess::ProcessError error) {
         updateStatus_ = QStringLiteral("更新程式無法啟動或意外中止。");
         emit updateChanged();
+        if (error == QProcess::FailedToStart) emit failed(updateStatus_);
     });
-    connect(&updater_, &QProcess::finished, this, [this](int code, QProcess::ExitStatus) {
-        if (code != 0) emit failed(updateStatus_);
+    connect(&updater_, &QProcess::finished, this, [this, reloadPendingKey](int code, QProcess::ExitStatus status) {
+        const auto remaining = QString::fromUtf8(updater_.readAllStandardOutput()).trimmed();
+        if (!remaining.isEmpty()) updateStatus_ = remaining;
+        const bool ok = status == QProcess::NormalExit && code == 0;
+        const bool wasPending = reloadPending_;
+        if (retryingReload_) {
+            if (ok) updateStatus_ = QStringLiteral("輸入法已重新載入。請重新開啟管理工具。");
+            reloadPending_ = !ok;
+        } else if (status == QProcess::NormalExit && code == installedButReloadFailed) {
+            reloadPending_ = true;
+        }
+        retryingReload_ = false;
+        if (wasPending != reloadPending_) QSettings().setValue(reloadPendingKey, reloadPending_);
+        if (!ok) emit failed(updateStatus_);
+        emit updateChanged();
         checkForUpdates();
     });
     connect(&updateCheck_, &QProcess::stateChanged, this, &Backend::updateChanged);
     connect(&updateCheck_, &QProcess::errorOccurred, this, [this](QProcess::ProcessError error) {
-        if (error != QProcess::FailedToStart || !interactiveUpdateCheck_) return;
-        updateStatus_ = QStringLiteral("無法啟動更新檢查。");
+        if (error != QProcess::FailedToStart) return;
+        updateCheckError_ = QStringLiteral("無法啟動更新檢查。");
         emit updateChanged();
     });
     connect(&updateCheck_, &QProcess::finished, this, [this](int code, QProcess::ExitStatus status) {
-        const auto output = QString::fromUtf8(updateCheck_.readAllStandardOutput()).trimmed();
+        auto output = QString::fromUtf8(updateCheck_.readAllStandardOutput()).trimmed();
+        if (output.startsWith("installed=")) {
+            const auto newline = output.indexOf(u'\n');
+            const auto line = newline < 0 ? output : output.left(newline);
+            installedVersion_ = line.mid(10).trimmed();
+            output = newline < 0 ? QString() : output.mid(newline + 1).trimmed();
+        }
         if (status == QProcess::NormalExit && code == 0) {
             static const QRegularExpression tag(QStringLiteral(R"(^v[0-9]+\.[0-9]+\.[0-9]+$)"));
             availableVersion_ = tag.match(output).hasMatch() ? output : QString();
-            if (interactiveUpdateCheck_) {
-                updateStatus_ = availableVersion_.isEmpty() ? QStringLiteral("已是最新版本。") : QString();
-            }
-        } else if (interactiveUpdateCheck_) {
-            updateStatus_ = output.isEmpty() ? QStringLiteral("無法檢查更新。") : output;
+            lastUpdateCheck_ = QDateTime::currentDateTime();
+            QSettings().setValue("updates/lastSuccessfulCheck", lastUpdateCheck_);
+            updateCheckError_.clear();
+        } else {
+            updateCheckError_ = output.isEmpty() ? QStringLiteral("無法檢查更新。") : output;
         }
         emit updateChanged();
     });
@@ -244,23 +273,30 @@ void Backend::forgetLearned() {
     updateWords(ime_admin_forget_learned, [this] { emit notice(QStringLiteral("已清除所有已學到的詞")); });
 }
 
-void Backend::checkForUpdates(bool interactive) {
+void Backend::checkForUpdates() {
     if (updating() || checkingUpdate()) return;
-    interactiveUpdateCheck_ = interactive;
-    if (!startUpdateScript(updateCheck_, true) && interactive) {
-        updateStatus_ = QStringLiteral("無法讀取更新程式。");
+    if (!startUpdateScript(updateCheck_, true)) {
+        updateCheckError_ = QStringLiteral("無法讀取更新程式。");
         emit updateChanged();
     }
 }
 
 void Backend::updateSoftware() {
-    if (updating() || checkingUpdate()) return;
+    if (updating() || checkingUpdate() || reloadPending_) return;
     updateStatus_ = QStringLiteral("正在檢查 GitHub 正式版…");
     if (!startUpdateScript(updater_, false)) {
         updateStatus_ = QStringLiteral("無法讀取更新程式。");
         emit updateChanged();
         emit failed(updateStatus_);
     }
+}
+
+void Backend::retryReload() {
+    if (updating() || !reloadPending_) return;
+    retryingReload_ = true;
+    updateStatus_ = QStringLiteral("正在重新載入輸入法。");
+    prepareUpdateProcess(updater_);
+    updater_.start("/usr/bin/bash", {"/usr/lib/chengyi-ime/reload-session"});
 }
 
 void Backend::clearActivity() {

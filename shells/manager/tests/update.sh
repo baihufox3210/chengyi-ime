@@ -102,7 +102,7 @@ for scenario in offline invalid current newer corrupt mismatch cancel install_fa
     case "$scenario" in
         current|newer) [[ $status == 0 && ! -f $dir/download ]] ;;
         success) [[ $status == 0 && -f $dir/auth ]] && [[ -f $dir/restarts ]] || exit 1 ;;
-        reload_failed) [[ $status != 0 && -f $dir/restarts && $(cat "$dir/version") == 2.0.0-1 ]] ;;
+        reload_failed) [[ $status == 4 && -f $dir/restarts && $(cat "$dir/version") == 2.0.0-1 ]] ;;
         cancel|install_failed) [[ $status == 1 && -f $dir/auth ]] ;;
         *) [[ $status != 0 && ! -f $dir/auth ]] ;;
     esac
@@ -192,6 +192,13 @@ tag_fixture=v2.0.0
 rm -f "$dir"/{download,auth}
 echo 1.8.0-1 > "$dir/version"
 [[ $(source "$script" --check) == v2.0.0 ]]
+[[ $(source "$script" --check --report-installed) == $'installed=1.8.0-1\nv2.0.0' ]]
 [[ ! -e $dir/download && ! -e $dir/auth ]]
+scenario=offline
+status=0
+report=$(source "$script" --check --report-installed) || status=$?
+[[ $status == 1 && $report == $'installed=1.8.0-1\n無法連線到 GitHub，請稍後再試。' ]]
+scenario=success
 echo 2.0.0-1 > "$dir/version"
 [[ -z $(source "$script" --check) ]]
+[[ $(source "$script" --check --report-installed) == installed=2.0.0-1 ]]

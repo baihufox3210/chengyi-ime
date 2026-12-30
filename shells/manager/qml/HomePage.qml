@@ -45,8 +45,9 @@ Item {
 
                     Text {
                         Layout.fillWidth: true
-                        text: root.backend.availableVersion.length > 0
-                            ? "有新版 " + root.backend.availableVersion : "程式更新"
+                        text: root.backend.reloadPending ? "等待重新載入輸入法"
+                            : root.backend.availableVersion.length > 0
+                                ? "有新版 " + root.backend.availableVersion : "程式更新"
                         color: Theme.text
                         font.pixelSize: Theme.sizeHeading
                         font.weight: Font.DemiBold
@@ -55,7 +56,33 @@ Item {
                     Text {
                         Layout.fillWidth: true
                         visible: text.length > 0
-                        text: root.backend.checkingUpdate ? "正在檢查更新…" : root.backend.updateStatus
+                        text: {
+                            const details = []
+                            if (root.backend.installedVersion.length > 0)
+                                details.push("已安裝 " + root.backend.installedVersion)
+                            const checked = root.backend.lastUpdateCheck
+                            if (checked && !isNaN(checked.getTime()))
+                                details.push("上次檢查 " + Qt.formatDateTime(checked, "MM/dd HH:mm"))
+                            return details.join(" · ")
+                        }
+                        color: Theme.textDim
+                        font.pixelSize: Theme.sizeCaption
+                        wrapMode: Text.Wrap
+                    }
+
+                    Text {
+                        Layout.fillWidth: true
+                        visible: text.length > 0
+                        text: {
+                            if (root.backend.updating || root.backend.reloadPending)
+                                return root.backend.updateStatus
+                            if (root.backend.checkingUpdate) return "正在檢查更新…"
+                            if (root.backend.updateCheckError.length > 0) return root.backend.updateCheckError
+                            if (root.backend.updateStatus.length > 0) return root.backend.updateStatus
+                            if (root.backend.availableVersion.length === 0 &&
+                                    root.backend.installedVersion.length > 0) return "已是最新版本。"
+                            return ""
+                        }
                         color: Theme.textDim
                         font.pixelSize: Theme.sizeCaption
                         wrapMode: Text.Wrap
@@ -63,15 +90,20 @@ Item {
                 }
 
                 Btn {
-                    text: root.backend.updating ? "更新中…" :
-                          root.backend.availableVersion.length > 0 ? "一鍵更新" : "檢查更新"
-                    tone: root.backend.availableVersion.length > 0 ? "primary" : "secondary"
-                    enabled: !root.backend.updating && !root.backend.checkingUpdate && !root.backend.busy
+                    text: root.backend.updating ? "處理中…"
+                        : root.backend.reloadPending ? "重新載入"
+                        : root.backend.availableVersion.length > 0 ? "一鍵更新" : "檢查更新"
+                    tone: root.backend.reloadPending || root.backend.availableVersion.length > 0
+                        ? "primary" : "secondary"
+                    enabled: !root.backend.updating && !root.backend.busy &&
+                             (root.backend.reloadPending || !root.backend.checkingUpdate)
                     onClicked: {
-                        if (root.backend.availableVersion.length > 0)
+                        if (root.backend.reloadPending)
+                            root.backend.retryReload()
+                        else if (root.backend.availableVersion.length > 0)
                             root.backend.updateSoftware()
                         else
-                            root.backend.checkForUpdates(true)
+                            root.backend.checkForUpdates()
                     }
                 }
             }

@@ -182,14 +182,20 @@ ApplicationWindow {
             Btn {
                 Layout.fillWidth: true
                 Layout.bottomMargin: 6
-                visible: window.backend.availableVersion.length > 0 || window.backend.updating
-                enabled: !window.backend.updating && !window.backend.checkingUpdate && !window.backend.busy
+                visible: window.backend.reloadPending || window.backend.availableVersion.length > 0 ||
+                         window.backend.updating
+                enabled: !window.backend.updating && !window.backend.busy &&
+                         (window.backend.reloadPending || !window.backend.checkingUpdate)
                 iconName: "download"
                 tone: "primary"
-                text: window.backend.updating ? "更新中…" : "更新 " + window.backend.availableVersion
+                text: window.backend.updating ? "處理中…"
+                    : window.backend.reloadPending ? "重新載入輸入法" : "更新 " + window.backend.availableVersion
                 onClicked: {
                     pages.currentIndex = 0
-                    window.backend.updateSoftware()
+                    if (window.backend.reloadPending)
+                        window.backend.retryReload()
+                    else
+                        window.backend.updateSoftware()
                 }
             }
 

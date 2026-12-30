@@ -7,6 +7,9 @@ repo=https://github.com/baihufox3210/chengyi-ime/releases
 asset=chengyi-ime-x86_64.pkg.tar.zst
 max_cache_size=$((256 * 1024 * 1024))
 installed=$(pacman -Q chengyi-ime 2>/dev/null) || fail '僅支援以 pacman 安裝的澄意注音。'
+if [[ ${1:-} == --check && ${2:-} == --report-installed ]]; then
+    printf 'installed=%s\n' "${installed#chengyi-ime }"
+fi
 command -v curl >/dev/null || fail '請先安裝 curl 再檢查更新。'
 fetch() {
     curl -q -fsSL --proto '=https' --proto-redir '=https' --connect-timeout 15 \
@@ -129,5 +132,6 @@ echo "正在重新載入輸入法。"
 if reload_error=$(bash /usr/lib/chengyi-ime/reload-session); then
     echo "已安裝 $tag，輸入法已重新載入。請重新開啟管理工具。"
 else
-    fail "已安裝 $tag。${reload_error:-無法重新載入輸入法。}"
+    echo "已安裝 $tag。${reload_error:-無法重新載入輸入法。}"
+    exit 4
 fi
