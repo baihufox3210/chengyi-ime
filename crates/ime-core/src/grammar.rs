@@ -333,23 +333,24 @@ impl Grammar {
                     }
                     let entries = lex.lookup(typed);
                     let usual = entries.iter().map(|e| e.cost).fold(f32::INFINITY, f32::min);
-                    let known: Vec<Found> = entries
+                    let mut known = Vec::new();
+                    for entry in entries
                         .into_iter()
                         .filter(|e| e.cost - usual <= RARE_READING_COST)
-                        .flat_map(|e| {
-                            let ids = self.ids_of(&e.text);
-                            let ids = ids.filter(|_| lex.reads_as_typed(&e.text, typed));
-                            let text: Arc<str> = Arc::from(e.text.as_str());
-                            let found = |(id, by_ending)| Found {
-                                len,
-                                id,
-                                cost: e.cost,
-                                by_ending,
-                                text: Arc::clone(&text),
-                            };
-                            ids.map(found).collect::<Vec<_>>()
-                        })
-                        .collect();
+                    {
+                        let mut ids = self.ids_of(&entry.text).peekable();
+                        if ids.peek().is_none() || !lex.reads_as_typed(&entry.text, typed) {
+                            continue;
+                        }
+                        let text: Arc<str> = Arc::from(entry.text.as_str());
+                        known.extend(ids.map(|(id, by_ending)| Found {
+                            len,
+                            id,
+                            cost: entry.cost,
+                            by_ending,
+                            text: Arc::clone(&text),
+                        }));
+                    }
                     found.extend_from_slice(&known);
                     cache.found.insert(typed.to_vec(), known);
                 }

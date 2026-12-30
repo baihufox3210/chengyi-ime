@@ -1374,8 +1374,16 @@ impl Engine {
                 picks: &picks,
             },
         );
-        let mut before = s.context.text().to_string();
-        for g in &mut segs {
+        let english_end = segs
+            .iter()
+            .rposition(|g| g.kind == SegKind::En)
+            .map_or(0, |i| i + 1);
+        let mut before = if english_end > 0 {
+            s.context.text().to_owned()
+        } else {
+            String::new()
+        };
+        for (i, g) in segs.iter_mut().enumerate() {
             let mut confirmed = 0;
             for p in s
                 .picks
@@ -1400,7 +1408,9 @@ impl Engine {
                 g.text = t;
             }
             g.locked |= confirmed == g.raw.len();
-            before.push_str(&s.seg_text(g));
+            if i + 1 < english_end {
+                before.push_str(&s.seg_text(g));
+            }
         }
         s.segments = segs;
         s.agreements = s.decoder.agreements().to_vec();
