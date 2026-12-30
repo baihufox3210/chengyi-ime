@@ -15,9 +15,9 @@ const WINDOW_MAX_DELTA: f32 = 12.0;
 const INTACT_WORD_SPLIT_PENALTY: f32 = 1.5;
 
 pub(super) struct WindowEdit {
+    disconnected: bool,
     pub(super) key: f32,
     pub(super) delta: f32,
-    pub(super) penalty: f32,
     pub(super) text: String,
     pub(super) alts: Vec<WordEdit>,
 }
@@ -31,13 +31,13 @@ fn text_matches<'a>(expected: &str, mut parts: impl Iterator<Item = &'a str>) ->
 fn breaks_faithful_word(old: &Segment, path: &[Segment], lex: &dyn Lexicon) -> bool {
     old.kind == SegKind::Zh
         && old.syllables.len() >= 2
-        && lex.reads_as_typed(&old.text, &old.syllables)
         && path
             .iter()
             .any(|piece| piece.raw.start == old.raw.start && piece.raw.end < old.raw.end)
         && path
             .iter()
             .any(|piece| piece.raw.start > old.raw.start && piece.raw.end == old.raw.end)
+        && lex.reads_as_typed(&old.text, &old.syllables)
         && path
             .iter()
             .filter(|piece| piece.raw.start >= old.raw.start && piece.raw.end <= old.raw.end)
@@ -128,7 +128,16 @@ pub(super) fn window_edits(
         let (head, rest) = text.split_at(offsets[i]);
         for &(j, syllables) in &ends {
             let next = after_window(s, j);
-            let paths = prefixes.nbest(syllables, WINDOW_NBEST, next);
+            let paths = prefixes.nbest_with_penalty(syllables, WINDOW_NBEST, next, |path| {
+                if segs[i..=j]
+                    .iter()
+                    .any(|old| breaks_faithful_word(old, path, lex))
+                {
+                    INTACT_WORD_SPLIT_PENALTY
+                } else {
+                    0.0
+                }
+            });
             let (shown, tail) = rest.split_at(offsets[j + 1] - offsets[i]);
             let Some(base) = s
                 .decoder
@@ -178,7 +187,7 @@ pub(super) fn window_edits(
                     (delta - adjustment, path)
                 })
                 .collect();
-            if !s.agreements.is_empty() {
+            if floor.is_some() || !s.agreements.is_empty() {
                 ranked.sort_by(|a, b| a.0.total_cmp(&b.0));
             }
             for (delta, path) in ranked {
@@ -194,13 +203,6 @@ pub(super) fn window_edits(
                 if lex.preferred_spelling(&alt) == Some(shown) {
                     continue;
                 }
-                // Keep an intact faithful dictionary word together when the
-                // alternative merely breaks it into shorter faithful words.
-                // Whole-word homophones and paths that cross existing word
-                // boundaries remain eligible.
-                let splits_faithful_word = segs[i..=j]
-                    .iter()
-                    .any(|old| breaks_faithful_word(old, &path, lex));
                 let retoned = path.iter().any(|g| {
                     (g.syllables.len() == 1 || displayed_faithful)
                         && !segs[i..=j]
@@ -255,21 +257,28 @@ pub(super) fn window_edits(
                     continue;
                 }
                 let repeat = if pronoun || tied { 0 } else { seen };
+                // Separate changes around an unchanged word already have their
+                // own windows. Spend the limited suffix budget on local edits first.
+                let disconnected = j >= i + 2
+                    && (i + 1..j).any(|k| {
+                        path.iter()
+                            .any(|g| g.raw == segs[k].raw && g.text == parts[k])
+                    });
                 out.push(WindowEdit {
+                    disconnected,
                     key: delta.max(0.0) + repeat as f32 * REPEAT_COST,
                     delta,
-                    penalty: if splits_faithful_word {
-                        INTACT_WORD_SPLIT_PENALTY
-                    } else {
-                        0.0
-                    },
                     text: format!("{head}{alt}{tail}"),
                     alts: path.into_iter().map(|g| (g.raw, g.text)).collect(),
                 });
             }
         }
     }
-    out.sort_by(|a, b| a.key.total_cmp(&b.key));
+    out.sort_by(|a, b| {
+        a.disconnected
+            .cmp(&b.disconnected)
+            .then_with(|| a.key.total_cmp(&b.key))
+    });
     let mut seen = HashSet::new();
     out.retain(|e| seen.insert(e.text.clone()));
     out

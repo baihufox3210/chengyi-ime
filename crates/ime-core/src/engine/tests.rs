@@ -1078,6 +1078,52 @@ fn a_word_split_into_characters_reaches_the_model_past_tied_endings() {
 }
 
 #[test]
+fn joint_edits_with_an_unchanged_middle_word_yield_to_local_changes() {
+    let words = concat!(
+        "甲	ㄐㄧㄚˇ	100
+假	ㄐㄧㄚˇ	90
+",
+        "乙	ㄧˇ	100
+已	ㄧˇ	30
+",
+        "丙	ㄅㄧㄥˇ	100
+餅	ㄅㄧㄥˇ	90
+",
+    );
+    let mut e = engine_with(words, EngineConfig::default());
+    type_str(&mut e, "ru83u31u/3");
+    let job = last_job(&mut e);
+    assert_eq!(job.candidates[0], "甲乙丙");
+    let rank = |text: &str| job.candidates.iter().position(|s| s == text).unwrap();
+    assert!(rank("甲已丙") < rank("假乙餅"), "{:?}", job.candidates);
+}
+
+#[test]
+fn llm_budget_keeps_a_cheaper_intact_homophone() {
+    let words = concat!(
+        "履行\tㄌㄩˇ ㄒㄧㄥˊ\t20\n",
+        "旅\tㄌㄩˇ\t100\n",
+        "履\tㄌㄩˇ\t100\n",
+        "型\tㄒㄧㄥˊ\t100\n",
+        "行\tㄒㄧㄥˊ\t100\n",
+    );
+    for freq in [8.0, 5.0] {
+        let mut e = engine_with(
+            &format!("{words}旅型\tㄌㄩˇ ㄒㄧㄥˊ\t{freq}\n"),
+            EngineConfig {
+                preedit_chars: 0,
+                ..Default::default()
+            },
+        );
+        type_str(&mut e, &"xm3vu/6".repeat(6));
+        let job = last_job(&mut e);
+        assert_eq!(job.candidates[0], "履行".repeat(6));
+        assert_eq!(job.candidates[1], format!("旅型{}", "履行".repeat(5)));
+        assert!((job.costs[1].unwrap() - (20.0_f32 / freq).ln()).abs() < 1e-5);
+    }
+}
+
+#[test]
 fn an_accepted_edit_is_refined_a_bounded_number_of_times() {
     let mut e = engine_with(LEX_CROWD, EngineConfig::default());
     type_str(&mut e, "ru.453ru4");

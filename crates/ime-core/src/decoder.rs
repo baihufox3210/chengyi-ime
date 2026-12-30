@@ -527,9 +527,29 @@ impl Prefixes<'_> {
         k: usize,
         next: Option<&str>,
     ) -> Vec<(f32, Vec<Segment>)> {
+        self.nbest_with_penalty(syllables, k, next, |_| 0.0)
+    }
+
+    // The penalty must be nonnegative so a partial path's decoder cost is
+    // still a lower bound. Returned costs include the penalty.
+    pub(crate) fn nbest_with_penalty(
+        &self,
+        syllables: usize,
+        k: usize,
+        next: Option<&str>,
+        penalty: impl Fn(&[Segment]) -> f32,
+    ) -> Vec<(f32, Vec<Segment>)> {
         let n = syllables.min(self.syls.len());
         self.lattice
-            .kbest(&self.items, &self.syls[..n], self.lex, self.before, next, k)
+            .kbest(
+                &self.items,
+                &self.syls[..n],
+                self.lex,
+                self.before,
+                next,
+                k,
+                penalty,
+            )
             .into_iter()
             .map(|p| (p.cost, p.segments))
             .collect()
@@ -814,10 +834,7 @@ impl Lattice {
                     };
                     let limit = entries.len().min(SPAN_ENTRIES.max(cfg.max_alternatives));
                     let mut made: Vec<_> = (0..limit).map(make_node).collect();
-                    if limit < entries.len()
-                        && !order.capped.is_empty()
-                        && (k > 0 || before != Before::Nothing)
-                    {
+                    if limit < entries.len() && !order.capped.is_empty() {
                         // Keep the original candidates available for later bigram scoring.
                         let cutoff = made
                             .iter()
@@ -951,6 +968,7 @@ impl Lattice {
         before: Before,
         next: Option<&str>,
         k: usize,
+        penalty: impl Fn(&[Segment]) -> f32,
     ) -> Vec<Path> {
         let n = syls.len();
         let mut arena: Vec<(usize, usize, usize)> = Vec::new();
@@ -966,11 +984,12 @@ impl Lattice {
         }
         let mut seen: HashSet<String> = HashSet::new();
         let mut out = Vec::new();
+        let mut deferred = Vec::new();
         let mut pops = 0;
 
-        while let Some(Ranked { item, .. }) = heap.pop() {
+        while let Some(Ranked { count, item, .. }) = heap.pop() {
             let (pos, i, g, depth, ptr, exact) = item;
-            if !exact {
+            if pos > 0 && !exact {
                 let p = &self.nodes[pos][i];
                 let (_, end, idx) = arena[arena[ptr].0];
                 let next = self.text(end, &self.nodes[end][idx]);
@@ -982,18 +1001,40 @@ impl Lattice {
                 });
                 continue;
             }
-            pops += 1;
-            if pops > k * NBEST_POP_FACTOR {
-                break;
+            if exact {
+                pops += 1;
+                if pops > k * NBEST_POP_FACTOR {
+                    break;
+                }
             }
             if pos == 0 {
-                let mut segments = Vec::new();
-                let mut cur = arena[ptr].0;
-                while cur != usize::MAX {
-                    let (parent, end, idx) = arena[cur];
-                    segments.push(self.segment(items, syls, end, &self.nodes[end][idx]));
-                    cur = parent;
-                }
+                let segments = if exact {
+                    let mut segments = Vec::new();
+                    let mut cur = arena[ptr].0;
+                    while cur != usize::MAX {
+                        let (parent, end, idx) = arena[cur];
+                        segments.push(self.segment(items, syls, end, &self.nodes[end][idx]));
+                        cur = parent;
+                    }
+                    let extra = penalty(&segments);
+                    if extra > 0.0 {
+                        // Requeue under the adjusted cost before keeping the text.
+                        // Lazy links never reach position 0, so this item can
+                        // point into the deferred paths instead of the arena.
+                        let cost = g + extra;
+                        let deferred_index = deferred.len();
+                        deferred.push(segments);
+                        heap.push(Ranked {
+                            cost,
+                            count,
+                            item: (pos, i, cost, depth, deferred_index, false),
+                        });
+                        continue;
+                    }
+                    segments
+                } else {
+                    std::mem::take(&mut deferred[ptr])
+                };
                 let text: String = segments.iter().map(|g| g.text.as_str()).collect();
                 if seen.insert(text) {
                     out.push(Path { cost: g, segments });
@@ -1331,7 +1372,7 @@ fn run_nbest(
     let Some(slots) = slots else {
         let mut lattice = Lattice::default();
         lattice.extend(&syls, &run_locks, 0, lex, cfg, before);
-        return lattice.kbest(&items, &syls, lex, before, next, k);
+        return lattice.kbest(&items, &syls, lex, before, next, k, |_| 0.0);
     };
     let max_len = lex.max_word_len();
     let n = syls.len();
@@ -1372,7 +1413,9 @@ fn run_nbest(
     }
     slot.locks = run_locks;
     slot.max_len = max_len;
-    let out = slot.lattice.kbest(&items, &syls, lex, before, next, k);
+    let out = slot
+        .lattice
+        .kbest(&items, &syls, lex, before, next, k, |_| 0.0);
     slot.syls = syls;
     if slots.len() >= NBEST_SLOTS {
         slots.remove(0);

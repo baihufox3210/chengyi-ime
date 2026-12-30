@@ -82,6 +82,57 @@ fn incoming_bigram_can_promote_the_seventeenth_dictionary_entry() {
 }
 
 #[test]
+fn boundary_bigram_probes_the_same_entries_at_sentence_start_and_after_punctuation() {
+    let mut rows = String::new();
+    for (i, ch) in "甲乙丙丁戊己庚辛壬癸子丑寅卯辰巳午未申酉戌"
+        .chars()
+        .enumerate()
+    {
+        rows.push_str(&format!("{ch}\tㄗㄞˋ\t{}\n", 30 - i));
+    }
+    let base = lex(&rows);
+    let homophones = base.lookup(&[Syllable::parse("ㄗㄞˋ").unwrap()]);
+    let bonuses = homophones[16..]
+        .iter()
+        .enumerate()
+        .map(|(i, entry)| ((BOUNDARY.into(), entry.text.clone()), 2.0 + i as f32))
+        .collect();
+    let learned = base.with_bigrams(bonuses);
+    let mut spans = zh_run(&["ㄗㄞˋ"]);
+    spans[0].start += 1;
+    spans[0].end += 1;
+    spans.insert(
+        0,
+        Span {
+            start: 0,
+            end: 1,
+            kind: SpanKind::English("！".into()),
+        },
+    );
+    let mut decoder = Decoder::new(DecodeConfig {
+        grammar: false,
+        ..DecodeConfig::default()
+    });
+    for (lead, input) in [("", &spans[1..]), ("前文！", &spans[1..]), ("", &spans[..])] {
+        decoder.set_lead(lead);
+        let words = decoder.decode(input, &learned, &[]);
+        assert_eq!(words.last().unwrap().text, homophones[19].text);
+        let paths = decoder.nbest_scored_cached(input, &learned, Constraints::words(&[]), 21);
+        assert_eq!(paths[0].1.last().unwrap().text, homophones[19].text);
+        let candidates: HashSet<_> = paths
+            .iter()
+            .map(|(_, path)| path.last().unwrap().text.as_str())
+            .collect();
+        assert_eq!(candidates.len(), 20);
+        assert!(
+            homophones[..20]
+                .iter()
+                .all(|e| candidates.contains(e.text.as_str()))
+        );
+    }
+}
+
+#[test]
 fn skipping_alternatives_preserves_configured_search_width() {
     let mut rows = String::from("他\tㄊㄚ\t100\n在\tㄗㄞˋ\t1\n");
     for (i, ch) in "甲乙丙丁戊己庚辛壬癸子丑寅卯辰巳午未申酉"

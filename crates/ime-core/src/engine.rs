@@ -1514,7 +1514,7 @@ impl Engine {
                     &e.text,
                 ));
                 candidates.push(e.text);
-                costs.push(Some(e.delta + e.penalty));
+                costs.push(Some(e.delta));
                 job_alts.push(Some(e.alts));
             }
             let mut added = 0;
