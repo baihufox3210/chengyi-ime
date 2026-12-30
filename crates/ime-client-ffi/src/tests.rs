@@ -553,6 +553,7 @@ fn c_api_lists_words_and_exposes_the_last_error() {
         let text = CString::new("李").unwrap();
         assert_eq!(ime_admin_forget(c, text.as_ptr()), 1);
         assert_eq!(ime_admin_forget_learned(c), 1);
+        assert_eq!(ime_admin_clear_activity(c), 1);
         ime_client_free(c);
     }
     assert_eq!(unsafe { ime_admin_forget_learned(std::ptr::null_mut()) }, 0);

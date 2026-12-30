@@ -459,6 +459,17 @@ impl Recorder {
         })
     }
 
+    pub fn clear_activity(&mut self) -> io::Result<()> {
+        self.counts = None;
+        self.store.transform(&mut |event| {
+            if event.is_manual() {
+                vec![event]
+            } else {
+                Vec::new()
+            }
+        })
+    }
+
     pub fn wipe(&mut self) -> io::Result<()> {
         self.store.wipe()?;
         self.counts = Some(Counts::default());

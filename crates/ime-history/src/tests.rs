@@ -731,6 +731,24 @@ fn forgetting_a_manual_word_removes_it_for_good() {
 }
 
 #[test]
+fn clearing_activity_preserves_only_manual_entries_across_reopen() {
+    let dir = TempDir::new();
+    let mut r = recorder(&dir);
+    r.record(&learn("王小明"), true).unwrap();
+    r.add_word("ㄌㄧˇ ㄏㄨㄚˋ", "李華").unwrap();
+    r.record(&chosen("kate", "甘"), true).unwrap();
+    r.record(&committed(&["甲", "乙"]), true).unwrap();
+    assert_eq!(r.user_words().unwrap().len(), 2);
+    r.clear_activity().unwrap();
+    assert!(r.bigram_boost(1.0).unwrap().is_empty());
+    assert!(!r.word_weights().unwrap().contains_key("甘"));
+    let words = recorder(&dir).user_words().unwrap();
+    assert_eq!(words.len(), 1);
+    assert!(words[0].manual);
+    assert_eq!(words[0].text, "李華");
+}
+
+#[test]
 fn forgetting_all_learned_words_keeps_the_rest_of_the_history() {
     let dir = TempDir::new();
     let mut r = recorder(&dir);

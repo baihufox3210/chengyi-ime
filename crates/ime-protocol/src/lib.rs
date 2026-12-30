@@ -188,6 +188,7 @@ pub enum AdminReq {
     AddWord { zhuyin: String, text: String },
     ForgetLearned,
     ClearHistory,
+    ClearActivity,
     ModelStatus,
     SetModel { path: String },
     ListPlugins,
@@ -629,6 +630,7 @@ impl Frame {
                     }
                     AdminReq::ForgetLearned => w.u8(4),
                     AdminReq::ClearHistory => w.u8(5),
+                    AdminReq::ClearActivity => w.u8(10),
                     AdminReq::ModelStatus => w.u8(6),
                     AdminReq::SetModel { path } => {
                         w.u8(7);
@@ -761,6 +763,7 @@ impl Frame {
                     },
                     4 => AdminReq::ForgetLearned,
                     5 => AdminReq::ClearHistory,
+                    10 => AdminReq::ClearActivity,
                     6 => AdminReq::ModelStatus,
                     7 => AdminReq::SetModel { path: r.str()? },
                     8 => AdminReq::ListPlugins,

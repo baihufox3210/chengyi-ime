@@ -165,6 +165,10 @@ fn admin_frames_roundtrip() {
             req: AdminReq::ClearHistory,
         },
         Frame::Admin {
+            id: 10,
+            req: AdminReq::ClearActivity,
+        },
+        Frame::Admin {
             id: 6,
             req: AdminReq::ModelStatus,
         },

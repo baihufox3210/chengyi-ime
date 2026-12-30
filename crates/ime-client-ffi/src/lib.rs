@@ -732,6 +732,11 @@ pub unsafe extern "C" fn ime_admin_forget_learned(c: *mut ImeClient) -> c_int {
 }
 
 #[unsafe(no_mangle)]
+pub unsafe extern "C" fn ime_admin_clear_activity(c: *mut ImeClient) -> c_int {
+    guard(0, || admin_done(c, AdminReq::ClearActivity))
+}
+
+#[unsafe(no_mangle)]
 pub unsafe extern "C" fn ime_admin_clear_history(c: *mut ImeClient) -> c_int {
     guard(0, || admin_done(c, AdminReq::ClearHistory))
 }

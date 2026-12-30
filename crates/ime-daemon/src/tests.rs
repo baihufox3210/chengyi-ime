@@ -800,6 +800,8 @@ fn forgetting_all_learned_words_and_clearing_history() {
         record: true,
     }))
     .unwrap();
+    assert_eq!(ask(&tx, AdminReq::ClearActivity), AdminReply::Done);
+    assert_eq!(listed(&tx)[0].text, "妳好");
     assert_eq!(ask(&tx, AdminReq::ForgetLearned), AdminReply::Done);
     assert!(listed(&tx).is_empty());
     assert_eq!(ask(&tx, AdminReq::ClearHistory), AdminReply::Done);

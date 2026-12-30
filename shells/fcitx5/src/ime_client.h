@@ -100,6 +100,7 @@ int ime_admin_list_plugins(ImeClient *c, ImePluginFn f, void *user);
 int ime_admin_add(ImeClient *c, const char *zhuyin, const char *text);
 int ime_admin_forget(ImeClient *c, const char *text);
 int ime_admin_forget_learned(ImeClient *c);
+int ime_admin_clear_activity(ImeClient *c);
 int ime_admin_clear_history(ImeClient *c);
 int ime_admin_model_status(ImeClient *c, ImeModelFn f, void *user);
 int ime_admin_set_model(ImeClient *c, const char *path);

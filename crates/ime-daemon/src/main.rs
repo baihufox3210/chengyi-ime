@@ -647,6 +647,7 @@ fn admin(base: &MemLexicon, rec: &mut Recorder, req: AdminReq) -> (AdminReply, b
         },
         AdminReq::ForgetLearned => done(rec.forget_learned()),
         AdminReq::ClearHistory => done(rec.wipe()),
+        AdminReq::ClearActivity => done(rec.clear_activity()),
         AdminReq::ModelStatus | AdminReq::SetModel { .. } | AdminReq::ListPlugins => {
             (AdminReply::Error("輸入紀錄不處理此指令".to_string()), false)
         }
