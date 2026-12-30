@@ -147,7 +147,6 @@ Item {
         PageHeader {
             Layout.fillWidth: true
             title: "語言模型"
-            subtitle: "依前後文挑出最合適的字，並在游標後提示接下來的詞。"
 
             Btn {
                 text: "開啟資料夾"
@@ -432,15 +431,6 @@ Item {
                     onClicked: downloadDialog.close()
                 }
             }
-            Text {
-                Layout.fillWidth: true
-                Layout.topMargin: 2
-                text: "下載後存到個人資料夾，在本機模型清單選用。"
-                color: Theme.textDim
-                font.pixelSize: 13
-                wrapMode: Text.Wrap
-            }
-
             Card {
                 Layout.fillWidth: true
                 Layout.topMargin: 16

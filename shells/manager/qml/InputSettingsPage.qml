@@ -119,7 +119,6 @@ Item {
 
                     SettingLabel {
                         title: "右文"
-                        description: "用游標右側的文字輔助選字。"
                     }
 
                     RowLayout {
@@ -151,7 +150,7 @@ Item {
                     NumberSetting {
                         id: preedit
                         title: "預選字數"
-                        description: "預選超過此字數後會自動送出前面的詞。可設為 0–%1，0 表示不依字數自動送出。"
+                        description: "0–%1，0 為不限"
                             .arg(root.backend.maxPreeditChars)
                         maximum: root.backend.maxPreeditChars
                     }
@@ -163,7 +162,6 @@ Item {
                         spacing: 16
                         SettingLabel {
                             title: "聲調容錯"
-                            description: "聲調打錯時，也能選到符合注音的字詞。"
                         }
                         Toggle {
                             id: tones
@@ -178,11 +176,11 @@ Item {
                         spacing: 16
                         SettingLabel {
                             title: "按鍵容錯"
-                            description: "單獨輸入一個音節時，也會嘗試修正漏按、按鍵順序或誤按鄰近鍵。"
                         }
                         Toggle {
                             id: typos
                             Accessible.name: "按鍵容錯"
+                            Accessible.description: "修正單一音節的漏按、順序或鄰近鍵誤按"
                         }
                     }
                 }
@@ -206,7 +204,6 @@ Item {
                         spacing: 16
                         SettingLabel {
                             title: "續寫建議"
-                            description: "在游標後顯示語言模型預測的後續文字。"
                         }
                         Toggle {
                             id: ghost
@@ -218,7 +215,7 @@ Item {
                         id: ghostLength
                         visible: ghost.checked
                         title: "續寫建議長度"
-                        description: "最多顯示的字數，可設為 1–%1。".arg(maximum)
+                        description: "1–%1".arg(maximum)
                         minimum: 1
                         maximum: root.backend.maxGhostChars
                     }
@@ -228,7 +225,7 @@ Item {
                     NumberSetting {
                         id: pageSize
                         title: "候選字每頁數量"
-                        description: "每頁顯示的候選字詞數量，可設為 1–%1。".arg(maximum)
+                        description: "1–%1".arg(maximum)
                         minimum: 1
                         maximum: root.backend.maxPageSize
                     }
@@ -254,7 +251,6 @@ Item {
                         spacing: 16
                         SettingLabel {
                             title: "輸入紀錄"
-                            description: "關閉後停止新增輸入紀錄，保留既有紀錄。"
                         }
                         Toggle {
                             id: history
@@ -269,7 +265,6 @@ Item {
                         spacing: 16
                         SettingLabel {
                             title: "清理輸入紀錄"
-                            description: "保留手動新增的詞。若也要刪除這些詞，請到「個人詞彙」清除全部紀錄。"
                         }
                         Btn {
                             text: "清除紀錄"
@@ -308,7 +303,7 @@ Item {
                     NumberSetting {
                         id: llmIdle
                         title: "閒置卸載時間"
-                        description: "語言模型閒置多少秒後釋放記憶體，可設為 0–%1 秒。0 表示不因閒置而卸載。"
+                        description: "0–%1 秒，0 為不卸載"
                             .arg(maximum)
                         maximum: root.backend.maxLlmIdle
                     }
@@ -318,7 +313,7 @@ Item {
                     NumberSetting {
                         id: llmThreads
                         title: "CPU 執行緒數"
-                        description: "供語言模型推論使用的 CPU 執行緒數，可設為 1–%1。".arg(maximum)
+                        description: "1–%1".arg(maximum)
                         minimum: 1
                         maximum: root.backend.maxLlmThreads
                     }
@@ -328,7 +323,7 @@ Item {
                     NumberSetting {
                         id: gpuLayers
                         title: "GPU 模型層數"
-                        description: "使用 Vulkan 執行的模型層數，可設為 0–%1。0 表示只用 CPU，%1 表示將全部層交給 GPU。"
+                        description: "Vulkan · 0–%1，0 為 CPU，%1 為全層"
                             .arg(maximum)
                         maximum: root.backend.maxGpuLayers
                     }
@@ -344,8 +339,7 @@ Item {
                     spacing: 16
                     SettingLabel {
                         title: "澄意注音更新"
-                        description: root.backend.updateStatus ||
-                            "檢查並下載 GitHub 正式版。授權 pacman 安裝後會重啟背景服務，請先完成輸入。"
+                        description: root.backend.updateStatus
                     }
                     Btn {
                         text: root.backend.updating ? "更新中…" : "一鍵更新"
@@ -364,20 +358,20 @@ Item {
         implicitHeight: Theme.controlHeight
 
         indicator: Rectangle {
-            width: 42
-            height: 24
+            width: 32
+            height: 18
             anchors.centerIn: parent
-            radius: 12
+            radius: 9
             color: toggle.checked ? Theme.accent : Theme.fill
-            border.width: 1
+            border.width: toggle.visualFocus ? 2 : 1
             border.color: toggle.visualFocus ? Theme.accent : Theme.alpha(Theme.textFaint, 0.65)
 
             Rectangle {
                 anchors.verticalCenter: parent.verticalCenter
-                x: toggle.checked ? parent.width - width - 4 : 4
-                width: 16
-                height: 16
-                radius: 8
+                x: toggle.checked ? parent.width - width - 3 : 3
+                width: 12
+                height: 12
+                radius: 6
                 color: toggle.checked ? Theme.accentText : Theme.textFaint
             }
         }
@@ -421,7 +415,7 @@ Item {
     component SettingLabel: ColumnLayout {
         id: label
         required property string title
-        required property string description
+        property string description: ""
         Layout.fillWidth: true
         spacing: 4
 
@@ -434,6 +428,7 @@ Item {
         }
         Text {
             Layout.fillWidth: true
+            visible: label.description.length > 0
             text: label.description
             color: Theme.textDim
             font.pixelSize: Theme.sizeCaption

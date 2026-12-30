@@ -31,7 +31,7 @@ Item {
             Layout.rightMargin: Theme.gutter
             Layout.topMargin: Theme.gutter
             title: "輸入測試"
-            subtitle: "在下方打字試試輸入法。訊息只留在這個視窗，也不會寫入輸入紀錄。"
+            subtitle: "試打內容不會寫入輸入紀錄。"
 
             Btn {
                 text: "清除"
@@ -145,13 +145,6 @@ Item {
                     color: Theme.text
                     font.pixelSize: Theme.sizeHeading
                     font.weight: Font.DemiBold
-                }
-                Text {
-                    Layout.alignment: Qt.AlignHCenter
-                    Layout.topMargin: 6
-                    text: "固定使用 澄意注音，並以語言模型輔助選字。"
-                    color: Theme.textDim
-                    font.pixelSize: 13
                 }
             }
         }

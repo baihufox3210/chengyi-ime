@@ -47,7 +47,6 @@ Item {
         PageHeader {
             Layout.fillWidth: true
             title: "個人詞彙"
-            subtitle: "打字時學到的詞和自己新增的詞，選字時會優先排在前面。"
         }
 
         Card {
@@ -82,6 +81,7 @@ Item {
                         Layout.fillWidth: true
                         Layout.preferredWidth: 3
                         placeholderText: "注音（可留空）"
+                        Accessible.description: "一聲按空白鍵，留空使用最常用讀音"
                         onAccepted: root.submit()
                     }
                     Btn {
@@ -92,14 +92,6 @@ Item {
                         enabled: !root.backend.busy && root.backend.connected && wordField.text.trim().length > 0
                         onClicked: root.submit()
                     }
-                }
-                Text {
-                    Layout.fillWidth: true
-                    text: "注音欄依大千鍵位打出符號，打完聲調自動分隔，一聲按空白鍵，例如 ㄨㄤˊ ㄒㄧㄠˇ ㄇㄧㄥˊ。留空時會依詞庫填入最常用的讀音。"
-                    color: Theme.textDim
-                    font.pixelSize: Theme.sizeCaption
-                    lineHeight: 1.3
-                    wrapMode: Text.Wrap
                 }
             }
         }
