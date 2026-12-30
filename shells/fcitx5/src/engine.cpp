@@ -1,7 +1,9 @@
 #include "engine.h"
 
 #include <fcitx-utils/capabilityflags.h>
+#include <fcitx-utils/fs.h>
 #include <fcitx-utils/keysym.h>
+#include <fcitx-utils/unixfd.h>
 #include <fcitx/addonfactory.h>
 #include <fcitx/addonmanager.h>
 #include <fcitx/candidatelist.h>
@@ -11,13 +13,16 @@
 #include <notifications_public.h>
 
 #include <algorithm>
+#include <cerrno>
 #include <cctype>
 #include <charconv>
 #include <cstdlib>
 #include <filesystem>
-#include <fstream>
+#include <fcntl.h>
 #include <functional>
+#include <sstream>
 #include <string_view>
+#include <unistd.h>
 #include <utility>
 
 namespace {
@@ -46,11 +51,18 @@ std::string padToColumns(const std::string &s) {
     return out;
 }
 
-std::string trim(const std::string &s) {
-    auto b = s.find_first_not_of(" \t\r");
-    if (b == std::string::npos) return {};
-    auto e = s.find_last_not_of(" \t\r");
+std::string_view trim(std::string_view s) {
+    auto b = s.find_first_not_of(" \t\r\n\v\f");
+    if (b == std::string_view::npos) return {};
+    auto e = s.find_last_not_of(" \t\r\n\v\f");
     return s.substr(b, e - b + 1);
+}
+
+std::pair<std::string_view, std::string_view> configSetting(std::string_view line) {
+    line = line.substr(0, line.find('#'));
+    const auto equals = line.find('=');
+    if (equals == std::string_view::npos) return {};
+    return {trim(line.substr(0, equals)), trim(line.substr(equals + 1))};
 }
 
 std::optional<bool> parseSwitch(std::string v) {
@@ -62,12 +74,14 @@ std::optional<bool> parseSwitch(std::string v) {
 
 const char *onOff(bool on) { return on ? "on" : "off"; }
 
-std::optional<int> parseCount(const std::string &v) {
-    auto digit = [](unsigned char c) { return std::isdigit(c) != 0; };
-    if (v.empty() || v.size() > 3 || !std::all_of(v.begin(), v.end(), digit)) return std::nullopt;
-    int n = std::stoi(v);
-    if (n > 50) return std::nullopt;
-    return n;
+std::optional<int> parseCount(std::string_view value) {
+    if (value.starts_with('+')) value.remove_prefix(1);
+    if (value.empty() || value.starts_with('-')) return std::nullopt;
+    int count;
+    const auto *last = value.data() + value.size();
+    const auto [end, ec] = std::from_chars(value.data(), last, count);
+    if (ec != std::errc{} || end != last) return std::nullopt;
+    return count;
 }
 
 std::filesystem::path daemonConfigPath() {
@@ -81,17 +95,65 @@ std::filesystem::path daemonConfigPath() {
     return base / "chengyi-ime" / "config";
 }
 
-bool saveAtomically(const std::filesystem::path &path, const std::string &text) {
+enum class ConfigFileState { Missing, Present, Unreadable };
+
+ConfigFileState statConfigFile(const std::filesystem::path &path, struct stat &info) {
+    if (::stat(path.c_str(), &info) == 0) {
+        return S_ISREG(info.st_mode) ? ConfigFileState::Present : ConfigFileState::Unreadable;
+    }
+    return errno == ENOENT ? ConfigFileState::Missing : ConfigFileState::Unreadable;
+}
+
+bool sameConfigFile(const struct stat &a, const struct stat &b) {
+    return a.st_dev == b.st_dev && a.st_ino == b.st_ino && a.st_size == b.st_size &&
+           a.st_mtim.tv_sec == b.st_mtim.tv_sec && a.st_mtim.tv_nsec == b.st_mtim.tv_nsec &&
+           a.st_ctim.tv_sec == b.st_ctim.tv_sec && a.st_ctim.tv_nsec == b.st_ctim.tv_nsec;
+}
+
+bool configFileMatches(const std::filesystem::path &path, const struct stat *expected) {
+    struct stat current;
+    const auto state = statConfigFile(path, current);
+    return expected ? state == ConfigFileState::Present && sameConfigFile(current, *expected)
+                    : state == ConfigFileState::Missing;
+}
+
+std::optional<std::string> readConfigFile(const std::filesystem::path &path,
+                                          const struct stat &expected) {
+    // The path may have been replaced since stat(), including with a FIFO.
+    const auto file = fcitx::UnixFD::own(::open(path.c_str(), O_RDONLY | O_CLOEXEC | O_NONBLOCK));
+    struct stat opened;
+    if (!file.isValid() || ::fstat(file.fd(), &opened) != 0 || !S_ISREG(opened.st_mode) ||
+        !sameConfigFile(opened, expected)) return std::nullopt;
+
+    std::string source;
+    char buffer[4096];
+    for (;;) {
+        const auto count = fcitx::fs::safeRead(file.fd(), buffer, sizeof(buffer));
+        if (count < 0) return std::nullopt;
+        if (count == 0) break;
+        source.append(buffer, count);
+    }
+    if (!configFileMatches(path, &expected)) return std::nullopt;
+    return source;
+}
+
+bool saveAtomically(const std::filesystem::path &path, std::string_view text,
+                    const struct stat *expected) {
     std::error_code ec;
     std::filesystem::create_directories(path.parent_path(), ec);
-    auto tmp = path;
-    tmp += ".tmp";
-    {
-        std::ofstream out(tmp, std::ios::trunc);
-        if (!(out << text) || !out.flush()) return false;
+    if (ec) return false;
+    auto tmp = path.string() + ".tmp.XXXXXX";
+    auto file = fcitx::UnixFD::own(::mkostemp(tmp.data(), O_CLOEXEC));
+    if (!file.isValid()) return false;
+    while (!text.empty()) {
+        const auto count = fcitx::fs::safeWrite(file.fd(), text.data(), text.size());
+        if (count <= 0) break;
+        text.remove_prefix(count);
     }
-    std::filesystem::rename(tmp, path, ec);
-    if (!ec) return true;
+    if (::close(file.release()) == 0 && text.empty() && configFileMatches(path, expected)) {
+        std::filesystem::rename(tmp, path, ec);
+        if (!ec) return true;
+    }
     std::filesystem::remove(tmp, ec);
     return false;
 }
@@ -258,73 +320,93 @@ ChengyiImeEngine::~ChengyiImeEngine() {
     ime_client_free(client_);
 }
 
-void ChengyiImeEngine::reloadConfig() {
-    for (auto *opt : {&config_.wrongTones, &config_.typoFixing}) {
-        opt->setValue(opt->defaultValue());
-    }
-    config_.preeditChars.setValue(config_.preeditChars.defaultValue());
-    config_.pageSize.setValue(config_.pageSize.defaultValue());
-    // A saved preference takes priority over the original environment switch.
+ChengyiImeEngine::RightContext ChengyiImeEngine::defaultRightContext() {
     const char *setting = std::getenv("IME_RIGHT_CONTEXT");
     const std::string_view mode = setting ? setting : "fast";
-    rightContext_ = mode == "1" || mode == "full" ? RightContext::Full
-                  : mode == "fast" ? RightContext::Fast : RightContext::Off;
-    const auto path = daemonConfigPath();
-    std::ifstream in(path);
-    std::error_code ec;
-    if (!in && (std::filesystem::exists(path, ec) || ec)) {
-        rightContext_ = RightContext::Off;
-    }
-    for (std::string line; std::getline(in, line);) {
-        line = line.substr(0, line.find('#'));
-        auto eq = line.find('=');
-        if (eq == std::string::npos) continue;
-        auto key = trim(line.substr(0, eq));
-        auto raw = trim(line.substr(eq + 1));
+    return mode == "1" || mode == "full" ? RightContext::Full
+         : mode == "fast" ? RightContext::Fast : RightContext::Off;
+}
+
+ChengyiImeEngine::RightContext ChengyiImeEngine::parseConfig(const std::string &source,
+                                                           ChengyiImeConfig &config) {
+    // A saved preference takes priority over the original environment switch.
+    auto rightContext = defaultRightContext();
+    std::istringstream input(source);
+    for (std::string line; std::getline(input, line);) {
+        const auto [key, raw] = configSetting(line);
         if (key == "right_context") {
-            rightContext_ = raw == "full" ? RightContext::Full
-                          : raw == "fast" ? RightContext::Fast : RightContext::Off;
-            continue;
+            rightContext = raw == "full" ? RightContext::Full
+                         : raw == "fast" ? RightContext::Fast : RightContext::Off;
+        } else if (key == "preedit_chars") {
+            if (auto count = parseCount(raw)) config.preeditChars.setValue(*count);
+        } else if (key == "page_size") {
+            if (auto count = parseCount(raw)) config.pageSize.setValue(*count);
+        } else if (key == "wrong_tones") {
+            if (auto value = parseSwitch(std::string(raw))) config.wrongTones.setValue(*value);
+        } else if (key == "typo_fixing") {
+            if (auto value = parseSwitch(std::string(raw))) config.typoFixing.setValue(*value);
         }
-        if (key == "preedit_chars") {
-            if (auto n = parseCount(raw)) config_.preeditChars.setValue(*n);
-            continue;
-        }
-        if (key == "page_size") {
-            const char *first = raw.data() + raw.starts_with('+');
-            const char *last = raw.data() + raw.size();
-            int size;
-            const auto [end, ec] = std::from_chars(first, last, size);
-            if (ec == std::errc() && end == last) config_.pageSize.setValue(size);
-            continue;
-        }
-        auto value = parseSwitch(raw);
-        if (!value) continue;
-        if (key == "wrong_tones") config_.wrongTones.setValue(*value);
-        else if (key == "typo_fixing") config_.typoFixing.setValue(*value);
     }
+    return rightContext;
+}
+
+void ChengyiImeEngine::reloadConfig() {
+    const auto path = daemonConfigPath();
+    struct stat info;
+    const auto state = statConfigFile(path, info);
+    if (state == ConfigFileState::Missing) {
+        if (!configFileMissing_) {
+            config_ = ChengyiImeConfig{};
+            rightContext_ = defaultRightContext();
+        }
+        configFileMissing_ = true;
+        configFileStamp_.reset();
+        return;
+    }
+    configFileMissing_ = false;
+    if (state == ConfigFileState::Present) {
+        if (configFileStamp_ && sameConfigFile(info, *configFileStamp_)) return;
+        if (const auto source = readConfigFile(path, info)) {
+            ChengyiImeConfig loaded;
+            rightContext_ = parseConfig(*source, loaded);
+            config_ = loaded;
+            configFileStamp_ = info;
+            return;
+        }
+    }
+    // Keep the last loaded options and retry on the next focus. An unreadable
+    // preference cannot authorize sending editor text after the cursor.
+    configFileStamp_.reset();
+    rightContext_ = RightContext::Off;
 }
 
 void ChengyiImeEngine::setConfig(const fcitx::RawConfig &raw) {
-    reloadConfig();
-    config_.load(raw, true);
-    std::string text = std::string("wrong_tones = ") + onOff(*config_.wrongTones) +
-                       "\ntypo_fixing = " + onOff(*config_.typoFixing) +
-                       "\npreedit_chars = " + std::to_string(*config_.preeditChars) +
-                       "\npage_size = " + std::to_string(*config_.pageSize) + "\n";
-    // Only replace keys exposed by the Fcitx configuration panel.
     const auto path = daemonConfigPath();
-    std::ifstream in(path);
-    std::error_code ec;
-    if (!in && (std::filesystem::exists(path, ec) || ec)) return;
-    for (std::string line; std::getline(in, line);) {
-        const auto key = trim(line.substr(0, line.find_first_of("=#")));
+    struct stat info;
+    const auto state = statConfigFile(path, info);
+    if (state == ConfigFileState::Unreadable) return;
+    const auto *expected = state == ConfigFileState::Present ? &info : nullptr;
+    std::optional<std::string> source = expected ? readConfigFile(path, info) : std::string{};
+    if (!source) return;
+
+    ChengyiImeConfig updated;
+    parseConfig(*source, updated);
+    updated.load(raw, true);
+    std::string text = std::string("wrong_tones = ") + onOff(*updated.wrongTones) +
+                       "\ntypo_fixing = " + onOff(*updated.typoFixing) +
+                       "\npreedit_chars = " + std::to_string(*updated.preeditChars) +
+                       "\npage_size = " + std::to_string(*updated.pageSize) + "\n";
+    // Only replace keys exposed by the Fcitx configuration panel.
+    std::istringstream input(*source);
+    for (std::string line; std::getline(input, line);) {
+        const auto key = configSetting(line).first;
         if (key != "wrong_tones" && key != "typo_fixing" && key != "preedit_chars" &&
             key != "page_size") {
-            text += line + "\n";
+            text += line;
+            if (!input.eof()) text += '\n';
         }
     }
-    if (!in.bad()) saveAtomically(path, text);
+    if (saveAtomically(path, text, expected)) reloadConfig();
 }
 
 void ChengyiImeEngine::notify(const std::string &text) {

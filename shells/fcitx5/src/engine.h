@@ -20,6 +20,7 @@
 #include <unordered_map>
 #include <unordered_set>
 #include <vector>
+#include <sys/stat.h>
 
 FCITX_CONFIGURATION(ChengyiImeConfig,
     fcitx::Option<bool> wrongTones{this, "WrongTones", "容許聲調打錯", true};
@@ -47,6 +48,9 @@ public:
     void selectCandidate(fcitx::InputContext *ic, int index);
 
 private:
+    enum class RightContext { Off, Fast, Full };
+    static RightContext defaultRightContext();
+    static RightContext parseConfig(const std::string &source, ChengyiImeConfig &config);
     uint64_t idFor(fcitx::InputContext *ic);
     std::optional<uint64_t> knownId(fcitx::InputContext *ic) const;
     void forget(fcitx::InputContext *ic);
@@ -60,8 +64,9 @@ private:
 
     fcitx::Instance *instance_;
     ChengyiImeConfig config_;
-    enum class RightContext { Off, Fast, Full };
     RightContext rightContext_ = RightContext::Fast;
+    std::optional<struct stat> configFileStamp_;
+    bool configFileMissing_ = false;
     ImeClient *client_;
     int watchedFd_ = -1;
     uint64_t nextId_ = 1;
