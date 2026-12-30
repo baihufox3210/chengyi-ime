@@ -33,6 +33,9 @@ add_custom_target(ime_client_ffi_manager ALL
 qt_add_executable(chengyi-ime-manager src/main.cpp src/backend.cpp src/backend.h src/session.cpp src/session.h
   src/models.cpp src/models.h src/modeldownloadtask.cpp src/modeldownloadtask.h src/inputsettings.cpp)
 qt_add_resources(chengyi-ime-manager "updater" PREFIX "/" FILES update.sh)
+set(CHENGYI_ICON "${REPO_ROOT}/shells/fcitx5/icons/hicolor/scalable/apps/chengyi-ime.svg")
+set_source_files_properties("${CHENGYI_ICON}" PROPERTIES QT_RESOURCE_ALIAS "chengyi-ime.svg")
+qt_add_resources(chengyi-ime-manager "brand" PREFIX "/brand" FILES "${CHENGYI_ICON}")
 add_dependencies(chengyi-ime-manager ime_client_ffi_manager)
 target_include_directories(chengyi-ime-manager PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src" "${REPO_ROOT}/shells/fcitx5/src")
 target_compile_options(chengyi-ime-manager PRIVATE -Wall -Wextra)

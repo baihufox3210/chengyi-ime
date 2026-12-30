@@ -7,8 +7,9 @@ Dialog {
 
     modal: true
     anchors.centerIn: Overlay.overlay
-    padding: 20
-    topPadding: 20
+    padding: 24
+    focus: true
+    header: null
 
     Overlay.modal: Rectangle {
         color: Theme.scrim
@@ -29,7 +30,7 @@ Dialog {
     }
 
     background: Elevated {
-        radius: Theme.radius
-        depth: 2.2
+        radius: 16
+        depth: 1.3
     }
 }

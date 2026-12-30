@@ -1,6 +1,6 @@
 <div align="center">
 
-<img src="shells/fcitx5/icons/hicolor/scalable/apps/chengyi-ime.svg" width="112" alt="">
+<img src="shells/fcitx5/icons/hicolor/scalable/apps/chengyi-ime.svg" width="88" alt="澄意注音">
 
 <h1>澄意輸入法 · Chengyi IME</h1>
 
@@ -9,9 +9,9 @@ No mode switch. Nothing leaves your computer.</p>
 
 <p>
 <a href="https://github.com/baihufox3210/chengyi-ime/actions/workflows/ci.yml"><img src="https://github.com/baihufox3210/chengyi-ime/actions/workflows/ci.yml/badge.svg" alt="CI"></a>
-<a href="https://github.com/baihufox3210/chengyi-ime/releases/latest"><img src="https://img.shields.io/github/v/release/baihufox3210/chengyi-ime?color=ea6516" alt="Release"></a>
-<a href="#install"><img src="https://img.shields.io/badge/Arch_Linux-PKGBUILD-ea6516?logo=archlinux&logoColor=white" alt="Arch Linux"></a>
-<a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-ea6516" alt="MIT"></a>
+<a href="https://github.com/baihufox3210/chengyi-ime/releases/latest"><img src="https://img.shields.io/github/v/release/baihufox3210/chengyi-ime?color=355c8c" alt="Release"></a>
+<a href="#install"><img src="https://img.shields.io/badge/Arch_Linux-PKGBUILD-355c8c?logo=archlinux&logoColor=white" alt="Arch Linux"></a>
+<a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-355c8c" alt="MIT"></a>
 </p>
 
 <p>
@@ -74,7 +74,7 @@ The package holds the daemon, the fcitx5 addon, the manager, the systemd user se
 
 <br>
 
-Needs Rust (stable), CMake, clang, fcitx5 development files, Qt 6.5+ (Qt Quick Controls, for the manager only) and Python 3.
+Needs Rust (stable), CMake, clang, fcitx5 development files, Qt 6.5+ (Qt Quick Controls and Qt SVG, for the manager only) and Python 3.
 
 ```sh
 cargo build --release --locked -p ime-daemon --features llama

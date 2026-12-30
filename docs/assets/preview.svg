@@ -4,16 +4,14 @@
   <style>
     .sans { font-family: "Noto Sans TC", "Noto Sans CJK TC", "PingFang TC", "Microsoft JhengHei", "Source Han Sans TC", "WenQuanYi Zen Hei", sans-serif; }
     .mono { font-family: "JetBrains Mono", "SFMono-Regular", Menlo, Consolas, "Liberation Mono", monospace; }
-    .label { fill: #a8a099; font-size: 13px; letter-spacing: .08em; }
-    .cap { fill: #27221e; stroke: #3a322c; }
-    .key { fill: #efe9e4; font-size: 17px; text-anchor: middle; }
-    .bpmf { fill: #ff8a3d; font-size: 15px; font-weight: 600; text-anchor: middle; }
-    .hint { fill: #a8a099; font-size: 13px; }
+    .label { fill: #b2bccd; font-size: 13px; letter-spacing: .08em; }
+    .cap { fill: #252c39; stroke: #384252; }
+    .key { fill: #f2f5fa; font-size: 17px; text-anchor: middle; }
+    .bpmf { fill: #adcafb; font-size: 15px; font-weight: 600; text-anchor: middle; }
+    .hint { fill: #b2bccd; font-size: 13px; }
   </style>
-  <clipPath id="card"><rect x="1" y="1" width="758" height="298" rx="18"/></clipPath>
-  <rect x="1" y="1" width="758" height="298" rx="18" fill="#181513"/>
-  <rect x="0" y="0" width="760" height="6" fill="#ea6516" clip-path="url(#card)"/>
-  <rect x="1" y="1" width="758" height="298" rx="18" fill="none" stroke="#322b26" stroke-width="2"/>
+  <rect x="1" y="1" width="758" height="298" rx="18" fill="#191e27"/>
+  <rect x="1" y="1" width="758" height="298" rx="18" fill="none" stroke="#384252" stroke-width="2"/>
 
   <text x="40" y="48" class="sans label">YOU TYPE</text>
   <g class="mono">
@@ -41,13 +39,13 @@
   </g>
 
   <text x="40" y="160" class="sans label">YOU GET</text>
-  <rect x="40" y="172" width="680" height="62" rx="12" fill="#1f1b18" stroke="#ea6516" stroke-width="2"/>
+  <rect x="40" y="172" width="680" height="62" rx="12" fill="#202632" stroke="#526078" stroke-width="2"/>
   <g class="sans" font-size="26">
-    <text x="62" y="212" fill="#efe9e4">hello</text>
-    <text x="138" y="212" fill="#efe9e4">你好</text>
-    <rect x="138" y="219" width="52" height="3" rx="1.5" fill="#ff8a3d"/>
-    <rect x="193" y="186" width="2.5" height="34" fill="#ff8a3d"/>
-    <text x="200" y="212" fill="#776f68">，很高興認識你</text>
+    <text x="62" y="212" fill="#f2f5fa">hello</text>
+    <text x="138" y="212" fill="#f2f5fa">你好</text>
+    <rect x="138" y="219" width="52" height="3" rx="1.5" fill="#adcafb"/>
+    <rect x="193" y="186" width="2.5" height="34" fill="#EBA36B"/>
+    <text x="200" y="212" fill="#929fb3">，很高興認識你</text>
   </g>
 
   <g class="sans">

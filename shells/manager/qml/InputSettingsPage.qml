@@ -104,6 +104,8 @@ Item {
             width: scroll.width
             spacing: 16
 
+            SectionHeading { text: "選字與容錯" }
+
             Card {
                 Layout.fillWidth: true
                 implicitHeight: options.implicitHeight + 2 * Theme.pad
@@ -133,6 +135,7 @@ Item {
                             delegate: Btn {
                                 required property var modelData
                                 Layout.fillWidth: true
+                                Layout.preferredWidth: 1
                                 readonly property bool selected: root.rightContext === modelData.value
                                 text: modelData.label
                                 tone: selected ? "primary" : "secondary"
@@ -162,10 +165,9 @@ Item {
                             title: "聲調容錯"
                             description: "聲調打錯時，也能選到符合注音的字詞。"
                         }
-                        Switch {
+                        Toggle {
                             id: tones
                             Accessible.name: "聲調容錯"
-                            palette.highlight: Theme.accent
                         }
                     }
 
@@ -178,22 +180,15 @@ Item {
                             title: "按鍵容錯"
                             description: "單獨輸入一個音節時，也會嘗試修正漏按、按鍵順序或誤按鄰近鍵。"
                         }
-                        Switch {
+                        Toggle {
                             id: typos
                             Accessible.name: "按鍵容錯"
-                            palette.highlight: Theme.accent
                         }
                     }
                 }
             }
 
-            Text {
-                Layout.fillWidth: true
-                text: "進階設定"
-                color: Theme.text
-                font.pixelSize: Theme.sizeHeading
-                font.weight: Font.DemiBold
-            }
+            SectionHeading { text: "候選與續寫" }
 
             Card {
                 Layout.fillWidth: true
@@ -213,10 +208,9 @@ Item {
                             title: "續寫建議"
                             description: "在游標後顯示語言模型預測的後續文字。"
                         }
-                        Switch {
+                        Toggle {
                             id: ghost
                             Accessible.name: "續寫建議"
-                            palette.highlight: Theme.accent
                         }
                     }
 
@@ -239,7 +233,21 @@ Item {
                         maximum: root.backend.maxPageSize
                     }
 
-                    Divider {}
+                }
+            }
+
+            SectionHeading { text: "歷史紀錄" }
+
+            Card {
+                Layout.fillWidth: true
+                implicitHeight: privacy.implicitHeight + 2 * Theme.pad
+                enabled: root.ready
+
+                ColumnLayout {
+                    id: privacy
+                    anchors.fill: parent
+                    anchors.margins: Theme.pad
+                    spacing: 14
 
                     RowLayout {
                         Layout.fillWidth: true
@@ -248,12 +256,13 @@ Item {
                             title: "輸入紀錄"
                             description: "關閉後停止新增輸入紀錄，保留既有紀錄。"
                         }
-                        Switch {
+                        Toggle {
                             id: history
                             Accessible.name: "輸入紀錄"
-                            palette.highlight: Theme.accent
                         }
                     }
+
+                    Divider {}
 
                     RowLayout {
                         Layout.fillWidth: true
@@ -273,6 +282,8 @@ Item {
                 }
             }
 
+            SectionHeading { text: "語言模型資源" }
+
             Card {
                 Layout.fillWidth: true
                 implicitHeight: model.implicitHeight + 2 * Theme.pad
@@ -284,9 +295,12 @@ Item {
                     anchors.margins: Theme.pad
                     spacing: 14
 
-                    SettingLabel {
-                        title: "語言模型資源"
-                        description: "儲存後，重啟輸入法背景服務才會套用以下設定。"
+                    Text {
+                        Layout.fillWidth: true
+                        text: "儲存後需重啟輸入法背景服務。"
+                        color: Theme.textDim
+                        font.pixelSize: Theme.sizeCaption
+                        wrapMode: Text.Wrap
                     }
 
                     Divider {}
@@ -342,6 +356,39 @@ Item {
                 }
             }
         }
+    }
+
+    component Toggle: Switch {
+        id: toggle
+        implicitWidth: 48
+        implicitHeight: Theme.controlHeight
+
+        indicator: Rectangle {
+            width: 42
+            height: 24
+            anchors.centerIn: parent
+            radius: 12
+            color: toggle.checked ? Theme.accent : Theme.fill
+            border.width: 1
+            border.color: toggle.visualFocus ? Theme.accent : Theme.alpha(Theme.textFaint, 0.65)
+
+            Rectangle {
+                anchors.verticalCenter: parent.verticalCenter
+                x: toggle.checked ? parent.width - width - 4 : 4
+                width: 16
+                height: 16
+                radius: 8
+                color: toggle.checked ? Theme.accentText : Theme.textFaint
+            }
+        }
+    }
+
+    component SectionHeading: Text {
+        Layout.fillWidth: true
+        Layout.topMargin: 4
+        color: Theme.text
+        font.pixelSize: Theme.sizeHeading
+        font.weight: Font.DemiBold
     }
 
     component NumberSetting: RowLayout {

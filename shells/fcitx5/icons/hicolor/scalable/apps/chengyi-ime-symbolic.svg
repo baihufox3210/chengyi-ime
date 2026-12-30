@@ -1,9 +1,8 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" role="img" aria-labelledby="title desc">
-  <title id="title">ChengyiIME symbolic</title>
-  <desc id="desc">以注音ㄅ與英文 a 組成的單色輸入法圖示。</desc>
-  <g stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
-    <path d="m5 5-1 3h6l-1 8q-.25 3-3 3H4.5"/>
-    <circle cx="16.5" cy="15.5" r="3.5"/>
-    <path d="M20 12v7"/>
+<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none">
+  <title>澄意注音</title>
+  <g stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">
+    <path d="m4 6-1 3h6l-.7 6q-.4 3-2.6 3H4"/>
+    <path d="M17 14.5a2.7 2.7 0 1 1-5.4 0 2.7 2.7 0 1 1 5.4 0zm0-2.7v5.4"/>
+    <path d="M21 11v7"/>
   </g>
 </svg>

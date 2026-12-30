@@ -69,7 +69,7 @@ ApplicationWindow {
         anchors.top: parent.top
         anchors.bottom: parent.bottom
         anchors.left: parent.left
-        width: 216
+        width: 196
         color: Theme.sidebar
 
         Rectangle {
@@ -89,10 +89,10 @@ ApplicationWindow {
                 Layout.fillWidth: true
                 Layout.leftMargin: 6
                 Layout.topMargin: 8
-                Layout.bottomMargin: 20
+                Layout.bottomMargin: 24
                 spacing: 10
 
-                Logo { size: 32 }
+                Logo { size: 36 }
                 ColumnLayout {
                     spacing: 0
                     Text {
@@ -117,7 +117,7 @@ ApplicationWindow {
                     required property int index
                     readonly property bool current: pages.currentIndex === index
                     Layout.fillWidth: true
-                    implicitHeight: 36
+                    implicitHeight: 40
                     activeFocusOnTab: true
 
                     Accessible.role: Accessible.PageTab
@@ -137,6 +137,16 @@ ApplicationWindow {
                         border.width: item.activeFocus ? 2 : 0
                         border.color: Theme.alpha(Theme.accent, 0.55)
                         Behavior on color { ColorAnimation { duration: 120 } }
+                    }
+
+                    Rectangle {
+                        visible: item.current
+                        x: 0
+                        anchors.verticalCenter: parent.verticalCenter
+                        width: 3
+                        height: 18
+                        radius: 1.5
+                        color: Theme.brandOrange
                     }
 
                     RowLayout {
@@ -162,6 +172,13 @@ ApplicationWindow {
             }
 
             Item { Layout.fillHeight: true }
+
+            Rectangle {
+                Layout.fillWidth: true
+                Layout.bottomMargin: 10
+                implicitHeight: 1
+                color: Theme.border
+            }
 
             RowLayout {
                 Layout.fillWidth: true
@@ -246,8 +263,8 @@ ApplicationWindow {
         width: Math.min(toastRow.implicitWidth + 36, pages.width - 48)
         height: 40
         radius: Theme.radius
-        color: Theme.dark ? Theme.raised : Theme.brandInk
-        border.width: Theme.dark ? 1 : 0
+        color: Theme.raised
+        border.width: 1
         depth: 1.4
         opacity: shown ? 1 : 0
         visible: opacity > 0
@@ -265,14 +282,14 @@ ApplicationWindow {
                 name: toastBox.error ? "alert" : "check"
                 size: 16
                 weight: 1.6
-                color: toastBox.error ? "#ff7a93" : Theme.brandGlow
+                color: toastBox.error ? Theme.danger : Theme.success
             }
             Text {
                 id: toastText
                 anchors.verticalCenter: parent.verticalCenter
                 width: Math.min(implicitWidth, pages.width - 100)
                 elide: Text.ElideRight
-                color: Theme.dark ? Theme.text : Theme.brandCream
+                color: Theme.text
                 font.pixelSize: 13
                 font.weight: Font.Medium
             }
