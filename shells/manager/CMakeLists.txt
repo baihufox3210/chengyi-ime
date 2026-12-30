@@ -86,6 +86,8 @@ qt_add_qml_module(chengyi-ime-manager
     qml/SettingsWriter.qml
     qml/ModelPicker.qml
     qml/ModelState.qml
+    qml/WordAddForm.qml
+    qml/UpdatePanel.qml
     qml/TestPage.qml)
 
 target_link_libraries(chengyi-ime-manager PRIVATE
