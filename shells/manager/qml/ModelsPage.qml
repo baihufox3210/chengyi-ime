@@ -121,6 +121,9 @@ Item {
         Card {
             Layout.fillWidth: true
             Layout.fillHeight: true
+            Layout.minimumHeight: Math.min(160, Layout.preferredHeight)
+            Layout.preferredHeight: localList.count > 0 ? localList.contentHeight + 12 : 160
+            Layout.maximumHeight: Layout.preferredHeight
             clip: true
 
             ListView {
@@ -278,6 +281,11 @@ Item {
                 font.pixelSize: Theme.sizeCaption
                 wrapMode: Text.Wrap
             }
+        }
+
+        Item {
+            Layout.fillHeight: true
+            Layout.preferredHeight: 0
         }
     }
 

@@ -10,7 +10,7 @@ Item {
     required property Backend backend
     required property SettingsWriter writer
 
-    property bool advancedOpen: false
+    property bool advancedOpen: true
 
     function activate() {
         root.writer.load()
@@ -47,8 +47,16 @@ Item {
         ScrollColumn {
             enabled: root.writer.ready
 
+            GridLayout {
+                Layout.fillWidth: true
+                Layout.fillHeight: false
+                columns: width >= 880 ? 2 : 1
+                columnSpacing: Theme.gap
+                rowSpacing: Theme.gap
+
                 Panel {
                     Layout.fillWidth: true
+                    Layout.fillHeight: true
 
                     CardTitle { text: "打字" }
                     ToggleRow {
@@ -87,6 +95,7 @@ Item {
 
                 Panel {
                     Layout.fillWidth: true
+                    Layout.fillHeight: true
 
                     CardTitle { text: "候選" }
                     NumberRow {
@@ -120,6 +129,7 @@ Item {
 
                 Panel {
                     Layout.fillWidth: true
+                    Layout.fillHeight: true
 
                     CardTitle { text: "資料" }
                     ToggleRow {
@@ -156,6 +166,7 @@ Item {
 
                 Panel {
                     Layout.fillWidth: true
+                    Layout.fillHeight: true
 
                     RowLayout {
                         Layout.fillWidth: true
@@ -206,7 +217,8 @@ Item {
                     }
                     }
                 }
-                Item { Layout.fillHeight: true }
+            }
+            Item { Layout.fillHeight: true }
         }
     }
 }

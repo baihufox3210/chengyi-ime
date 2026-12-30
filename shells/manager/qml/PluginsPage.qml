@@ -35,6 +35,9 @@ Item {
         Card {
             Layout.fillWidth: true
             Layout.fillHeight: true
+            Layout.minimumHeight: 200
+            Layout.preferredHeight: Math.max(200, plugins.contentHeight + heading.height + note.height + 4 * Theme.pad)
+            Layout.maximumHeight: Layout.preferredHeight
             clip: true
 
             CardTitle {
@@ -45,8 +48,11 @@ Item {
                 text: root.available ? "已載入 %1 個外掛".arg(root.pluginCount) : "無法讀取外掛清單"
             }
 
-            ListView {
+            GridView {
                 id: plugins
+                readonly property int columns: Math.max(1, Math.floor(width / 420))
+                cellWidth: width / columns
+                cellHeight: 104
                 anchors.top: heading.bottom
                 anchors.bottom: note.top
                 anchors.left: parent.left
@@ -61,10 +67,9 @@ Item {
                     id: card
 
                     required property var modelData
-                    required property int index
 
-                    width: ListView.view.width
-                    height: details.implicitHeight + 24
+                    width: plugins.cellWidth
+                    height: plugins.cellHeight
                     Accessible.role: Accessible.ListItem
                     Accessible.name: card.modelData.name
                     Accessible.description: card.modelData.description
@@ -74,6 +79,7 @@ Item {
                         id: details
                         anchors.left: parent.left
                         anchors.right: parent.right
+                        anchors.rightMargin: Theme.pad
                         anchors.verticalCenter: parent.verticalCenter
                         spacing: 4
 
@@ -84,7 +90,7 @@ Item {
                             color: Theme.text
                             font.pixelSize: Theme.sizeBody
                             font.weight: Font.DemiBold
-                            wrapMode: Text.Wrap
+                            elide: Text.ElideRight
                         }
                         Text {
                             Layout.fillWidth: true
@@ -94,6 +100,8 @@ Item {
                             color: Theme.textDim
                             font.pixelSize: Theme.sizeCaption
                             wrapMode: Text.Wrap
+                            maximumLineCount: 2
+                            elide: Text.ElideRight
                         }
                         Text {
                             id: counts
@@ -111,7 +119,7 @@ Item {
                         anchors.bottom: parent.bottom
                         anchors.left: parent.left
                         anchors.right: parent.right
-                        visible: card.index < plugins.count - 1
+                        anchors.rightMargin: Theme.pad
                     }
                 }
             }
@@ -135,6 +143,11 @@ Item {
                 anchors.margins: Theme.pad
                 text: "新增或修改外掛後，重啟輸入法服務以載入。"
             }
+        }
+
+        Item {
+            Layout.fillHeight: true
+            Layout.preferredHeight: 0
         }
     }
 }

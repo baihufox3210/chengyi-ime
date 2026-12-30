@@ -12,7 +12,7 @@ ApplicationWindow {
     property bool openPlugins: false
 
     width: Theme.windowWidth
-    height: 720
+    height: 800
     minimumWidth: 720
     minimumHeight: 540
     visible: true
@@ -97,26 +97,26 @@ ApplicationWindow {
 
         ColumnLayout {
             anchors.fill: parent
-            anchors.margins: 12
+            anchors.margins: 16
             anchors.topMargin: Theme.gutter
-            anchors.rightMargin: 13
+            anchors.rightMargin: 17
             anchors.bottomMargin: Theme.gutter
-            spacing: 2
+            spacing: 4
 
             RowLayout {
                 Layout.fillWidth: true
                 Layout.leftMargin: 6
-                Layout.preferredHeight: Theme.controlHeight
+                Layout.preferredHeight: 44
                 Layout.bottomMargin: Theme.gap - parent.spacing
-                spacing: 10
+                spacing: 12
 
-                Logo { size: 36 }
+                Logo { size: 44 }
                 ColumnLayout {
                     spacing: 0
                     Text {
                         text: "澄意注音"
                         color: Theme.text
-                        font.pixelSize: Theme.sizeHeading
+                        font.pixelSize: 18
                         font.weight: Font.DemiBold
                     }
                     Text {
@@ -135,7 +135,7 @@ ApplicationWindow {
                     required property int index
                     readonly property bool current: pages.currentIndex === index
                     Layout.fillWidth: true
-                    implicitHeight: 40
+                    implicitHeight: 48
                     activeFocusOnTab: true
 
                     Accessible.role: Accessible.PageTab
@@ -169,20 +169,20 @@ ApplicationWindow {
 
                     RowLayout {
                         anchors.fill: parent
-                        anchors.leftMargin: 10
-                        anchors.rightMargin: 10
-                        spacing: 10
+                        anchors.leftMargin: 16
+                        anchors.rightMargin: 16
+                        spacing: 14
 
                         Icon {
                             name: item.modelData.icon
-                            size: 18
+                            size: 20
                             color: item.current ? Theme.accent : Theme.textDim
                         }
                         Text {
                             Layout.fillWidth: true
                             text: item.modelData.title
                             color: item.current ? Theme.text : Theme.textDim
-                            font.pixelSize: Theme.sizeBody
+                            font.pixelSize: 15
                             font.weight: item.current ? Font.DemiBold : Font.Normal
                         }
                     }
@@ -238,6 +238,7 @@ ApplicationWindow {
             backend: window.backend
             models: window.models
             writer: settingsWriter
+            onPageRequested: index => pages.currentIndex = index
         }
         WordsPage {
             backend: window.backend

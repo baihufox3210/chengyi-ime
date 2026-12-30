@@ -39,6 +39,8 @@ Item {
             Layout.fillWidth: true
             Layout.fillHeight: true
             Layout.minimumHeight: 160
+            Layout.preferredHeight: Math.max(160, list.contentHeight + list.anchors.topMargin + 6)
+            Layout.maximumHeight: Layout.preferredHeight
             clip: true
 
             CardTitle {
@@ -49,8 +51,11 @@ Item {
                 text: root.backend.connected ? "已收錄 " + root.backend.total + " 個詞" : "詞彙"
             }
 
-            ListView {
+            GridView {
                 id: list
+                readonly property int columns: Math.max(1, Math.floor(width / 360))
+                cellWidth: width / columns
+                cellHeight: 58
                 anchors.fill: parent
                 anchors.margins: 6
                 anchors.topMargin: count.height + Theme.pad + 10
@@ -62,9 +67,8 @@ Item {
                 delegate: Item {
                     id: row
                     required property var modelData
-                    required property int index
-                    width: ListView.view.width
-                    height: 58
+                    width: list.cellWidth
+                    height: list.cellHeight
 
                     HoverHandler { id: hover }
 
@@ -122,7 +126,7 @@ Item {
                         anchors.right: parent.right
                         anchors.leftMargin: Theme.pad - 6
                         anchors.rightMargin: Theme.pad - 6
-                        visible: row.index < list.count - 1 && !hover.hovered
+                        visible: !hover.hovered
                     }
                 }
             }
@@ -150,6 +154,11 @@ Item {
                         : "確認 chengyi-ime-daemon 已啟動後，再按右上角的重新整理按鈕。"
                 }
             }
+        }
+
+        Item {
+            Layout.fillHeight: true
+            Layout.preferredHeight: 0
         }
     }
 }
