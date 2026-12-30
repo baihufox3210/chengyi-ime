@@ -31,7 +31,7 @@ add_custom_target(ime_client_ffi_manager ALL
   COMMENT "Building ime-client-ffi")
 
 qt_add_executable(chengyi-ime-manager src/main.cpp src/backend.cpp src/backend.h src/session.cpp src/session.h
-  src/models.cpp src/models.h src/modeldownloadtask.cpp src/modeldownloadtask.h)
+  src/models.cpp src/models.h src/modeldownloadtask.cpp src/modeldownloadtask.h src/inputsettings.cpp)
 add_dependencies(chengyi-ime-manager ime_client_ffi_manager)
 target_include_directories(chengyi-ime-manager PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src" "${REPO_ROOT}/shells/fcitx5/src")
 target_compile_options(chengyi-ime-manager PRIVATE -Wall -Wextra)
@@ -63,6 +63,7 @@ qt_add_qml_module(chengyi-ime-manager
     qml/WordsPage.qml
     qml/ModelsPage.qml
     qml/PluginsPage.qml
+    qml/InputSettingsPage.qml
     qml/TestPage.qml)
 
 target_link_libraries(chengyi-ime-manager PRIVATE
@@ -83,6 +84,10 @@ if(BUILD_TESTING)
   target_include_directories(test-textedit PRIVATE src)
   target_link_libraries(test-textedit PRIVATE Qt6::Core)
   add_test(NAME textedit COMMAND test-textedit)
+  add_executable(test-inputsettings tests/inputsettings.cpp src/inputsettings.cpp)
+  target_include_directories(test-inputsettings PRIVATE src)
+  target_link_libraries(test-inputsettings PRIVATE Qt6::Core)
+  add_test(NAME inputsettings COMMAND test-inputsettings)
   add_executable(test-modeldownload tests/modeldownload.cpp)
   target_include_directories(test-modeldownload PRIVATE src)
   target_link_libraries(test-modeldownload PRIVATE Qt6::Core)

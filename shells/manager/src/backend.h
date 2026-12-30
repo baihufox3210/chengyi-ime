@@ -6,6 +6,7 @@
 #include <QtQml/qqmlregistration.h>
 
 #include "adminchannel.h"
+#include "inputsettings.h"
 #include <functional>
 
 class Backend : public QObject {
@@ -19,6 +20,23 @@ class Backend : public QObject {
     Q_PROPERTY(QVariantList plugins READ plugins NOTIFY pluginsChanged)
     Q_PROPERTY(bool pluginsAvailable READ pluginsAvailable NOTIFY pluginsChanged)
     Q_PROPERTY(QString pluginsError READ pluginsError NOTIFY pluginsChanged)
+    Q_PROPERTY(QString rightContext READ rightContext NOTIFY inputSettingsChanged)
+    Q_PROPERTY(int preeditChars READ preeditChars NOTIFY inputSettingsChanged)
+    Q_PROPERTY(int maxPreeditChars READ maxPreeditChars CONSTANT)
+    Q_PROPERTY(bool wrongTones READ wrongTones NOTIFY inputSettingsChanged)
+    Q_PROPERTY(bool typoFixing READ typoFixing NOTIFY inputSettingsChanged)
+    Q_PROPERTY(int llmIdle READ llmIdle NOTIFY inputSettingsChanged)
+    Q_PROPERTY(int maxLlmIdle READ maxLlmIdle CONSTANT)
+    Q_PROPERTY(int llmThreads READ llmThreads NOTIFY inputSettingsChanged)
+    Q_PROPERTY(int maxLlmThreads READ maxLlmThreads CONSTANT)
+    Q_PROPERTY(int gpuLayers READ gpuLayers NOTIFY inputSettingsChanged)
+    Q_PROPERTY(int maxGpuLayers READ maxGpuLayers CONSTANT)
+    Q_PROPERTY(int ghostChars READ ghostChars NOTIFY inputSettingsChanged)
+    Q_PROPERTY(int defaultGhostChars READ defaultGhostChars CONSTANT)
+    Q_PROPERTY(int maxGhostChars READ maxGhostChars CONSTANT)
+    Q_PROPERTY(int pageSize READ pageSize NOTIFY inputSettingsChanged)
+    Q_PROPERTY(int maxPageSize READ maxPageSize CONSTANT)
+    Q_PROPERTY(bool history READ history NOTIFY inputSettingsChanged)
 
 public:
     explicit Backend(const char *endpoint = nullptr, QObject *parent = nullptr);
@@ -30,6 +48,23 @@ public:
     QVariantList plugins() const { return plugins_; }
     bool pluginsAvailable() const { return pluginsAvailable_; }
     QString pluginsError() const { return pluginsError_; }
+    QString rightContext() const { return QString::fromLatin1(inputSettings_.rightContext); }
+    int preeditChars() const { return inputSettings_.preeditChars; }
+    int maxPreeditChars() const { return InputSettings::maxPreeditChars; }
+    bool wrongTones() const { return inputSettings_.wrongTones; }
+    bool typoFixing() const { return inputSettings_.typoFixing; }
+    int llmIdle() const { return inputSettings_.llmIdle; }
+    int maxLlmIdle() const { return InputSettings::maxLlmIdle; }
+    int llmThreads() const { return inputSettings_.llmThreads; }
+    int maxLlmThreads() const { return InputSettings::maxLlmThreads; }
+    int gpuLayers() const { return inputSettings_.gpuLayers; }
+    int maxGpuLayers() const { return InputSettings::maxGpuLayers; }
+    int ghostChars() const { return inputSettings_.ghostChars; }
+    int defaultGhostChars() const { return InputSettings::defaultGhostChars; }
+    int maxGhostChars() const { return InputSettings::maxGhostChars; }
+    int pageSize() const { return inputSettings_.pageSize; }
+    int maxPageSize() const { return InputSettings::maxPageSize; }
+    bool history() const { return inputSettings_.history; }
 
     Q_INVOKABLE void refresh();
     Q_INVOKABLE void refreshPlugins();
@@ -39,7 +74,12 @@ public:
     Q_INVOKABLE void addWord(const QString &zhuyin, const QString &text);
     Q_INVOKABLE void forgetWord(const QString &text);
     Q_INVOKABLE void forgetLearned();
+    Q_INVOKABLE void clearActivity();
     Q_INVOKABLE void clearHistory();
+    Q_INVOKABLE bool refreshInputSettings();
+    Q_INVOKABLE bool saveInputSettings(const QString &rightContext, int preeditChars,
+                                       bool wrongTones, bool typoFixing, int llmIdle, int llmThreads,
+                                       int gpuLayers, int ghostChars, int pageSize, bool history);
 
 signals:
     void busyChanged();
@@ -47,6 +87,7 @@ signals:
     void notice(const QString &message);
     void wordsChanged();
     void pluginsChanged();
+    void inputSettingsChanged();
     void failed(const QString &message);
 
 private:
@@ -60,4 +101,5 @@ private:
     QVariantList plugins_;
     bool pluginsAvailable_ = false;
     QString pluginsError_;
+    InputSettings inputSettings_;
 };

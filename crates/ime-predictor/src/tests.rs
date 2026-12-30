@@ -1242,3 +1242,32 @@ fn independent_word_checks_use_the_same_editor_suffix() {
     let mut p = fake(&[("子丑後", 5.0), ("子乙後", 4.8)], None);
     assert_eq!(p.run(&j).keep, [true, false]);
 }
+
+#[test]
+fn worker_applies_ghost_limit_changes_without_reloading_the_model() {
+    let worker = PredictorWorker::spawn(fake(&[], Some("你好世界")));
+    let handle = worker.handle();
+    for (generation, limit, expected) in
+        [(1, 2, Some("你好")), (2, 0, None), (3, 4, Some("你好世界"))]
+    {
+        handle.set_ghost_chars(limit);
+        handle.submit(LlmJob {
+            generation,
+            want_prediction: true,
+            ..job(&["早安"])
+        });
+        let r = worker
+            .results()
+            .recv_timeout(Duration::from_secs(2))
+            .unwrap();
+        assert_eq!(r.ghost.as_deref(), expected);
+    }
+}
+
+#[test]
+fn disabled_ghost_never_confirms_a_dictionary_completion() {
+    let (mut p, seen) = scripted(Some(vec![-1.0]), None);
+    p.cfg.ghost_max_chars = 0;
+    assert!(p.run(&completion_job("你好")).ghost.is_none());
+    assert!(seen.lock().unwrap().is_empty());
+}

@@ -26,7 +26,9 @@ FCITX_CONFIGURATION(ChengyiImeConfig,
     fcitx::Option<bool> typoFixing{this, "TypoFixing", "鍵盤鄰近鍵容錯（按到隔壁鍵時自動修正）", false};
     fcitx::Option<int, fcitx::IntConstrain> preeditChars{
         this, "PreeditChars", "預選最多字數（超過時自動送出最前面的詞，0 為不自動送出）", 20,
-        fcitx::IntConstrain(0, 50)};);
+        fcitx::IntConstrain(0, 50)};
+    fcitx::Option<int, fcitx::IntConstrain> pageSize{
+        this, "PageSize", "每頁候選數量", 9, fcitx::IntConstrain(1, 9)};);
 
 class ChengyiImeEngine : public fcitx::InputMethodEngineV2 {
 public:
@@ -49,6 +51,7 @@ private:
     std::optional<uint64_t> knownId(fcitx::InputContext *ic) const;
     void forget(fcitx::InputContext *ic);
     fcitx::InputContext *find(uint64_t id);
+    void focusIn(fcitx::InputContext *ic, uint64_t id, uint32_t caps);
     void sendSurrounding(fcitx::InputContext *ic, uint64_t id);
     void apply();
     void watchFd();
@@ -57,6 +60,8 @@ private:
 
     fcitx::Instance *instance_;
     ChengyiImeConfig config_;
+    enum class RightContext { Off, Fast, Full };
+    RightContext rightContext_ = RightContext::Fast;
     ImeClient *client_;
     int watchedFd_ = -1;
     uint64_t nextId_ = 1;
@@ -66,7 +71,11 @@ private:
     std::map<fcitx::ICUUID, uint64_t> ids_;
     std::unordered_map<uint64_t, fcitx::ICUUID> uuids_;
 
-    std::unordered_map<uint64_t, uint32_t> activeCaps_;
+    struct ActiveContext {
+        uint32_t caps;
+        int pageSize;
+    };
+    std::unordered_map<uint64_t, ActiveContext> activeContexts_;
     std::unordered_set<uint64_t> sentSurrounding_;
 
     fcitx::Text preedit_;

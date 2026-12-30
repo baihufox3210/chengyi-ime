@@ -1917,7 +1917,10 @@ fn candidate_selected(r: &Response) -> u32 {
 
 #[test]
 fn large_word_candidate_lists_cross_the_protocol_window() {
-    let cfg = EngineConfig::default();
+    let cfg = EngineConfig {
+        page_size: 7,
+        ..EngineConfig::default()
+    };
     let window = ime_protocol::MAX_ITEMS / cfg.page_size * cfg.page_size;
     let mut e = engine_with(LEX_WORD, cfg);
     type_str(&mut e, "wu0 ");
@@ -2026,6 +2029,43 @@ fn candidate_number_keys_only_select_visible_items() {
     press(&mut e, KeyEvent::char('1'));
     assert!(e.ctxs[&CTX].cand.is_none());
     assert_eq!(commits(&named(&mut e, NamedKey::Enter)), ["吞"]);
+}
+
+#[test]
+fn candidate_page_size_changes_on_focus() {
+    let mut e = engine_with(LEX_JIA_PICK, EngineConfig::default());
+    type_str(&mut e, "ru8 rm4");
+    let menu = named(&mut e, NamedKey::Down);
+    let candidates = candidate_items(&menu);
+    assert_eq!(candidate_selected(&menu), 0);
+
+    e.set_page_size(1);
+    e.handle(ShellMsg::FocusIn {
+        ctx: CTX + 1,
+        program: "another-editor".into(),
+        caps: 0,
+    });
+    assert_eq!(candidate_selected(&named(&mut e, NamedKey::PageDown)), 0);
+
+    focus(&mut e, 0);
+    assert_eq!(candidate_selected(&named(&mut e, NamedKey::PageDown)), 1);
+    press(&mut e, KeyEvent::char('1'));
+    assert_eq!(e.composition(CTX), candidates[1]);
+}
+
+#[test]
+fn candidate_page_size_stays_within_the_number_keys() {
+    let mut e = engine_with(
+        LEX_WORD,
+        EngineConfig {
+            page_size: 0,
+            ..EngineConfig::default()
+        },
+    );
+    assert_eq!(e.ctxs[&CTX].page_size, 1);
+    e.set_page_size(usize::MAX);
+    focus(&mut e, 0);
+    assert_eq!(e.ctxs[&CTX].page_size, 9);
 }
 
 #[test]
@@ -2980,6 +3020,8 @@ fn symbol_palettes_open_without_typing_and_commit_from_any_page() {
     type_str(&mut e, "astronaut");
     assert!(commits(&named(&mut e, NamedKey::Enter))[0].contains('🚀'));
 
+    e.set_page_size(1);
+    focus(&mut e, 0);
     let opened = press(
         &mut e,
         KeyEvent {
@@ -3273,4 +3315,50 @@ fn changing_only_the_right_context_invalidates_an_inflight_pick() {
     );
     set(&mut e, "");
     assert!(last_job(&mut e).right_context.is_empty());
+}
+
+#[test]
+fn paused_history_keeps_reranking_and_commit_but_emits_no_learning_events() {
+    let mut e = engine();
+    e.set_record_history(false);
+    type_str(&mut e, "su3cl3");
+    assert_eq!(last_job(&mut e).candidates[0], "你好");
+    assert_eq!(commits(&named(&mut e, NamedKey::Enter)), ["你好"]);
+    assert!(e.take_effects().iter().all(|f| matches!(f, Effect::Llm(_))));
+    e.set_record_history(true);
+    type_str(&mut e, "su3cl3");
+    named(&mut e, NamedKey::Enter);
+    assert!(
+        e.take_effects()
+            .iter()
+            .any(|f| matches!(f, Effect::Committed { record: true, .. }))
+    );
+}
+
+#[test]
+fn ghost_limit_bounds_local_suggestions_and_rejects_old_results() {
+    let mut e = engine();
+    e.set_ghost_chars(1);
+    e.set_plugin_phrases(PhraseBook::new(&["你好嗎朋友"]));
+    type_str(&mut e, "su3cl3");
+    let old = last_job(&mut e);
+    assert_eq!(e.ghost(CTX).as_deref(), Some("嗎"));
+    e.set_ghost_chars(0);
+    assert!(e.ghost(CTX).is_none());
+    assert!(
+        e.apply_llm(LlmResult {
+            ghost: Some("過期".into()),
+            ..LlmResult::empty(&old)
+        })
+        .is_none()
+    );
+    named(&mut e, NamedKey::Escape);
+    type_str(&mut e, "su3cl3");
+    assert!(matches!(
+        e.effects.last(),
+        Some(Effect::PrepareLlm(request)) if request.is_completed_input()
+    ));
+    let job = last_job(&mut e);
+    assert!(!job.want_prediction && job.completion.is_none());
+    assert!(e.ghost(CTX).is_none());
 }

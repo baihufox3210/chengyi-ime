@@ -331,8 +331,14 @@ pub fn load_llama(
     if let Some(n) = opts.threads {
         cfg.n_threads = n;
     }
-    if let Some(n) = opts.gpu_layers {
-        cfg.n_gpu_layers = n;
+    if cfg!(feature = "vulkan")
+        && let Some(n) = opts.gpu_layers
+    {
+        cfg.n_gpu_layers = if n == crate::config::GPU_LAYERS_ALL {
+            u32::MAX
+        } else {
+            n
+        };
     }
     let loaded = LlamaModel::load(&cfg).or_else(|e| {
         if cfg.n_gpu_layers == 0 {

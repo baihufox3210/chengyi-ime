@@ -34,7 +34,8 @@ ApplicationWindow {
         { title: "個人詞彙", icon: "words" },
         { title: "語言模型", icon: "model" },
         { title: "輸入測試", icon: "keyboard" },
-        { title: "外掛", icon: "plugins" }
+        { title: "外掛", icon: "plugins" },
+        { title: "輸入設定", icon: "settings" }
     ]
     readonly property bool online: backend.connected || models.connected || backend.pluginsAvailable
 
@@ -220,6 +221,12 @@ ApplicationWindow {
         }
         TestPage {}
         PluginsPage { backend: window.backend }
+        InputSettingsPage {
+            backend: window.backend
+            onSaved: restartRequired => window.toast(restartRequired
+                ? "已儲存。重啟輸入法背景服務後套用模型設定。"
+                : "已儲存輸入設定")
+        }
     }
 
     Elevated {

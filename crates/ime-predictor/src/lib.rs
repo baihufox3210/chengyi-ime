@@ -3,6 +3,7 @@ use ime_core::llm::{CompletionHint, LlmJob, LlmResult};
 use ime_protocol::CtxId;
 use std::cell::RefCell;
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Condvar, Mutex, OnceLock, PoisonError};
 use std::thread::JoinHandle;
@@ -612,6 +613,7 @@ impl Predictor {
             }
         };
         if best.is_none()
+            && self.wants_ghost(job)
             && let Some(hint) = &job.completion
             && let Some(shown) = job.candidates.first()
             && timed("completion", || {
@@ -619,7 +621,11 @@ impl Predictor {
             })
         {
             if !stale() {
-                send(result(None, Some((hint.rest.clone(), Vec::new()))));
+                send(result(
+                    None,
+                    trim_prediction(&hint.rest, self.cfg.ghost_max_chars)
+                        .map(|text| (text, Vec::new())),
+                ));
             }
             return;
         }
@@ -737,6 +743,7 @@ struct Queue {
 #[derive(Default)]
 struct Shared {
     queue: Mutex<Queue>,
+    ghost_chars: AtomicUsize,
     ready: Condvar,
 }
 
@@ -772,7 +779,10 @@ impl PredictorWorker {
         idle: Option<Duration>,
         mut source: Option<Box<dyn ModelSource>>,
     ) -> Self {
-        let shared = Arc::new(Shared::default());
+        let shared = Arc::new(Shared {
+            ghost_chars: AtomicUsize::new(predictor.cfg.ghost_max_chars),
+            ..Shared::default()
+        });
         let (tx, results): (Sender<LlmResult>, _) = mpsc::channel();
         let worker = Arc::clone(&shared);
         let handle = std::thread::Builder::new()
@@ -838,6 +848,8 @@ impl PredictorWorker {
                             if !stale()
                                 && let Some(job) = timed("prepare", || input.prepare())
                             {
+                                predictor.cfg.ghost_max_chars =
+                                    worker.ghost_chars.load(Ordering::Relaxed);
                                 predictor.work(&job, &stale, &send);
                             }
                             worker.finish(ctx, generation);
@@ -885,6 +897,10 @@ pub struct PredictorHandle {
 }
 
 impl PredictorHandle {
+    pub fn set_ghost_chars(&self, limit: usize) {
+        self.shared.ghost_chars.store(limit, Ordering::Relaxed);
+    }
+
     pub fn submit(&self, job: LlmJob) {
         self.shared.submit(JobInput::Ready(job));
     }

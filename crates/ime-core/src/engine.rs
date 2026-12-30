@@ -30,6 +30,9 @@ use slide::*;
 use state::*;
 use window::*;
 
+pub const MAX_PAGE_SIZE: usize = 9;
+pub const DEFAULT_PAGE_SIZE: usize = MAX_PAGE_SIZE;
+
 #[derive(Debug, Clone)]
 pub struct EngineConfig {
     pub max_raw_keys: usize,
@@ -37,6 +40,8 @@ pub struct EngineConfig {
     pub context_chars: usize,
     pub costs: Costs,
     pub enable_llm: bool,
+    pub ghost_chars: usize,
+    pub record_history: bool,
     pub max_llm_candidates: usize,
     pub page_size: usize,
     pub max_contexts: usize,
@@ -52,8 +57,10 @@ impl Default for EngineConfig {
             context_chars: ime_protocol::SURROUNDING_CHARS,
             costs: Costs::default(),
             enable_llm: true,
+            ghost_chars: 8,
+            record_history: true,
             max_llm_candidates: 32,
-            page_size: 9,
+            page_size: DEFAULT_PAGE_SIZE,
             max_contexts: 256,
             word_completion: Some(WORD_COMPLETION_CONF),
             decode: DecodeConfig {
@@ -253,8 +260,9 @@ impl Engine {
         keymap: Box<dyn Keymap>,
         lex: Arc<dyn Lexicon>,
         en: Arc<EnglishLexicon>,
-        cfg: EngineConfig,
+        mut cfg: EngineConfig,
     ) -> Self {
+        cfg.page_size = cfg.page_size.clamp(1, MAX_PAGE_SIZE);
         Engine {
             keymap,
             lex,
@@ -313,6 +321,27 @@ impl Engine {
         self.cfg.preedit_chars = n;
     }
 
+    /// Set the candidate page size for subsequent focus events.
+    pub fn set_page_size(&mut self, size: usize) {
+        self.cfg.page_size = size.clamp(1, MAX_PAGE_SIZE);
+    }
+
+    pub fn set_record_history(&mut self, on: bool) {
+        self.cfg.record_history = on;
+    }
+
+    pub fn set_ghost_chars(&mut self, limit: usize) {
+        if self.cfg.ghost_chars == limit {
+            return;
+        }
+        self.cfg.ghost_chars = limit;
+        self.tick += 1;
+        for s in self.ctxs.values_mut() {
+            s.ghost_withdrawn |= s.ghost.is_some() && s.at_end();
+            s.invalidate_prediction(self.tick);
+        }
+    }
+
     pub fn set_llm(&mut self, on: bool) {
         self.cfg.enable_llm = on;
     }
@@ -335,7 +364,13 @@ impl Engine {
     }
 
     pub fn take_deferred_effects(&mut self) -> Vec<Effect> {
-        std::mem::take(&mut self.effects)
+        let mut effects = std::mem::take(&mut self.effects);
+        // Pause automatic recording before events leave the engine. Explicit
+        // word management uses a separate channel and remains available.
+        if !self.cfg.record_history {
+            effects.retain(|e| matches!(e, Effect::Llm(_) | Effect::PrepareLlm(_)));
+        }
+        effects
     }
 
     fn can_apply_llm(enabled: bool, s: &CtxState, generation: u64) -> bool {
@@ -350,7 +385,11 @@ impl Engine {
         let mut decoder = Decoder::new(s.decoder.config().clone());
         decoder.set_lead(s.decoder.lead());
         Some(LlmPreparation {
-            request,
+            // Preserve the completed-input debounce even when ghosts are disabled.
+            request: LlmRequest {
+                prediction: request.prediction && self.cfg.ghost_chars > 0,
+                ..request
+            },
             state: CtxState {
                 raw: s.raw.clone(),
                 cursor: s.cursor,
@@ -404,6 +443,7 @@ impl Engine {
         let cc = self.cfg.context_chars;
         let dc = &self.cfg.decode;
         let tick = self.tick;
+        let page_size = self.cfg.page_size;
         self.ctxs.entry(ctx).or_insert_with(|| CtxState {
             // Keys can arrive without FocusIn after eviction or a reconnect.
             // Allow composition but never infer permission to learn.
@@ -412,6 +452,7 @@ impl Engine {
             decoder: Decoder::new(dc.clone()),
             last_used: tick,
             generation: tick,
+            page_size,
             ..Default::default()
         })
     }
@@ -457,9 +498,11 @@ impl Engine {
                     // A reused input context must not carry text across trust boundaries.
                     self.ctxs.remove(&ctx);
                 }
+                let page_size = self.cfg.page_size;
                 let s = self.state_mut(ctx);
                 s.caps = caps;
                 s.program = program;
+                s.page_size = page_size;
                 self.prime(ctx);
                 pass_with(self.render(ctx))
             }
@@ -545,11 +588,6 @@ impl Engine {
                 palette: Some(PaletteMode {
                     shortcut,
                     query: String::new(),
-                    page_size: if grid {
-                        GRID_PAGE_SIZE
-                    } else {
-                        self.cfg.page_size.clamp(1, ime_protocol::MAX_ITEMS)
-                    },
                     grid,
                 }),
                 items: vec![],
@@ -934,15 +972,11 @@ impl Engine {
     }
 
     fn cand_key(&mut self, ctx: CtxId, key: KeyEvent) -> Response {
-        let page = self.cfg.page_size.clamp(1, ime_protocol::MAX_ITEMS);
         let s = self.ctxs.get_mut(&ctx).unwrap();
         let Some(cm) = s.cand.as_mut() else {
             return eat(vec![]);
         };
-        let page = cm
-            .palette
-            .as_ref()
-            .map_or(page, |palette| palette.page_size);
+        let page = cm.page_size(s.page_size);
         if let Some(PaletteMode { query, .. }) = &mut cm.palette {
             if key.named == NamedKey::Backspace {
                 query.pop();
@@ -1163,9 +1197,10 @@ impl Engine {
         }
         if s.record() && !s.raw.is_empty() {
             let wants_prediction = Self::wants_prediction(s);
-            if wants_prediction {
+            if wants_prediction && self.cfg.ghost_chars > 0 {
                 let history = self.cfg.enable_llm.then_some(&*self.phrases);
-                s.ghost = Self::phrase_prediction(s, &self.plugin_phrases, history);
+                s.ghost =
+                    Self::phrase_prediction(s, &self.plugin_phrases, history, self.cfg.ghost_chars);
                 s.local_ghost = s.ghost.is_some();
                 s.ghost_breaks.clear();
             }
@@ -1188,6 +1223,7 @@ impl Engine {
         s: &CtxState,
         plugins: &PhraseBook,
         history: Option<&PhraseBook>,
+        limit: usize,
     ) -> Option<String> {
         let history = history.filter(|book| !book.is_empty());
         if plugins.is_empty() && history.is_none() {
@@ -1195,8 +1231,8 @@ impl Engine {
         }
         let typed = format!("{}{}", s.context.text(), s.text());
         plugins
-            .predict_authored(&typed)
-            .or_else(|| history?.predict(&typed))
+            .predict_authored(&typed, limit)
+            .or_else(|| history?.predict_limited(&typed, limit))
     }
 
     fn drop_absorbed_auto(s: &mut CtxState, spans: &[Span], lex: &dyn Lexicon, picks: &[Lock]) {
@@ -1666,8 +1702,13 @@ impl Engine {
         }
         if edited {
             Self::recompute(s, &*self.keymap, &*self.lex, &self.en, &self.cfg.costs);
-            s.ghost = if Self::wants_prediction(s) {
-                Self::phrase_prediction(s, &self.plugin_phrases, Some(&self.phrases))
+            s.ghost = if self.cfg.ghost_chars > 0 && Self::wants_prediction(s) {
+                Self::phrase_prediction(
+                    s,
+                    &self.plugin_phrases,
+                    Some(&self.phrases),
+                    self.cfg.ghost_chars,
+                )
             } else {
                 None
             };
@@ -1675,7 +1716,8 @@ impl Engine {
             s.local_ghost = s.ghost.is_some();
         }
         // The worker may deliver the correction and continuation separately.
-        if !s.local_ghost
+        if self.cfg.ghost_chars > 0
+            && !s.local_ghost
             && s.at_end()
             && let Some(raw) = res.ghost
             && let ghost = raw.chars().filter(|c| !c.is_control()).collect::<String>()
@@ -1774,12 +1816,7 @@ impl Engine {
         }
         let cands = match &s.cand {
             Some(c) => {
-                let page = c
-                    .palette
-                    .as_ref()
-                    .map_or(self.cfg.page_size.clamp(1, ime_protocol::MAX_ITEMS), |p| {
-                        p.page_size
-                    });
+                let page = c.page_size(s.page_size);
                 let window = ime_protocol::MAX_ITEMS / page * page;
                 let start = c.selected / window * window;
                 let end = (start + window).min(c.items.len());

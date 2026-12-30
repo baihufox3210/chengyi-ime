@@ -52,11 +52,15 @@ impl PhraseBook {
     }
 
     pub fn predict(&self, typed: &str) -> Option<String> {
-        self.predict_with_limits(typed, MIN_SEEN, MIN_GHOST_CHARS)
+        self.predict_limited(typed, MAX_GHOST_CHARS)
     }
 
-    pub(crate) fn predict_authored(&self, typed: &str) -> Option<String> {
-        self.predict_with_limits(typed, 1, 1)
+    pub(crate) fn predict_limited(&self, typed: &str, limit: usize) -> Option<String> {
+        self.predict_with_limits(typed, MIN_SEEN, MIN_GHOST_CHARS.min(limit), limit)
+    }
+
+    pub(crate) fn predict_authored(&self, typed: &str, limit: usize) -> Option<String> {
+        self.predict_with_limits(typed, 1, 1, limit)
     }
 
     fn predict_with_limits(
@@ -64,7 +68,11 @@ impl PhraseBook {
         typed: &str,
         min_seen: usize,
         min_chars: usize,
+        limit: usize,
     ) -> Option<String> {
+        if limit == 0 {
+            return None;
+        }
         let mut tail: Vec<char> = typed.chars().rev().take(MAX_MATCH_CHARS).collect();
         tail.reverse();
         let [.., a, b] = tail[..] else {
@@ -90,13 +98,19 @@ impl PhraseBook {
             .into_iter()
             .filter_map(|(p, matched)| (matched >= len).then_some(p))
             .collect();
-        self.extend(starts, min_seen, min_chars)
+        self.extend(starts, min_seen, min_chars, limit)
     }
 
-    fn extend(&self, mut alive: Vec<usize>, min_seen: usize, min_chars: usize) -> Option<String> {
+    fn extend(
+        &self,
+        mut alive: Vec<usize>,
+        min_seen: usize,
+        min_chars: usize,
+        limit: usize,
+    ) -> Option<String> {
         let need = ((alive.len() as f32 * AGREE).ceil() as usize).max(min_seen);
         let mut out = String::new();
-        for step in 0..MAX_GHOST_CHARS {
+        for step in 0..limit {
             let mut votes: HashMap<char, usize> = HashMap::new();
             for &p in &alive {
                 if let Some(&c) = self.text.get(p + step) {

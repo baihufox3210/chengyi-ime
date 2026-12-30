@@ -50,6 +50,30 @@ fn rejects_bad_arguments() {
 }
 
 #[test]
+fn explicit_model_flags_override_the_config_independently() {
+    let (mut settings, errors) =
+        config::parse("llm_idle = 60\nllm_threads = 12\ngpu_layers = 20\n");
+    assert!(errors.is_empty());
+    let from_file = settings;
+    Args::default().apply_model_overrides(&mut settings);
+    assert_eq!(settings, from_file);
+
+    args(&["--llm-idle", "0", "--gpu-layers", "0"])
+        .unwrap()
+        .unwrap()
+        .apply_model_overrides(&mut settings);
+    assert_eq!(settings.llm_idle, 0);
+    assert_eq!(settings.llm_threads, 12);
+    assert_eq!(settings.gpu_layers, 0);
+
+    args(&["--llm-threads", "8"])
+        .unwrap()
+        .unwrap()
+        .apply_model_overrides(&mut settings);
+    assert_eq!(settings.llm_threads, 8);
+}
+
+#[test]
 fn effects_map_to_history_events() {
     let (ev, record) = to_event(Effect::CandidateChosen {
         ctx: 1,
@@ -933,12 +957,13 @@ fn settings_are_reapplied_when_the_config_file_changes() {
     assert_eq!(type_and_clear(&shared, 1, "e03"), "敢");
 
     write(
-        "typo_fixing = off\nwrong_tones = off\npreedit_chars = 1\n",
+        "typo_fixing = off\nwrong_tones = off\npreedit_chars = 1\nhistory = off\n",
         4,
     );
     reload_settings(&shared);
     let committed = {
         let mut e = lock(&shared.engine);
+        e.take_deferred_effects();
         let mut out = Vec::new();
         for c in "su3su3su3".chars() {
             let r = e.handle(ShellMsg::Key {
@@ -954,6 +979,11 @@ fn settings_are_reapplied_when_the_config_file_changes() {
             ctx: 1,
             key: KeyEvent::named(NamedKey::Escape),
         });
+        assert!(
+            e.take_deferred_effects()
+                .iter()
+                .all(|effect| matches!(effect, Effect::PrepareLlm(_) | Effect::Llm(_)))
+        );
         out
     };
     assert!(!committed.is_empty(), "{committed:?}");

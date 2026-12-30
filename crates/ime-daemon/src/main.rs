@@ -46,7 +46,6 @@ const ACCEPT_BACKOFF: Duration = Duration::from_millis(200);
 const RELOAD_CHECK_EVERY: Duration = Duration::from_secs(1);
 const REFRESH_EVERY: u32 = 20;
 const MAX_CONNECTIONS: usize = 32;
-const LLM_IDLE_SECS: u64 = 300;
 const PRUNE_CHECK: Duration = Duration::from_secs(600);
 const PRUNE_INTERVAL: Duration = Duration::from_secs(24 * 60 * 60);
 const ADMIN_TIMEOUT: Duration = Duration::from_secs(10);
@@ -63,7 +62,7 @@ const USAGE: &str = "\
   --english FILE      英文字表（預設在資料目錄找 english.txt，找不到用內建範例）
   --model FILE        GGUF 語言模型（需 llama 功能；也可用 IME_LLAMA_MODEL，
                       預設在資料目錄找 models/model.gguf）
-  --llm-threads N     語言模型使用的執行緒數
+  --llm-threads N     語言模型使用的執行緒數（預設 4）
   --gpu-layers N      放到顯卡的模型層數（需 vulkan 功能，預設全部，0 為只用 CPU）
   --llm-idle SECS     閒置多少秒後卸載語言模型以釋放記憶體，打字時自動重新載入
                       （預設 300，0 為不卸載）
@@ -99,6 +98,14 @@ struct Args {
     no_llm: bool,
     no_history: bool,
     no_harden: bool,
+}
+
+impl Args {
+    fn apply_model_overrides(&self, settings: &mut config::Settings) {
+        settings.llm_idle = self.llm_idle.unwrap_or(settings.llm_idle);
+        settings.llm_threads = self.llm_threads.unwrap_or(settings.llm_threads);
+        settings.gpu_layers = self.gpu_layers.unwrap_or(settings.gpu_layers);
+    }
 }
 
 fn parse_args(args: impl IntoIterator<Item = String>) -> Result<Option<Args>, String> {
@@ -281,7 +288,7 @@ fn open_history() -> Option<Recorder> {
     Some(rec)
 }
 
-fn model_ctl(args: &Args) -> Option<Arc<model::ModelCtl>> {
+fn model_ctl(args: &Args, settings: &config::Settings) -> Option<Arc<model::ModelCtl>> {
     if args.no_llm {
         return None;
     }
@@ -297,8 +304,8 @@ fn model_ctl(args: &Args) -> Option<Arc<model::ModelCtl>> {
         fixed,
         paths::config_dir().join(model::CHOICE_FILE),
         model::LoadOptions {
-            threads: args.llm_threads,
-            gpu_layers: args.gpu_layers,
+            threads: Some(settings.llm_threads),
+            gpu_layers: Some(settings.gpu_layers),
         },
         Box::new(model::load_llama),
     )))
@@ -521,6 +528,10 @@ fn reload_settings(shared: &Shared) {
         let mut engine = lock(&shared.engine);
         engine.set_typo_fix(new.typo_fixing);
         engine.set_preedit_chars(new.preedit_chars);
+        engine.set_page_size(new.page_size);
+        engine.set_record_history(new.history);
+        engine.set_ghost_chars(new.ghost_chars);
+        shared.predictor.set_ghost_chars(new.ghost_chars);
         if let Some(lex) = lex {
             engine.set_lexicon(lex);
         }
@@ -803,6 +814,14 @@ fn serve(shared: &Arc<Shared>, stream: transport::Stream) -> io::Result<()> {
                 {
                     reload_settings(shared);
                     reload_plugins(shared);
+                } else if let Some(watch) = &shared.config {
+                    // A manager save followed by an immediate focus switch can
+                    // land inside the plugin and weight scan throttle.
+                    let stamp = modified(&watch.path);
+                    let changed = lock(&watch.state).1 != stamp;
+                    if changed {
+                        reload_settings(shared);
+                    }
                 }
                 sync_llm(shared);
             }
@@ -1017,13 +1036,14 @@ fn run(args: Args) -> io::Result<()> {
         );
     }
     let base_lexicon = lexicon.with_plugin_words(&plugins.words);
-    let (watch, settings, problems) = ConfigWatch::new(
+    let (watch, mut settings, problems) = ConfigWatch::new(
         paths::config_dir().join(CONFIG_FILE),
         lexicon,
         base_lexicon,
         plugin_roots,
         plugins_stamp,
     );
+    args.apply_model_overrides(&mut settings);
     for p in &problems {
         log!("設定檔：{p}");
     }
@@ -1042,7 +1062,7 @@ fn run(args: Args) -> io::Result<()> {
     }
     notices.extend(take_first_run_tip(&paths::data_dir()));
 
-    let ctl = model_ctl(&args);
+    let ctl = model_ctl(&args, &settings);
     let model: Box<dyn LanguageModel> = ctl
         .as_ref()
         .and_then(|c| c.load())
@@ -1054,6 +1074,9 @@ fn run(args: Args) -> io::Result<()> {
             ..Costs::default()
         },
         preedit_chars: settings.preedit_chars,
+        page_size: settings.page_size,
+        ghost_chars: settings.ghost_chars,
+        record_history: settings.history,
         ..EngineConfig::default()
     };
     log!("詞庫 {} 筆，語言模型：{}", base.len(), model.name());
@@ -1063,8 +1086,14 @@ fn run(args: Args) -> io::Result<()> {
     engine.set_abbrevs(AbbrevTable::new(plugins.abbrevs));
     engine.set_symbol_palettes(plugins.palettes);
     let plugin_catalog = Mutex::new(plugin_catalog(plugins.loaded));
-    let idle = Duration::from_secs(args.llm_idle.unwrap_or(LLM_IDLE_SECS));
-    let predictor = Predictor::new(model, PredictorConfig::default());
+    let idle = Duration::from_secs(settings.llm_idle);
+    let predictor = Predictor::new(
+        model,
+        PredictorConfig {
+            ghost_max_chars: settings.ghost_chars,
+            ..PredictorConfig::default()
+        },
+    );
     let worker = match &ctl {
         Some(c) => PredictorWorker::spawn_reloadable(
             predictor,

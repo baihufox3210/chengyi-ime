@@ -27,6 +27,16 @@ pub(super) struct CandMode {
     pub(super) selected: usize,
 }
 
+impl CandMode {
+    pub(super) fn page_size(&self, configured: usize) -> usize {
+        if self.palette.as_ref().is_some_and(|palette| palette.grid) {
+            GRID_PAGE_SIZE
+        } else {
+            configured
+        }
+    }
+}
+
 pub(super) type WordEdit = (Range<usize>, String);
 
 #[derive(Debug, Clone)]
@@ -57,6 +67,7 @@ pub(super) struct CtxState {
     pub(super) ghost_withdrawn: bool,
     pub(super) ghost_breaks: Vec<usize>,
     pub(super) cand: Option<CandMode>,
+    pub(super) page_size: usize,
     pub(super) context: ContextBuffer,
     pub(super) surrounding_changed_while_choosing: bool,
     pub(super) recent: Arc<Recent>,
@@ -582,6 +593,5 @@ impl CtxState {
 pub(super) struct PaletteMode {
     pub shortcut: char,
     pub query: String,
-    pub page_size: usize,
     pub grid: bool,
 }

@@ -9,6 +9,8 @@
 #include <QtQml/qqmlregistration.h>
 #include <memory>
 
+#include "inputsettings.h"
+
 extern "C" {
 #include "ime_client.h"
 }
@@ -20,6 +22,7 @@ class ImeSession : public QObject {
     Q_PROPERTY(int preeditCursor READ preeditCursor NOTIFY preeditChanged)
     Q_PROPERTY(QStringList candidates READ candidates NOTIFY candidatesChanged)
     Q_PROPERTY(int candidateSelected READ candidateSelected NOTIFY candidatesChanged)
+    Q_PROPERTY(int pageSize READ pageSize NOTIFY pageSizeChanged)
     Q_PROPERTY(bool connected READ connected NOTIFY connectedChanged)
 
 public:
@@ -30,6 +33,7 @@ public:
     int preeditCursor() const { return preeditCursor_; }
     QStringList candidates() const { return candidates_; }
     int candidateSelected() const { return candidateSelected_; }
+    int pageSize() const { return pageSize_; }
     bool connected() const { return connected_; }
 
     Q_INVOKABLE void focusIn();
@@ -38,12 +42,13 @@ public:
     Q_INVOKABLE bool handleKey(int qtKey, const QString &text, int modifiers);
     Q_INVOKABLE void pickCandidate(int index);
     Q_INVOKABLE int boundary(const QString &text, int cursor, bool forward) const;
-    Q_INVOKABLE void setSurrounding(const QString &text, int cursorChars);
+    Q_INVOKABLE void setSurrounding(const QString &text, int cursorPosition);
 
 signals:
     void committed(const QString &text);
     void preeditChanged();
     void candidatesChanged();
+    void pageSizeChanged();
     void connectedChanged();
 
 private:
@@ -57,6 +62,8 @@ private:
     std::unique_ptr<QSocketNotifier> notifier_;
     QTimer retry_;
     int watchedFd_ = -1;
+    int rightContextChars_ = 2;
+    int pageSize_ = InputSettings::maxPageSize;
     bool focused_ = false;
     bool connected_ = false;
 

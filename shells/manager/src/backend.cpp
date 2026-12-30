@@ -41,6 +41,42 @@ void collectPlugin(void *user, const char *name, const char *description, uint32
 Backend::Backend(const char *endpoint, QObject *parent)
     : QObject(parent), wordsChannel_(endpoint), pluginsChannel_(endpoint) {}
 
+bool Backend::refreshInputSettings() {
+    const auto error = loadInputSettings(inputSettingsPath(), inputSettings_);
+    if (!error.isEmpty()) {
+        emit failed(QStringLiteral("無法讀取輸入設定：%1").arg(error));
+        return false;
+    }
+    emit inputSettingsChanged();
+    return true;
+}
+
+bool Backend::saveInputSettings(const QString &rightContext, int preeditChars,
+                                bool wrongTones, bool typoFixing, int llmIdle, int llmThreads,
+                                int gpuLayers, int ghostChars, int pageSize, bool history) {
+    const InputSettings edited{
+        .rightContext = rightContext.toLatin1(),
+        .preeditChars = preeditChars,
+        .wrongTones = wrongTones,
+        .typoFixing = typoFixing,
+        .llmIdle = llmIdle,
+        .llmThreads = llmThreads,
+        .gpuLayers = gpuLayers,
+        .ghostChars = ghostChars,
+        .pageSize = pageSize,
+        .history = history,
+    };
+    InputSettings saved;
+    const auto error = ::saveInputSettings(inputSettingsPath(), inputSettings_, edited, saved);
+    if (!error.isEmpty()) {
+        emit failed(QStringLiteral("無法儲存輸入設定：%1").arg(error));
+        return false;
+    }
+    inputSettings_ = saved;
+    emit inputSettingsChanged();
+    return true;
+}
+
 void Backend::setCandidateTheme(const QString &mode) {
     const bool followSystem = mode == QLatin1String("system");
     const QVariantMap config{
@@ -154,6 +190,10 @@ void Backend::forgetWord(const QString &text) {
 
 void Backend::forgetLearned() {
     updateWords(ime_admin_forget_learned, [this] { emit notice(QStringLiteral("已清除所有已學到的詞")); });
+}
+
+void Backend::clearActivity() {
+    updateWords(ime_admin_clear_activity, [this] { emit notice(QStringLiteral("已清除輸入紀錄，保留手動新增的詞")); });
 }
 
 void Backend::clearHistory() {

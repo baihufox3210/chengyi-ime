@@ -149,20 +149,42 @@ The mapping is in `data/zh/punctuation.txt`. With an empty composition, punctuat
 
 - **Personal words.** When you change a candidate and commit the Chinese phrase, input history can remember the phrase with its typed Zhuyin. A newly learned phrase appears in the candidates immediately. Selecting and committing it again gives it priority over common words with the same reading. You can forget a word or phrase, add a word with its Zhuyin, or clear learned words or all history. Leave Zhuyin blank to use the most common reading. Words you add stay until you remove them.
 - **Language model.** Switch between the `.gguf` files in `~/.local/share/chengyi-ime/models/` and `/usr/share/chengyi-ime/models/` without a restart, or download the official chengyi-di and chengyi-lan builds. To repair a personal copy, switch away from it and choose **修復** (size mismatch) or **重新下載** in the catalog. A model that failed to load can be removed directly. The manager checks the size and SHA-256 before replacing a file. `--model` and `IME_LLAMA_MODEL` override the choice.
+- **Input settings.** Choose right-context scoring, the preedit length limit, wrong-tone tolerance and nearby-key correction. Advanced controls cover candidate pages, predictive text, history recording and model resources.
 - **Input test.** A plain text field for trying the input method. Test input stays out of history. The local model can still assist with character selection.
 - **Plugins.** See the plugins loaded by the daemon and open your plugin folder.
 
 ## Configuration
 
-The fcitx5 configuration tool (澄意注音 → Configure) writes `~/.config/chengyi-ime/config`. These are the defaults:
+The manager and the Fcitx 5 configuration tool (澄意注音 → Configure) share `~/.config/chengyi-ime/config`. These are the defaults:
 
 ```
 wrong_tones = on
 typo_fixing = off
 preedit_chars = 20
+right_context = fast
+page_size = 9
+ghost_chars = 8
+history = on
+llm_idle = 300
+llm_threads = 4
+gpu_layers = 999
 ```
 
-`wrong_tones` accepts a wrong tone. In mixed input, a nearby syllable can support a correction when the two readings form a word in the dictionary. For example, `hello s3cl3` (a missing key) and `hello us3cl3` (two keys in reverse order) both give "hello 你好". Turn on `typo_fixing` to also consider isolated typos. `preedit_chars` (0–50, 0 = never) is how long the preedit grows before its first word is committed. Changes apply the next time a text field gets focus.
+`wrong_tones` accepts a wrong tone. In mixed input, a nearby syllable can support a correction when the two readings form a word in the dictionary. For example, `hello s3cl3` (a missing key) and `hello us3cl3` (two keys in reverse order) both give "hello 你好". Turn on `typo_fixing` to also consider isolated typos. `preedit_chars` (0–50, 0 = no character-based limit) is how long the preedit grows before its first word is committed. The raw keystroke limit still applies. Changes apply the next time a text field gets focus.
+
+Use `right_context = fast` (two characters), `full` (up to eight) or `off`. An explicit setting takes precedence over the legacy `IME_RIGHT_CONTEXT` environment variable.
+
+The following changes also apply on the next focus.
+
+- `page_size` sets the number of candidates per page (1–9). The symbol grid keeps 24 entries per page.
+- `ghost_chars` limits predictive text (1–32). Set it to 0 to hide suggestions and keep model-assisted character selection. For model predictions, an English word counts as one unit.
+- `history = off` pauses automatic recording. Existing personal words remain available and can still be edited. Use the daemon option `--no-history` to disable the history service entirely.
+
+Restart the daemon with `systemctl --user restart chengyi-ime-daemon` after changing model resources. Explicit command-line options override the corresponding settings.
+
+- `llm_idle` unloads the model after 0–86400 idle seconds. Set it to 0 to keep the model loaded.
+- `llm_threads` sets the number of CPU threads (1–64).
+- `gpu_layers` sets how many layers to offload in Vulkan builds (0–999). Use 0 for CPU only or 999 for all layers.
 
 To move a word up or down without touching the lexicon, give it a multiplier in `~/.config/chengyi-ime/weights.tsv`:
 
@@ -209,7 +231,8 @@ Data files are looked up in `~/.local/share/chengyi-ime/`, then `/usr/share/chen
 - The only network access is a model download you start in the manager.
 - History (`~/.local/share/chengyi-ime/history.log`) is encrypted with ChaCha20-Poly1305. The key is created on first run in `~/.config/chengyi-ime/keys/` (mode 0600).
 - Nothing is recorded in password fields, terminals or password managers. Terminals are also recognised by program name (`data/privacy.txt`), since many do not set fcitx5's terminal flag.
-- History is kept for 180 days, except words you add by hand.
+- **Right context** defaults to fast mode. In eligible fields without a selection, Fcitx can send up to two characters after the cursor to the local daemon for scoring. Full mode allows up to eight. Choose Off in the manager to disable it. This suffix stays out of history and ghost text. See [the evaluation procedure](eval/lm/README.md#游標右文實驗).
+- History is kept for 180 days, except words you add by hand. **輸入設定 → 清除紀錄** removes automatic learning, selection frequencies and word associations while keeping manually added words. **個人詞彙 → 清除全部輸入紀錄** also deletes manually added words. Neither action changes the recording switch.
 
 </details>
 

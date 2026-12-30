@@ -13,6 +13,7 @@ FocusScope {
     property int fontSize: Theme.sizeBody
     readonly property alias session: ime
     readonly property bool composing: ime.preedit.length > 0
+    readonly property bool receivesInput: activeFocus && visible
 
     signal accepted
 
@@ -36,15 +37,14 @@ FocusScope {
 
     onTextChanged: Qt.callLater(syncSurrounding)
     onCursorChanged: Qt.callLater(syncSurrounding)
-    onActiveFocusChanged: {
-        if (activeFocus) {
+    onReceivesInputChanged: {
+        if (receivesInput) {
             ime.focusIn()
             syncSurrounding()
         } else {
             ime.focusOut()
         }
     }
-    Component.onCompleted: if (activeFocus) ime.focusIn()
 
     ImeSession {
         id: ime
@@ -225,7 +225,7 @@ FocusScope {
 
     Popup {
         id: popup
-        visible: ime.candidates.length > 0 && root.activeFocus && root.visible
+        visible: ime.candidates.length > 0 && root.receivesInput
         closePolicy: Popup.NoAutoClose
         focus: false
         margins: 8
@@ -244,7 +244,7 @@ FocusScope {
             id: list
             spacing: 2
 
-            readonly property int pageSize: 9
+            readonly property int pageSize: ime.pageSize
             readonly property int total: ime.candidates.length
             readonly property int base: Math.floor(ime.candidateSelected / pageSize) * pageSize
             readonly property var page: ime.candidates.slice(base, base + pageSize)
