@@ -593,6 +593,28 @@ fn committed_sentences_are_listed_in_order() {
 }
 
 #[test]
+fn repeated_commits_share_text_without_losing_order_or_word_boundaries() {
+    let dir = TempDir::new();
+    let mut r = recorder(&dir);
+    let events = [
+        committed(&["明天", "見面"]),
+        committed(&["再說"]),
+        committed(&["明天見面"]),
+    ];
+    r.committed_sentences().unwrap().for_each(drop);
+    for ev in &events {
+        r.record(ev, true).unwrap();
+    }
+    for mut recorder in [r, recorder(&dir)] {
+        let sentences: Vec<_> = recorder.committed_sentences().unwrap().collect();
+        assert_eq!(sentences, ["明天見面", "再說", "明天見面"]);
+        assert_eq!(sentences[0].as_ptr(), sentences[2].as_ptr());
+        let weights = recorder.word_weights().unwrap();
+        assert_eq!(weights["明天"], weights["明天見面"]);
+    }
+}
+
+#[test]
 fn reverted_corrections_are_counted_by_original_and_correction() {
     let dir = TempDir::new();
     let mut r = recorder(&dir);

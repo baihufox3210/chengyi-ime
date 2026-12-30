@@ -1,4 +1,6 @@
 use std::collections::HashMap;
+use std::collections::hash_map::Entry;
+use std::ops::Range;
 
 const KEY_CHARS: usize = 2;
 const MAX_MATCH_CHARS: usize = 4;
@@ -12,6 +14,7 @@ const BREAK: char = '\n';
 pub struct PhraseBook {
     text: Vec<char>,
     index: HashMap<[char; KEY_CHARS], Vec<u32>>,
+    repeated: Vec<(Range<usize>, usize)>,
 }
 
 fn phrase_char(c: char) -> bool {
@@ -20,23 +23,70 @@ fn phrase_char(c: char) -> bool {
 
 impl PhraseBook {
     pub fn new<S: AsRef<str>>(sentences: &[S]) -> Self {
-        let mut text = Vec::new();
-        for s in sentences {
-            for part in s.as_ref().split(BREAK) {
-                text.extend(part.chars());
-                text.push(BREAK);
+        Self::from_sentences(sentences.iter().map(AsRef::as_ref))
+    }
+
+    pub fn from_sentences<'a>(sentences: impl IntoIterator<Item = &'a str>) -> Self {
+        let mut ids: HashMap<_, usize> = HashMap::new();
+        let mut parts: Vec<(_, usize)> = Vec::new();
+        let mut preceding = None;
+        let mut has_break = false;
+        for sentence in sentences {
+            for part in sentence.split(BREAK) {
+                if !part.is_empty() {
+                    // A four-character context can reach two characters before
+                    // this part. Keep that context when merging identical text.
+                    let key = (part, preceding, has_break);
+                    match ids.entry(key) {
+                        Entry::Occupied(entry) => {
+                            parts[*entry.get()].1 += 1;
+                        }
+                        Entry::Vacant(entry) => {
+                            entry.insert(parts.len());
+                            parts.push((key, 1));
+                        }
+                    }
+                }
+                preceding = part
+                    .chars()
+                    .next_back()
+                    .or_else(|| has_break.then_some(BREAK));
+                has_break = true;
             }
         }
+        drop(ids);
+
+        let mut text = Vec::new();
         let mut index: HashMap<[char; KEY_CHARS], Vec<u32>> = HashMap::new();
-        for end in KEY_CHARS..text.len() {
-            let key = [text[end - 2], text[end - 1]];
-            if key.iter().all(|&c| phrase_char(c)) && phrase_char(text[end]) {
-                let Ok(at) = u32::try_from(end) else { break };
-                index.entry(key).or_default().push(at);
+        let mut repeated = Vec::new();
+        for ((part, preceding, has_break), count) in parts {
+            if let Some(c) = preceding {
+                text.push(c);
+            }
+            if has_break {
+                text.push(BREAK);
+            }
+            let start = text.len();
+            text.extend(part.chars());
+            let end = text.len();
+            text.push(BREAK);
+            if count > 1 && start + KEY_CHARS < end {
+                repeated.push((start + KEY_CHARS..end, count));
+            }
+            for at in start + KEY_CHARS..end {
+                let key = [text[at - 2], text[at - 1]];
+                if key.iter().all(|&c| phrase_char(c)) && phrase_char(text[at]) {
+                    let Ok(at) = u32::try_from(at) else { break };
+                    index.entry(key).or_default().push(at);
+                }
             }
         }
         index.shrink_to_fit();
-        PhraseBook { text, index }
+        PhraseBook {
+            text,
+            index,
+            repeated,
+        }
     }
 
     pub fn is_empty(&self) -> bool {
@@ -49,6 +99,14 @@ impl PhraseBook {
             .zip(self.text[..at].iter().rev())
             .take_while(|(a, b)| a == b)
             .count()
+    }
+
+    fn occurrences(&self, at: usize) -> usize {
+        let start = self.repeated.partition_point(|(range, _)| range.end <= at);
+        self.repeated
+            .get(start)
+            .filter(|(range, _)| range.contains(&at))
+            .map_or(1, |(_, count)| *count)
     }
 
     pub fn predict(&self, typed: &str) -> Option<String> {
@@ -85,8 +143,9 @@ impl PhraseBook {
             .map(|&p| {
                 let p = p as usize;
                 let len = self.matched(p, &tail);
-                matches[len] += 1;
-                (p, len)
+                let count = self.occurrences(p);
+                matches[len] += count;
+                ((p, count), len)
             })
             .collect();
         let mut count = 0;
@@ -103,18 +162,19 @@ impl PhraseBook {
 
     fn extend(
         &self,
-        mut alive: Vec<usize>,
+        mut alive: Vec<(usize, usize)>,
         min_seen: usize,
         min_chars: usize,
         limit: usize,
     ) -> Option<String> {
-        let need = ((alive.len() as f32 * AGREE).ceil() as usize).max(min_seen);
+        let total: usize = alive.iter().map(|(_, count)| count).sum();
+        let need = ((total as f32 * AGREE).ceil() as usize).max(min_seen);
         let mut out = String::new();
         for step in 0..limit {
             let mut votes: HashMap<char, usize> = HashMap::new();
-            for &p in &alive {
+            for &(p, count) in &alive {
                 if let Some(&c) = self.text.get(p + step) {
-                    *votes.entry(c).or_default() += 1;
+                    *votes.entry(c).or_default() += count;
                 }
             }
             let Some((c, n)) = votes.into_iter().max_by_key(|&(c, n)| (n, c)) else {
@@ -123,7 +183,7 @@ impl PhraseBook {
             if n < need || !phrase_char(c) {
                 break;
             }
-            alive.retain(|&p| self.text.get(p + step) == Some(&c));
+            alive.retain(|&(p, _)| self.text.get(p + step) == Some(&c));
             out.push(c);
         }
         (out.chars().count() >= min_chars).then_some(out)
@@ -182,5 +242,52 @@ mod tests {
         assert_eq!(book.predict("麻煩您"), None);
         let book = PhraseBook::new(&["麻煩您協助處理"; 3]);
         assert_eq!(book.predict("麻煩您").as_deref(), Some("協助處理"));
+    }
+
+    #[test]
+    fn repeated_parts_match_expanded_votes_and_line_boundaries() {
+        let sentences = [
+            "",
+            "甲\n我們走出去",
+            "乙\n我們去吃飯",
+            "甲\n我們走出去",
+            "乙\n我們去吃飯",
+            "甲\n我們走出去",
+            "乙\n我們去吃飯",
+            "我們走出去",
+            "我們走出去",
+            "我們走出去",
+        ];
+        let book = PhraseBook::new(&sentences);
+        let mut expanded = PhraseBook::default();
+        for sentence in sentences {
+            expanded.text.extend(sentence.chars());
+            expanded.text.push(BREAK);
+        }
+        for at in KEY_CHARS..expanded.text.len() {
+            let key = [expanded.text[at - 2], expanded.text[at - 1]];
+            if key.iter().all(|&c| phrase_char(c)) && phrase_char(expanded.text[at]) {
+                expanded.index.entry(key).or_default().push(at as u32);
+            }
+        }
+        assert!(book.index[&['我', '們']].len() < expanded.index[&['我', '們']].len());
+        for at in 0..expanded.text.len() {
+            for start in at.saturating_sub(MAX_MATCH_CHARS)..at {
+                let context: String = expanded.text[start..at].iter().collect();
+                assert_eq!(
+                    book.predict(&context),
+                    expanded.predict(&context),
+                    "{context:?}"
+                );
+                assert_eq!(
+                    book.predict_authored(&context, MAX_GHOST_CHARS),
+                    expanded.predict_authored(&context, MAX_GHOST_CHARS),
+                    "{context:?}"
+                );
+            }
+        }
+        assert_eq!(book.predict("甲\n我們").as_deref(), Some("走出去"));
+        assert_eq!(book.predict("乙\n我們").as_deref(), Some("去吃飯"));
+        assert_eq!(book.predict("我們"), None);
     }
 }

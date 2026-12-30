@@ -8,6 +8,7 @@ use std::collections::{HashMap, HashSet};
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 use zeroize::Zeroizing;
 
@@ -225,6 +226,12 @@ pub trait HistoryStore: Send {
         Ok(true)
     }
     fn events(&self) -> io::Result<Vec<(u64, HistoryEvent)>>;
+    fn visit_events(&self, visit: &mut dyn FnMut(u64, HistoryEvent)) -> io::Result<()> {
+        for (ts, ev) in self.events()? {
+            visit(ts, ev);
+        }
+        Ok(())
+    }
     fn wipe(&mut self) -> io::Result<()>;
     fn prune(&mut self, retention_days: u32) -> io::Result<()>;
     fn verify(&self) -> io::Result<Integrity>;
@@ -263,7 +270,8 @@ struct Counts {
     learned: HashMap<(String, String), u32>,
     manual: HashSet<(String, String)>,
     reverted: HashMap<(String, String), u32>,
-    sentences: Vec<String>,
+    sentence_texts: HashSet<Arc<str>>,
+    sentences: Vec<Arc<str>>,
 }
 
 impl Counts {
@@ -289,7 +297,16 @@ impl Counts {
                 *self.reverted.entry((to.clone(), from.clone())).or_default() += 1;
             }
             HistoryEvent::Committed { words, .. } => {
-                self.sentences.push(words.concat());
+                let sentence = words.concat();
+                let text = match self.sentence_texts.get(sentence.as_str()) {
+                    Some(text) => Arc::clone(text),
+                    None => {
+                        let text = Arc::from(sentence);
+                        self.sentence_texts.insert(Arc::clone(&text));
+                        text
+                    }
+                };
+                self.sentences.push(text);
                 for w in words.iter().filter(|w| !w.is_empty()) {
                     *self.committed.entry(w.clone()).or_default() += weight;
                 }
@@ -355,9 +372,9 @@ impl Recorder {
         if self.counts.is_none() {
             let mut c = Counts::default();
             let t = now();
-            for (ts, ev) in self.store.events()? {
+            self.store.visit_events(&mut |ts, ev| {
                 c.add(&ev, recency(t, ts));
-            }
+            })?;
             self.counts = Some(c);
         }
         Ok(self.counts.get_or_insert_with(Counts::default))
@@ -396,7 +413,12 @@ impl Recorder {
     }
 
     pub fn sentences(&mut self) -> io::Result<Vec<String>> {
-        Ok(self.counts()?.sentences.clone())
+        Ok(self.committed_sentences()?.map(str::to_owned).collect())
+    }
+
+    /// Borrow committed sentence text in chronological order, including repeats.
+    pub fn committed_sentences(&mut self) -> io::Result<impl Iterator<Item = &str>> {
+        Ok(self.counts()?.sentences.iter().map(Arc::as_ref))
     }
 
     pub fn reverted_corrections(&mut self) -> io::Result<HashMap<(String, String), u32>> {

@@ -918,11 +918,13 @@ fn refresh(shared: &Shared, base: &MemLexicon, rec: &mut Recorder) {
         log!("讀取被退回的自動更正失敗，暫不套用：{e}");
         HashMap::new()
     });
-    let sentences = rec.sentences().unwrap_or_else(|e| {
-        log!("讀取常用片語失敗，暫不套用：{e}");
-        Vec::new()
-    });
-    let phrases = PhraseBook::new(&sentences);
+    let phrases = match rec.committed_sentences() {
+        Ok(sentences) => PhraseBook::from_sentences(sentences),
+        Err(e) => {
+            log!("讀取常用片語失敗，暫不套用：{e}");
+            PhraseBook::default()
+        }
+    };
     let mut engine = lock(&shared.engine);
     engine.set_reverted_corrections(reverted);
     engine.set_phrases(phrases);
