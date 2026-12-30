@@ -71,8 +71,12 @@ fn missing_model_file_is_an_error() {
 }
 
 fn real_model() -> LlamaModel {
+    real_model_with_branches(None)
+}
+
+fn real_model_with_branches(branches: Option<usize>) -> LlamaModel {
     let path = std::env::var_os("IME_LLAMA_MODEL").expect("請設定 IME_LLAMA_MODEL");
-    LlamaModel::load(&LlamaConfig::new(path)).unwrap()
+    LlamaModel::load_with_branches(&LlamaConfig::new(path), branches).unwrap()
 }
 
 fn close(a: &[f32], b: &[f32]) -> bool {
@@ -154,7 +158,7 @@ fn joint_word_checks_reuse_tokens_but_score_their_own_batch() {
 #[test]
 #[ignore = "需要 IME_LLAMA_MODEL 指向 GGUF 模型檔"]
 fn grouped_batches_keep_the_original_candidate_scores() {
-    let mut cands = strings(&[
+    let cands = strings(&[
         "要準時出席活動",
         "請大家自備餐具",
         "會議在會議室舉行",
@@ -167,20 +171,37 @@ fn grouped_batches_keep_the_original_candidate_scores() {
         "要準時抵達機場",
         "請大家留意時間",
     ]);
-    let mut m = real_model();
     let context = "";
-    let grouped = m.score(context, &cands).unwrap();
-    for (candidate, &got) in cands.iter().zip(&grouped) {
-        let expected = m.score(context, std::slice::from_ref(candidate)).unwrap()[0];
-        assert!(
-            (got - expected).abs() < 0.25,
-            "{candidate}: {got} vs {expected}"
-        );
+    let mut wide = real_model_with_branches(Some(MAX_BRANCHES));
+    let expected = wide.score(context, &cands).unwrap();
+    assert_eq!(expected.len(), cands.len());
+    let best = |scores: &[f32]| {
+        scores
+            .iter()
+            .enumerate()
+            .max_by(|(_, a), (_, b)| a.total_cmp(b))
+            .map(|(i, _)| i)
+    };
+    let mut rotated = cands.clone();
+    rotated.rotate_left(5);
+    for width in [3, 5] {
+        let mut narrow = real_model_with_branches(Some(width));
+        let grouped = narrow.score(context, &cands).unwrap();
+        assert_eq!(grouped.len(), cands.len());
+        assert_eq!(best(&grouped), best(&expected));
+        for ((candidate, &got), &wide_score) in cands.iter().zip(&grouped).zip(&expected) {
+            let alone = narrow
+                .score(context, std::slice::from_ref(candidate))
+                .unwrap()[0];
+            assert!(
+                (got - alone).abs() < 0.25 && (wide_score - alone).abs() < 0.25,
+                "{candidate}: {width} branches {got}, seven {wide_score}, alone {alone}"
+            );
+        }
+        let mut reordered = narrow.score(context, &rotated).unwrap();
+        reordered.rotate_right(5);
+        assert!(close(&grouped, &reordered), "{grouped:?} vs {reordered:?}");
     }
-    cands.rotate_left(5);
-    let mut reordered = m.score(context, &cands).unwrap();
-    reordered.rotate_right(5);
-    assert!(close(&grouped, &reordered), "{grouped:?} vs {reordered:?}");
 }
 
 #[test]

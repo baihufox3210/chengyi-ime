@@ -192,6 +192,8 @@ fn split_by_token(items: &[usize], key: impl Fn(usize) -> Option<LlamaToken>) ->
 const MAIN: i32 = 0;
 const SCRATCH: i32 = 1;
 const MAX_BRANCHES: usize = 7;
+const RECURRENT_CPU_BRANCHES: usize = 5;
+const MIN_REDUCED_BRANCH_PARAMS: u64 = 200_000_000;
 const MAX_OUTPUTS: usize = 64;
 const SMALL_BATCH: usize = 8;
 
@@ -202,6 +204,7 @@ pub struct LlamaModel {
     last_logits: Vec<f32>,
     last_lse: Option<f32>,
     n_ctx: usize,
+    branches: usize,
     on_gpu: bool,
     device: String,
     token_cache: HashMap<String, Arc<[LlamaToken]>>,
@@ -211,6 +214,13 @@ pub struct LlamaModel {
 
 impl LlamaModel {
     pub fn load(cfg: &LlamaConfig) -> Result<Self, LoadError> {
+        let branches = std::env::var("IME_LLAMA_BRANCHES")
+            .ok()
+            .and_then(|value| value.parse().ok());
+        Self::load_with_branches(cfg, branches)
+    }
+
+    fn load_with_branches(cfg: &LlamaConfig, branches: Option<usize>) -> Result<Self, LoadError> {
         if !cfg.model_path.is_file() {
             return Err(format!("找不到模型檔：{}", cfg.model_path.display()).into());
         }
@@ -222,6 +232,19 @@ impl LlamaModel {
             .with_use_mmap(gpu.is_none());
         let model = Box::new(Model::load_from_file(backend, &cfg.model_path, &params)?);
 
+        // Recurrent state is allocated for every sequence, even if idle.
+        let branches = branches
+            .filter(|n| (1..=MAX_BRANCHES).contains(n))
+            .unwrap_or_else(|| {
+                if gpu.is_none()
+                    && model.n_params() >= MIN_REDUCED_BRANCH_PARAMS
+                    && (model.is_recurrent() || model.is_hybrid())
+                {
+                    RECURRENT_CPU_BRANCHES
+                } else {
+                    MAX_BRANCHES
+                }
+            });
         let n_ctx = cfg.n_ctx.max(MIN_CTX);
         let threads = cfg.n_threads.max(1);
         let ctx_params = LlamaContextParams::default()
@@ -232,7 +255,7 @@ impl LlamaModel {
             } else {
                 GPU_BATCH.min(n_ctx)
             })
-            .with_n_seq_max(1 + MAX_BRANCHES as u32)
+            .with_n_seq_max(1 + branches as u32)
             .with_kv_unified(true)
             .with_n_threads(threads)
             .with_n_threads_batch(threads);
@@ -246,6 +269,7 @@ impl LlamaModel {
             last_logits: Vec::new(),
             last_lse: None,
             n_ctx: n_ctx as usize,
+            branches,
             on_gpu: gpu.is_some(),
             device: gpu.unwrap_or_else(|| "CPU".into()),
             token_cache: HashMap::new(),
@@ -396,7 +420,7 @@ impl LlamaModel {
         stop: &dyn Fn() -> bool,
     ) -> Option<()> {
         let path = |i: usize| &tails[i][..tails[i].len() - 1];
-        let mut free: Vec<i32> = (0..MAX_BRANCHES as i32)
+        let mut free: Vec<i32> = (0..self.branches as i32)
             .rev()
             .map(|b| SCRATCH + b)
             .collect();
@@ -603,6 +627,7 @@ impl LlamaModel {
         }
 
         let mut pending: Vec<usize> = (0..tails.len()).filter(|&i| tails[i].len() > 1).collect();
+        let branches = self.branches;
         let short_edit = !self.on_gpu
             && !right.is_empty()
             && candidates.iter().all(|c| c.chars().nth(2).is_none());
@@ -610,7 +635,7 @@ impl LlamaModel {
         // Longer edits benefit more from sharing prefixes in the tree.
         if short_edit {
             pending.sort_unstable_by_key(|&i| tails[i].len());
-        } else if !self.on_gpu && pending.len() > MAX_BRANCHES {
+        } else if !self.on_gpu && pending.len() > branches {
             let path = |i: usize| tails[i][..tails[i].len() - 1].iter().map(|t| t.0);
             pending.sort_unstable_by(|&a, &b| path(a).cmp(path(b)).then(a.cmp(&b)));
         }
@@ -619,7 +644,7 @@ impl LlamaModel {
         let fitting = |rest: &[usize], limit: usize| {
             let mut used = 0;
             rest.iter()
-                .take(MAX_BRANCHES)
+                .take(branches)
                 .take_while(|&&i| {
                     used += tails[i].len() - 1;
                     used <= limit
