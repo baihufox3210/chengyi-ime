@@ -84,7 +84,7 @@ pub(super) fn window_edits(
     s: &CtxState,
     lex: &dyn Lexicon,
     text: &str,
-    parts: &[String],
+    parts: &[Cow<'_, str>],
     stale: &dyn Fn() -> bool,
 ) -> Option<Vec<WindowEdit>> {
     let segs = &s.segments;

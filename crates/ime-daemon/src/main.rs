@@ -1,3 +1,8 @@
+use data::*;
+use history::{HistoryMsg, ask_history, history_worker};
+#[cfg(test)]
+use history::{normalize_word, to_event};
+
 mod config;
 
 use ime_core::abbrev::AbbrevTable;
@@ -79,6 +84,8 @@ macro_rules! log {
     };
 }
 
+mod data;
+mod history;
 mod model;
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -160,71 +167,6 @@ fn invalid(what: &str, e: impl std::fmt::Display) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, format!("{what}格式錯誤：{e}"))
 }
 
-fn load_text(explicit: Option<&Path>, name: &str, fallback: &str) -> io::Result<(String, bool)> {
-    let Some(path) = explicit
-        .map(Path::to_path_buf)
-        .or_else(|| paths::find_data(name))
-    else {
-        log!("找不到 {name}，使用內建範例資料");
-        return Ok((fallback.to_string(), true));
-    };
-    std::fs::read_to_string(&path)
-        .map(|text| (text, false))
-        .map_err(|e| io::Error::new(e.kind(), format!("讀取 {} 失敗：{e}", path.display())))
-}
-
-fn load_lexicon(explicit: Option<&Path>) -> io::Result<(MemLexicon, bool)> {
-    let Some(path) = explicit
-        .map(Path::to_path_buf)
-        .or_else(|| paths::find_data_any(&["lexicon.bin", "lexicon.tsv"]))
-    else {
-        log!("找不到 lexicon.bin 或 lexicon.tsv，使用內建範例資料");
-        let lex = MemLexicon::from_tsv(SAMPLE_LEX).map_err(|e| invalid("中文詞庫", e))?;
-        return Ok((lex, true));
-    };
-    if path.extension().is_some_and(|e| e == "bin") {
-        let bytes = std::fs::read(&path)
-            .map_err(|e| io::Error::new(e.kind(), format!("讀取 {} 失敗：{e}", path.display())))?;
-        let lex = MemLexicon::from_bytes(&bytes).map_err(|e| invalid("中文詞庫編譯檔", e))?;
-        Ok((lex, false))
-    } else {
-        let text = std::fs::read_to_string(&path)
-            .map_err(|e| io::Error::new(e.kind(), format!("讀取 {} 失敗：{e}", path.display())))?;
-        let lex = MemLexicon::from_tsv(&text).map_err(|e| invalid("中文詞庫", e))?;
-        Ok((lex, false))
-    }
-}
-
-fn with_corpus_bigrams(lex: MemLexicon, explicit: Option<&Path>) -> io::Result<MemLexicon> {
-    let Some(path) = explicit
-        .map(Path::to_path_buf)
-        .or_else(|| paths::find_data_any(&["bigram.bin", "bigram.tsv"]))
-    else {
-        log!("找不到 bigram.bin 或 bigram.tsv，不使用語料詞組搭配");
-        return Ok(lex);
-    };
-    let file = MappedFile::open(&path)
-        .map_err(|e| io::Error::new(e.kind(), format!("讀取 {} 失敗：{e}", path.display())))?;
-    let file = Arc::new(file);
-    let table = PairTable::load(file.clone()).map_err(|e| invalid("語料詞組搭配", e))?;
-    file.release_pages();
-    Ok(lex.with_corpus_bigrams(table))
-}
-
-fn with_corpus_unigrams(lex: MemLexicon, explicit: Option<&Path>) -> io::Result<MemLexicon> {
-    let Some(path) = explicit
-        .map(Path::to_path_buf)
-        .or_else(|| paths::find_data("unigram.tsv"))
-    else {
-        log!("找不到 unigram.tsv，不使用語料詞頻修正");
-        return Ok(lex);
-    };
-    let text = std::fs::read_to_string(&path)
-        .map_err(|e| io::Error::new(e.kind(), format!("讀取 {} 失敗：{e}", path.display())))?;
-    lex.with_corpus_unigrams_tsv(&text)
-        .map_err(|e| invalid("語料詞頻修正", e))
-}
-
 fn take_first_run_tip(dir: &Path) -> Option<String> {
     let marker = dir.join(TIPS_MARKER);
     if marker.exists() {
@@ -233,62 +175,6 @@ fn take_first_run_tip(dir: &Path) -> Option<String> {
     std::fs::create_dir_all(dir).ok()?;
     std::fs::write(&marker, b"").ok()?;
     Some(FIRST_RUN_TIP.to_string())
-}
-
-fn boosted(base: &MemLexicon, rec: &mut Recorder) -> MemLexicon {
-    let lex = match rec.lexicon_boost(BOOST_SCALE) {
-        Ok(boost) => base.with_boost(boost),
-        Err(e) => {
-            log!("讀取個人詞頻失敗，暫不套用：{e}");
-            base.clone()
-        }
-    };
-    let lex = match rec.bigram_boost(BIGRAM_SCALE) {
-        Ok(pairs) => lex.with_bigrams(pairs),
-        Err(e) => {
-            log!("讀取個人詞組搭配失敗，暫不套用：{e}");
-            lex
-        }
-    };
-    match rec.learned_words() {
-        Ok(words) => lex.with_user_words(&words),
-        Err(e) => {
-            log!("讀取自動學到的詞失敗，暫不套用：{e}");
-            lex
-        }
-    }
-}
-
-fn open_history() -> Option<Recorder> {
-    let path = paths::data_dir().join(ime_history::FILE_NAME);
-    let key = match FileKeyStore::new(paths::config_dir().join("keys"))
-        .get_or_create(ime_history::KEY_NAME)
-    {
-        Ok(k) => k,
-        Err(e) => {
-            log!("無法取得紀錄金鑰，本次停用輸入紀錄：{e}");
-            return None;
-        }
-    };
-    let (rec, i) = match FileStore::open_recorder(path.clone(), &key, PrivacyPolicy::default()) {
-        Ok(result) => result,
-        Err(e) => {
-            log!(
-                "無法開啟或清理輸入紀錄 {}，本次停用輸入紀錄：{e}",
-                path.display()
-            );
-            return None;
-        }
-    };
-    if !i.is_intact() {
-        log!(
-            "輸入紀錄完整性異常：損壞 {}、缺漏 {}、順序錯亂 {}",
-            i.corrupted,
-            i.missing,
-            i.out_of_order
-        );
-    }
-    Some(rec)
 }
 
 fn model_ctl(args: &Args, settings: &config::Settings) -> Option<Arc<model::ModelCtl>> {
@@ -580,169 +466,6 @@ fn reload_plugins(shared: &Shared) {
     }
 }
 
-enum HistoryMsg {
-    Effect(Effect),
-    Admin(AdminReq, Sender<AdminReply>),
-    Refresh,
-}
-
-fn normalize_word(base: &MemLexicon, zhuyin: &str, text: &str) -> Result<(String, String), String> {
-    let text = text.trim();
-    let n = text.chars().count();
-    if n == 0 || n > WORD_MAX_CHARS {
-        return Err(format!("詞必須是 1 到 {WORD_MAX_CHARS} 個字"));
-    }
-    if text.chars().any(|c| c.is_ascii() || c.is_whitespace()) {
-        return Err("詞只能包含中文字".to_string());
-    }
-    let syls: Vec<Syllable> = if zhuyin.trim().is_empty() {
-        base.readings(text)
-            .ok_or_else(|| "詞庫裡找不到其中某個字的讀音，請自行填寫注音".to_string())?
-    } else {
-        zhuyin
-            .split_whitespace()
-            .map(|s| {
-                Syllable::parse(s)
-                    .filter(Syllable::is_valid)
-                    .map(|y| {
-                        if y.is_pending() {
-                            y.with_tone(Tone::T1)
-                        } else {
-                            y
-                        }
-                    })
-                    .ok_or_else(|| format!("注音「{s}」無效"))
-            })
-            .collect::<Result<_, _>>()?
-    };
-    if syls.len() != n {
-        return Err(format!("注音有 {} 個音節，但詞有 {n} 個字", syls.len()));
-    }
-    let zhuyin: Vec<String> = syls.iter().map(ToString::to_string).collect();
-    Ok((zhuyin.join(" "), text.to_string()))
-}
-
-fn admin(base: &MemLexicon, rec: &mut Recorder, req: AdminReq) -> (AdminReply, bool) {
-    let done = |r: io::Result<()>| match r {
-        Ok(()) => (AdminReply::Done, true),
-        Err(e) => (AdminReply::Error(e.to_string()), false),
-    };
-    match req {
-        AdminReq::ListWords | AdminReq::ListWordsFrom { .. } => match rec.user_words() {
-            Ok(mut words) => {
-                let offset = match req {
-                    AdminReq::ListWordsFrom { offset } => offset as usize,
-                    _ => 0,
-                };
-                // Stable tie breaks also matter when page requests are separate.
-                words.sort_unstable_by(|a, b| {
-                    b.manual
-                        .cmp(&a.manual)
-                        .then(b.count.cmp(&a.count))
-                        .then_with(|| a.text.cmp(&b.text))
-                        .then_with(|| a.zhuyin.cmp(&b.zhuyin))
-                });
-                let total = words.len() as u32;
-                let words =
-                    ime_protocol::word_page(words.into_iter().skip(offset).map(|w| WordInfo {
-                        zhuyin: w.zhuyin,
-                        text: w.text,
-                        count: w.count,
-                        manual: w.manual,
-                    }));
-                (AdminReply::Words { total, words }, false)
-            }
-            Err(e) => (AdminReply::Error(e.to_string()), false),
-        },
-        AdminReq::ForgetWord { text } => done(rec.forget_word(text.trim())),
-        AdminReq::AddWord { zhuyin, text } => match normalize_word(base, &zhuyin, &text) {
-            Ok((zhuyin, text)) => done(rec.add_word(&zhuyin, &text)),
-            Err(msg) => (AdminReply::Error(msg), false),
-        },
-        AdminReq::ForgetLearned => done(rec.forget_learned()),
-        AdminReq::ClearHistory => done(rec.wipe()),
-        AdminReq::ClearActivity => done(rec.clear_activity()),
-        AdminReq::ModelStatus | AdminReq::SetModel { .. } | AdminReq::ListPlugins => {
-            (AdminReply::Error("輸入紀錄不處理此指令".to_string()), false)
-        }
-    }
-}
-
-fn ask_history(shared: &Shared, req: AdminReq) -> AdminReply {
-    let Some(tx) = &shared.history else {
-        return AdminReply::Error("輸入紀錄已停用".to_string());
-    };
-    let (reply_tx, reply_rx) = mpsc::channel();
-    if tx.send(HistoryMsg::Admin(req, reply_tx)).is_err() {
-        return AdminReply::Error("輸入紀錄無法使用".to_string());
-    }
-    reply_rx
-        .recv_timeout(ADMIN_TIMEOUT)
-        .unwrap_or_else(|_| AdminReply::Error("輸入紀錄沒有回應".to_string()))
-}
-
-fn to_event(eff: Effect) -> Option<(HistoryEvent, bool)> {
-    Some(match eff {
-        Effect::Llm(_) | Effect::PrepareLlm(_) => return None,
-        Effect::Committed {
-            program,
-            words,
-            record,
-            ..
-        } => (HistoryEvent::Committed { program, words }, record),
-        Effect::CandidateChosen {
-            program,
-            zhuyin,
-            chosen,
-            record,
-            ..
-        } => (
-            HistoryEvent::CandidateChosen {
-                program,
-                zhuyin,
-                chosen,
-            },
-            record,
-        ),
-        Effect::LangToggled {
-            program,
-            to_english,
-            record,
-            ..
-        } => (
-            HistoryEvent::LangToggled {
-                program,
-                to_english,
-            },
-            record,
-        ),
-        Effect::AutoCorrectionReverted {
-            program,
-            from,
-            to,
-            record,
-            ..
-        } => (
-            HistoryEvent::AutoCorrectionReverted { program, from, to },
-            record,
-        ),
-        Effect::WordLearned {
-            program,
-            zhuyin,
-            text,
-            record,
-            ..
-        } => (
-            HistoryEvent::WordLearned {
-                program,
-                zhuyin,
-                text,
-            },
-            record,
-        ),
-    })
-}
-
 fn dispatch(shared: &Arc<Shared>, effects: Vec<Effect>) {
     for eff in effects {
         match eff {
@@ -907,98 +630,6 @@ fn apply_result(shared: &Arc<Shared>, res: LlmResult) {
         return;
     }
     dispatch(shared, effects);
-}
-
-fn refresh(shared: &Shared, base: &MemLexicon, rec: &mut Recorder) {
-    let lex = match &shared.config {
-        Some(watch) => boosted(&watch.tuned(), rec),
-        None => boosted(base, rec),
-    };
-    let reverted = rec.reverted_corrections().unwrap_or_else(|e| {
-        log!("讀取被退回的自動更正失敗，暫不套用：{e}");
-        HashMap::new()
-    });
-    let phrases = match rec.committed_sentences() {
-        Ok(sentences) => PhraseBook::from_sentences(sentences),
-        Err(e) => {
-            log!("讀取常用片語失敗，暫不套用：{e}");
-            PhraseBook::default()
-        }
-    };
-    let mut engine = lock(&shared.engine);
-    engine.set_reverted_corrections(reverted);
-    engine.set_phrases(phrases);
-    // Publish the lexicon last so active contexts see matching history data.
-    engine.set_lexicon(Arc::new(lex));
-}
-
-fn history_worker(
-    shared: &Shared,
-    open: impl FnOnce() -> Option<Recorder>,
-    base: MemLexicon,
-    rx: Receiver<HistoryMsg>,
-) {
-    let Some(mut rec) = open() else {
-        lock(&shared.notices).push(HISTORY_OFF_NOTICE.to_string());
-        return;
-    };
-    refresh(shared, &base, &mut rec);
-    let mut since_refresh = 0;
-    let mut corrected = false;
-    let mut last_prune = Instant::now();
-    loop {
-        match rx.recv_timeout(PRUNE_CHECK) {
-            Ok(HistoryMsg::Admin(req, reply)) => {
-                let (resp, changed) = admin(&base, &mut rec, req);
-                if changed {
-                    since_refresh = 0;
-                    refresh(shared, &base, &mut rec);
-                }
-                reply.send(resp).ok();
-            }
-            Ok(HistoryMsg::Refresh) => {
-                since_refresh = 0;
-                refresh(shared, &base, &mut rec);
-            }
-            Ok(HistoryMsg::Effect(eff)) => {
-                let Some((ev, record)) = to_event(eff) else {
-                    continue;
-                };
-                let learned = matches!(ev, HistoryEvent::WordLearned { .. });
-                let correction = matches!(
-                    ev,
-                    HistoryEvent::CandidateChosen { .. }
-                        | HistoryEvent::AutoCorrectionReverted { .. }
-                );
-                let committed = matches!(ev, HistoryEvent::Committed { .. });
-                match rec.record(&ev, record) {
-                    Ok(true) if learned || (committed && corrected) => {
-                        corrected = false;
-                        since_refresh = REFRESH_EVERY;
-                    }
-                    Ok(true) => {
-                        corrected |= correction;
-                        since_refresh += 1;
-                    }
-                    Ok(false) => {}
-                    Err(e) => log!("寫入輸入紀錄失敗：{e}"),
-                }
-            }
-            Err(RecvTimeoutError::Timeout) => {}
-            Err(RecvTimeoutError::Disconnected) => return,
-        }
-        if last_prune.elapsed() >= PRUNE_INTERVAL {
-            last_prune = Instant::now();
-            if let Err(e) = rec.prune() {
-                log!("清理過期紀錄失敗：{e}");
-            }
-            since_refresh = REFRESH_EVERY;
-        }
-        if since_refresh >= REFRESH_EVERY {
-            since_refresh = 0;
-            refresh(shared, &base, &mut rec);
-        }
-    }
 }
 
 struct ConnGuard(Arc<AtomicUsize>);

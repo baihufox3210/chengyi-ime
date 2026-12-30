@@ -450,7 +450,7 @@ fn nbest_cache_matches_fresh_with_changing_locks_and_spans() {
     );
     assert_eq!(counting.take(), 0);
 
-    for i in 0..=NBEST_SLOTS {
+    for i in 0..=nbest::NBEST_SLOTS {
         let locks = [Lock {
             raw: 1..3,
             text: format!("二三{i}"),
@@ -849,4 +849,26 @@ fn back_off_cost_is_paid_by_the_word_after() {
         .path_cost(&paths[1].1, &base, Before::Nothing, None)
         .unwrap();
     assert!((cost - unbacked - 2.0).abs() < 1e-4);
+}
+
+#[test]
+fn changing_a_suffix_lock_reuses_the_unaffected_prefix() {
+    let lex = counting_lex();
+    let counting = Counting::new(&lex, true);
+    let spans = zh_run(&["ㄧˉ", "ㄦˋ", "ㄙㄢˉ", "ㄧˉ", "ㄦˋ", "ㄙㄢˉ"]);
+    let mut decoder = Decoder::default();
+    decoder.decode(&spans, &counting, &[]);
+    for text in [Some("貳參"), Some("二三"), None] {
+        let lock = text.map(|word| Lock {
+            raw: 4..6,
+            text: word.into(),
+        });
+        counting.take();
+        let got = decoder.decode(&spans, &counting, lock.as_slice());
+        let reused = counting.take();
+        let fresh = Decoder::default().decode(&spans, &counting, lock.as_slice());
+        let full = counting.take();
+        assert_eq!(got, fresh);
+        assert!(reused < full, "{reused} vs {full}");
+    }
 }

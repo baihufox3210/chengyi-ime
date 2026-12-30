@@ -28,18 +28,17 @@ pub fn can_start_preedit(keymap: &dyn Keymap, ch: char) -> bool {
 const QWERTY: [&str; 4] = ["1234567890-", "qwertyuiop", "asdfghjkl;", "zxcvbnm,./"];
 
 fn qwerty_neighbours(ch: char) -> Vec<char> {
-    let rows: Vec<Vec<char>> = QWERTY.iter().map(|r| r.chars().collect()).collect();
-    let Some((r, i)) = rows
+    let Some((r, i)) = QWERTY
         .iter()
         .enumerate()
-        .find_map(|(r, row)| row.iter().position(|&c| c == ch).map(|i| (r, i)))
+        .find_map(|(r, row)| row.find(ch).map(|i| (r, i)))
     else {
         return Vec::new();
     };
     let mut out = Vec::new();
     let mut take = |r: usize, i: Option<usize>| {
-        if let Some(&c) = i.and_then(|i| rows.get(r)?.get(i)) {
-            out.push(c);
+        if let Some(&c) = i.and_then(|i| QWERTY.get(r)?.as_bytes().get(i)) {
+            out.push(char::from(c));
         }
     };
     take(r, i.checked_sub(1));
@@ -100,13 +99,24 @@ const DACHEN: &[(char, ZhuyinKey)] = &[
     ('7', ZhuyinKey::Tone(Tone::T5)),
 ];
 
+const DACHEN_ASCII: [Option<ZhuyinKey>; 128] = {
+    let mut table = [None; 128];
+    let mut i = 0;
+    while i < DACHEN.len() {
+        let (ch, key) = DACHEN[i];
+        table[ch as usize] = Some(key);
+        i += 1;
+    }
+    table
+};
+
 impl Keymap for Dachen {
     fn name(&self) -> &'static str {
         "dachen"
     }
 
     fn map(&self, ch: char) -> Option<ZhuyinKey> {
-        DACHEN.iter().find(|(k, _)| *k == ch).map(|&(_, key)| key)
+        *DACHEN_ASCII.get(ch as usize)?
     }
 
     fn neighbours(&self, ch: char) -> Vec<char> {
@@ -136,6 +146,17 @@ mod tests {
     #[test]
     fn name_is_dachen() {
         assert_eq!(Dachen.name(), "dachen");
+    }
+
+    #[test]
+    fn ascii_lookup_matches_the_keyboard_layout() {
+        for ch in ('\0'..='\x7f').chain(['你', 'ㄅ', '😀']) {
+            let expected = DACHEN
+                .iter()
+                .find(|(key, _)| *key == ch)
+                .map(|&(_, value)| value);
+            assert_eq!(Dachen.map(ch), expected, "{ch:?}");
+        }
     }
 
     #[test]

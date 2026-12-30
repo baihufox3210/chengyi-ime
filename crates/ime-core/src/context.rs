@@ -1,7 +1,6 @@
 #[derive(Debug, Default, Clone)]
 pub struct ContextBuffer {
-    committed: String,
-    surrounding: Option<String>,
+    left: String,
     right: String,
     max_chars: usize,
 }
@@ -16,10 +15,8 @@ impl ContextBuffer {
 
     pub fn push_committed(&mut self, s: &str) {
         let added = &s[tail_start(s, self.max_chars)..];
-        for buf in std::iter::once(&mut self.committed).chain(self.surrounding.as_mut()) {
-            buf.push_str(added);
-            keep_tail(buf, self.max_chars);
-        }
+        self.left.push_str(added);
+        keep_tail(&mut self.left, self.max_chars);
     }
 
     pub fn set_surrounding(&mut self, text: &str, cursor_chars: usize) -> bool {
@@ -27,6 +24,11 @@ impl ContextBuffer {
             .char_indices()
             .nth(cursor_chars)
             .map_or(text.len(), |(i, _)| i);
+        self.set_surrounding_bytes(text, cursor)
+    }
+
+    pub(crate) fn set_surrounding_bytes(&mut self, text: &str, cursor: usize) -> bool {
+        let cursor = text.floor_char_boundary(cursor);
         let before = &text[..cursor];
         let start = tail_start(before, self.max_chars);
         let effective = &before[start..];
@@ -36,14 +38,15 @@ impl ContextBuffer {
             .nth(ime_protocol::RIGHT_CONTEXT_CHARS)
             .map_or(suffix.len(), |(i, _)| i);
         let right = &suffix[..end];
-        let changed = self.text() != effective || self.right != right;
-        if self.right != right {
+        let left_changed = self.left != effective;
+        let right_changed = self.right != right;
+        if right_changed {
             right.clone_into(&mut self.right);
         }
-        if changed || self.surrounding.is_none() {
-            self.surrounding = Some(effective.to_owned());
+        if left_changed {
+            effective.clone_into(&mut self.left);
         }
-        changed
+        left_changed || right_changed
     }
 
     pub fn right(&self) -> &str {
@@ -51,12 +54,11 @@ impl ContextBuffer {
     }
 
     pub fn text(&self) -> &str {
-        self.surrounding.as_deref().unwrap_or(&self.committed)
+        &self.left
     }
 
     pub fn clear(&mut self) {
-        self.committed.clear();
-        self.surrounding = None;
+        self.left.clear();
         self.right.clear();
     }
 }
@@ -185,5 +187,15 @@ mod tests {
         assert_eq!(c.text(), "文你好世界");
         c.set_surrounding("新的", 2);
         assert_eq!(c.text(), "新的");
+    }
+
+    #[test]
+    fn byte_cursor_rounds_down_and_clamps_to_the_text() {
+        let mut c = ContextBuffer::new(2);
+        assert!(c.set_surrounding_bytes("甲乙丙", 4));
+        assert_eq!((c.text(), c.right()), ("甲", "乙丙"));
+        assert!(!c.set_surrounding("甲乙丙", 1));
+        assert!(c.set_surrounding_bytes("甲乙丙", usize::MAX));
+        assert_eq!((c.text(), c.right()), ("乙丙", ""));
     }
 }

@@ -1,6 +1,9 @@
 use super::*;
 use std::sync::OnceLock;
 
+const LEARN_MIN_CHARS: usize = 2;
+const LEARN_MAX_CHARS: usize = 6;
+
 #[derive(Debug, Clone)]
 pub(super) struct Override {
     pub(super) text: String,
@@ -79,6 +82,7 @@ pub(super) struct CtxState {
     pub(super) job_alts: Vec<Option<Vec<WordEdit>>>,
     pub(super) refined: u8,
     pub(super) decoder: Decoder,
+    pub(super) segment_cache: SegmentCache,
     pub(super) last_used: u64,
 }
 
@@ -93,11 +97,20 @@ impl CtxState {
         self.preparation.take();
     }
 
-    pub(super) fn invalidate_prediction(&mut self, generation: u64) {
+    pub(super) fn invalidate_model(&mut self, generation: u64) {
         self.cancel_preparation();
         self.generation = generation;
         self.job_alts.clear();
         self.refined = 0;
+    }
+
+    pub(super) fn withdraw_prediction(&mut self, generation: u64) {
+        self.ghost_withdrawn |= self.ghost.is_some() && self.at_end();
+        self.invalidate_prediction(generation);
+    }
+
+    pub(super) fn invalidate_prediction(&mut self, generation: u64) {
+        self.invalidate_model(generation);
         self.ghost = None;
         self.local_ghost = false;
         self.ghost_breaks.clear();
@@ -128,11 +141,8 @@ impl CtxState {
             .filter(|g| g.kind == SegKind::Zh && !g.pending)
             .map(|g| self.seg_text(g))
             .filter(|t| !t.is_empty() && !t.chars().any(|c| c.is_ascii()) && !is_zhuyin_text(t))
+            .map(Cow::into_owned)
             .collect()
-    }
-
-    pub(super) fn learned_words(&self, lex: &dyn Lexicon) -> Vec<(String, String)> {
-        self.learned_words_in(&self.segments, lex)
     }
 
     pub(super) fn learned_words_in(
@@ -212,17 +222,17 @@ impl CtxState {
         self.segments.iter().map(|g| self.seg_text(g)).collect()
     }
 
-    pub(super) fn seg_text(&self, g: &Segment) -> String {
+    pub(super) fn seg_text<'a>(&self, g: &'a Segment) -> Cow<'a, str> {
         if g.locked || g.kind != SegKind::Zh {
-            return g.text.clone();
+            return Cow::Borrowed(&g.text);
         }
         if let [y] = g.syllables.as_slice()
             && g.text == y.to_string()
         {
-            return self.raw[g.raw.clone()].iter().map(|k| k.ch).collect();
+            return Cow::Owned(self.raw[g.raw.clone()].iter().map(|k| k.ch).collect());
         }
         if !g.pending {
-            return g.text.clone();
+            return Cow::Borrowed(&g.text);
         }
         let n = g.syllables.last().map_or(0, |y| y.base().chars().count());
         let tail = g.raw.end.saturating_sub(n).max(g.raw.start);
@@ -232,7 +242,7 @@ impl CtxState {
             .take(g.syllables.len().saturating_sub(1))
             .collect();
         t.extend(self.raw[tail..g.raw.end].iter().map(|k| k.ch));
-        t
+        Cow::Owned(t)
     }
 
     pub(super) fn insert_key(&mut self, key: RawKey) {
@@ -342,7 +352,8 @@ impl CtxState {
             .unwrap_or(parts.len());
         let piece = |text: &[char]| Override {
             text: text.iter().collect(),
-            ..o.clone()
+            locked: o.locked,
+            auto: o.auto,
         };
         let mut out = Vec::new();
         if left > 0 {
@@ -355,20 +366,13 @@ impl CtxState {
     }
 
     pub(super) fn prev_stop(&self) -> usize {
-        self.stops
-            .iter()
-            .rev()
-            .find(|&&p| p < self.cursor)
-            .copied()
-            .unwrap_or(0)
+        let i = self.stops.partition_point(|&p| p < self.cursor);
+        self.stops[..i].last().copied().unwrap_or(0)
     }
 
     pub(super) fn next_stop(&self) -> usize {
-        self.stops
-            .iter()
-            .find(|&&p| p > self.cursor)
-            .copied()
-            .unwrap_or(self.raw.len())
+        let i = self.stops.partition_point(|&p| p <= self.cursor);
+        self.stops.get(i).copied().unwrap_or(self.raw.len())
     }
 
     pub(super) fn locks(&self) -> Vec<Lock> {
@@ -578,24 +582,12 @@ impl CtxState {
         if g.kind != SegKind::Zh || len == g.raw.len() {
             return rel.min(len);
         }
-        let inner = |p: &&usize| **p > g.raw.start && **p < g.raw.end;
-        let done = self
-            .stops
-            .iter()
-            .filter(inner)
-            .filter(|&&p| p <= self.cursor)
-            .count();
-        let in_last = !self.stops.iter().filter(inner).any(|&p| p > self.cursor);
-        let partial = if g.pending && !g.locked && in_last {
-            let from = self
-                .stops
-                .iter()
-                .rev()
-                .find(|&&p| p <= self.cursor)
-                .copied()
-                .unwrap_or(g.raw.start)
-                .max(g.raw.start);
-            self.cursor - from
+        let start = self.stops.partition_point(|&p| p <= g.raw.start);
+        let end = self.stops.partition_point(|&p| p < g.raw.end);
+        let inner = &self.stops[start..end];
+        let done = inner.partition_point(|&p| p <= self.cursor);
+        let partial = if g.pending && !g.locked && done == inner.len() {
+            self.cursor - inner.last().copied().unwrap_or(g.raw.start)
         } else {
             0
         };

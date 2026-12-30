@@ -5,6 +5,8 @@ use crate::syllable::{Syllable, Tone};
 use crate::{LangHint, RawKey};
 
 const EPS: f32 = 1e-6;
+// Contextual typo repair reads up to two more syllables, four keys each.
+const REPAIR_LOOKAHEAD: usize = 2 * 4;
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum SpanKind {
@@ -65,8 +67,8 @@ impl Default for Costs {
 }
 
 impl Costs {
-    fn english(&self, word: &str, chars: usize, all_digit: bool, en: &EnglishLexicon) -> f32 {
-        let n = chars as f32;
+    fn english(&self, word: &str, all_digit: bool, en: &EnglishLexicon) -> f32 {
+        let n = word.len() as f32;
         if all_digit {
             return self.en_number_base + self.en_number_per_char * n;
         }
@@ -85,23 +87,24 @@ struct State {
     prev: usize,
 }
 
+#[derive(Default)]
 struct Lattice {
+    stable: usize,
     best: Vec<Option<State>>,
     back: Vec<Option<SpanKind>>,
 }
 
 impl Lattice {
-    fn new(n: usize) -> Self {
-        let mut best = vec![None; n + 1];
-        best[0] = Some(State {
+    fn reset_suffix(&mut self, n: usize) {
+        self.best.truncate(self.stable + 1);
+        self.back.truncate(self.stable + 1);
+        self.best.resize(n + 1, None);
+        self.back.resize(n + 1, None);
+        self.best[0] = Some(State {
             cost: 0.0,
             count: 0,
             prev: 0,
         });
-        Lattice {
-            best,
-            back: vec![None; n + 1],
-        }
     }
 
     fn relax(
@@ -112,6 +115,9 @@ impl Lattice {
         cost: f32,
         kind: impl FnOnce() -> SpanKind,
     ) {
+        if end <= self.stable {
+            return;
+        }
         let cand = State {
             cost: base.cost + cost,
             count: base.count + 1,
@@ -123,11 +129,17 @@ impl Lattice {
         }
     }
 
-    fn backtrack(mut self, n: usize) -> Vec<Span> {
+    fn backtrack(&mut self, n: usize) -> Vec<Span> {
         let mut out = Vec::new();
         let mut pos = n;
         while pos > 0 {
-            let (Some(s), Some(kind)) = (self.best[pos], self.back[pos].take()) else {
+            // The next edit will always rebuild the lookahead suffix.
+            let kind = if pos > n.saturating_sub(REPAIR_LOOKAHEAD) {
+                self.back[pos].take()
+            } else {
+                self.back[pos].clone()
+            };
+            let (Some(s), Some(kind)) = (self.best[pos], kind) else {
                 debug_assert!(false, "位置 {pos} 不可達");
                 break;
             };
@@ -190,6 +202,7 @@ fn english_neighbour(
 }
 
 const MAX_TYPO_KEYS: usize = 4;
+type Repair = (usize, Syllable, f32);
 
 fn typo_fix(
     raw: &[RawKey],
@@ -211,7 +224,7 @@ fn typo_fixes(
     zh: &dyn Lexicon,
     en: &EnglishLexicon,
     contextual_only: bool,
-) -> Vec<(usize, Syllable, f32)> {
+) -> Vec<Repair> {
     if !contextual_only
         && i > 0
         && raw[i - 1].ch.is_ascii_alphabetic()
@@ -239,52 +252,58 @@ fn typo_fixes(
     if parse_syllable(raw, i, km).is_some_and(|(e, _)| e == end) {
         return Vec::new();
     }
-    let typed: Vec<char> = raw[i..i + len].iter().map(|k| k.ch).collect();
-    if (!contextual_only || tone.ch == ' ') && en.contains(&typed.iter().collect::<String>()) {
+    let mut keys = Vec::with_capacity(MAX_TYPO_KEYS + 1);
+    keys.extend(raw[i..end].iter().map(|k| RawKey::new(k.ch)));
+    if (!contextual_only || tone.ch == ' ')
+        && en.contains(&keys[..len].iter().map(|k| k.ch).collect::<String>())
+    {
         return Vec::new();
     }
-    let mut edits = Vec::new();
+
+    // Score each edit in place, keeping the tone at the end and preserving tie order.
+    let mut repairs = Vec::new();
+    let mut score = |keys: &[RawKey], edit: f32| {
+        if let Some((e, syl)) = parse_syllable(keys, 0, km)
+            && e == keys.len()
+            && !syl.is_pending()
+            && let Some(best) = zh.lookup(&[syl]).first()
+        {
+            repairs.push((end, syl, edit + best.cost));
+        }
+    };
     for p in 0..len {
         if !contextual_only {
-            for c in km.neighbours(typed[p]).into_iter().filter(|&c| sound(c)) {
-                let mut v = typed.clone();
-                v[p] = c;
-                edits.push((v, 1.0));
+            let original = keys[p];
+            for c in km.neighbours(original.ch).into_iter().filter(|&c| sound(c)) {
+                keys[p].ch = c;
+                score(&keys, 1.0);
             }
+            keys[p] = original;
             if len > 1 {
-                let mut v = typed.clone();
-                v.remove(p);
-                edits.push((v, 1.0));
+                keys.remove(p);
+                score(&keys, 1.0);
+                keys.insert(p, original);
             }
         }
         if p + 1 < len {
-            let mut v = typed.clone();
-            v.swap(p, p + 1);
-            edits.push((v, 0.5));
+            keys.swap(p, p + 1);
+            score(&keys, 0.5);
+            keys.swap(p, p + 1);
         }
     }
     if len < MAX_TYPO_KEYS - 1 {
+        let mut sounds = km.keys();
+        sounds.retain(|&c| sound(c));
         for p in 0..=len {
-            for c in km.keys().into_iter().filter(|&c| sound(c)) {
-                let mut v = typed.clone();
-                v.insert(p, c);
-                edits.push((v, 1.0));
+            keys.insert(p, RawKey::new(' '));
+            for &c in &sounds {
+                keys[p].ch = c;
+                score(&keys, 1.0);
             }
+            keys.remove(p);
         }
     }
-    edits
-        .into_iter()
-        .filter_map(|(mut keys, edit)| {
-            keys.push(tone.ch);
-            let fixed: Vec<RawKey> = keys.iter().map(|&ch| RawKey::new(ch)).collect();
-            let (e, syl) = parse_syllable(&fixed, 0, km)?;
-            if e != fixed.len() || syl.is_pending() {
-                return None;
-            }
-            let best = zh.lookup(&[syl]).first()?.cost;
-            Some((end, syl, edit + best))
-        })
-        .collect()
+    repairs
 }
 
 // Only exact, reasonably common readings can support an automatic repair.
@@ -303,10 +322,9 @@ fn contextual_typo(
     i: usize,
     km: &dyn Keymap,
     zh: &dyn Lexicon,
-    en: &EnglishLexicon,
     lat: &Lattice,
+    repairs: &[Repair],
 ) -> Option<(usize, Syllable)> {
-    let repairs = typo_fixes(raw, i, km, zh, en, true);
     let &(end, _, _) = repairs.first()?;
 
     let previous = |pos: usize| match (lat.best.get(pos).copied().flatten(), lat.back.get(pos)) {
@@ -336,7 +354,8 @@ fn contextual_typo(
     }
 
     repairs
-        .into_iter()
+        .iter()
+        .copied()
         .filter_map(|(_, fixed, edit_cost)| {
             let word = |reading: &[Syllable]| context_word_cost(zh, reading);
             let left_pair = left
@@ -555,174 +574,293 @@ pub fn segment(
     en: &EnglishLexicon,
     costs: &Costs,
 ) -> Vec<Span> {
-    segment_with_pins(raw, km, zh, en, costs, std::iter::empty())
+    SegmentCache::default().solve(raw, km, zh, en, costs, std::iter::empty())
 }
 
-pub(crate) fn segment_with_pins<'a>(
-    raw: &[RawKey],
-    km: &dyn Keymap,
-    zh: &dyn Lexicon,
-    en: &EnglishLexicon,
-    costs: &Costs,
-    pins: impl Iterator<Item = &'a Span>,
-) -> Vec<Span> {
-    let mut pins = pins.peekable();
-    let n = raw.len();
-    let mut lat = Lattice::new(n);
-    let mut toned = Vec::new();
+struct Analysis {
+    key: RawKey,
+    parsed: Option<(usize, Syllable)>,
+    repairs: Vec<Repair>,
+}
 
-    for i in 0..n {
-        let Some(base) = lat.best[i] else {
-            continue;
+impl Analysis {
+    fn new(
+        raw: &[RawKey],
+        i: usize,
+        km: &dyn Keymap,
+        zh: &dyn Lexicon,
+        en: &EnglishLexicon,
+    ) -> Self {
+        let key = raw[i];
+        let parsed = parse_syllable(raw, i, km);
+        let repairs = if key.hint != LangHint::En && parsed.is_none() {
+            typo_fixes(raw, i, km, zh, en, true)
+        } else {
+            Vec::new()
         };
-        if let Some(pin) = pins.peek()
-            && pin.start == i
-        {
-            lat.relax(base, i, pin.end, 0.0, || pin.kind.clone());
-            pins.next();
-            continue;
-        }
-        let raw = &raw[..pins.peek().map_or(n, |pin| pin.start)];
-        let k = raw[i];
-
-        if k.hint != LangHint::En
-            && let Some((end, syl)) = parse_syllable(raw, i, km)
-        {
-            let cost = if syl.is_pending() {
-                costs.zh_pending
-            } else if zh.is_common_syllable(&syl)
-                && !english_neighbour(raw, km, zh, en, &lat.back[i], end)
-            {
-                costs.zh_common
-            } else {
-                costs.zh_syllable
-            };
-            lat.relax(base, i, end, cost, || SpanKind::Zhuyin(syl));
-        } else if k.hint != LangHint::En
-            && !matches!(&lat.back[i], Some(SpanKind::English(w)) if w.chars().any(char::is_alphabetic))
-            && let Some((end, syl)) = missing_first_tone(raw, i, km, zh, en)
-        {
-            lat.relax(base, i, end, costs.zh_pending + costs.space, || {
-                SpanKind::Zhuyin(syl)
-            });
-        }
-
-        if k.hint != LangHint::En
-            && let Some((end, syl)) = contextual_typo(raw, i, km, zh, en, &lat).or_else(|| {
-                costs
-                    .typo_fix
-                    .then(|| typo_fix(raw, i, km, zh, en))
-                    .flatten()
-            })
-        {
-            lat.relax(base, i, end, costs.zh_typo, || SpanKind::Zhuyin(syl));
-        }
-
-        if k.ch == ' ' {
-            lat.relax(base, i, i + 1, costs.space, || {
-                SpanKind::English(" ".into())
-            });
-            continue;
-        }
-
-        if !k.ch.is_ascii() {
-            let shown = match k.hint {
-                LangHint::En => punct::halfwidth(k.ch).unwrap_or(k.ch),
-                _ => k.ch,
-            };
-            lat.relax(base, i, i + 1, costs.punct, || {
-                SpanKind::English(shown.to_string())
-            });
-            continue;
-        }
-
-        if k.hint == LangHint::Zh {
-            lat.relax(base, i, i + 1, costs.zh_unmapped, || {
-                SpanKind::English(k.ch.to_string())
-            });
-            continue;
-        }
-
-        let glue = match &lat.back[i] {
-            Some(SpanKind::English(w)) if w.ends_with(|c: char| c.is_ascii_alphanumeric()) => {
-                costs.en_glue
-            }
-            _ => 0.0,
-        };
-        if k.ch.is_ascii_digit() {
-            let limit = i
-                .saturating_add(costs.max_en_word)
-                .saturating_add(1)
-                .min(raw.len());
-            toned_reach(raw, i, limit, km, &mut toned);
-        }
-        let whole_token = i == 0
-            || raw[i - 1].ch == ' '
-            || !raw[i - 1].ch.is_ascii()
-            || raw[i - 1].hint == LangHint::Zh;
-        let mut word = String::new();
-        let mut chars = 0usize;
-        let mut all_digit = true;
-        for j in i..raw.len() {
-            let kj = raw[j];
-            if kj.ch == ' '
-                || !kj.ch.is_ascii()
-                || kj.hint == LangHint::Zh
-                || chars == costs.max_en_word
-            {
-                break;
-            }
-            word.push(kj.ch);
-            chars += 1;
-            all_digit &= kj.ch.is_ascii_digit();
-            let space_next = raw
-                .get(j + 1)
-                .is_some_and(|nx| nx.ch == ' ' && nx.hint != LangHint::Zh);
-            let zhuyin = if all_digit && (toned[j + 1 - i] || (space_next && toned[j + 2 - i])) {
-                costs.zhuyin_number
-            } else {
-                0.0
-            };
-            let cut = if all_digit
-                && raw.get(j + 1).is_some_and(|nx| {
-                    nx.hint != LangHint::En
-                        && (nx.ch.is_ascii_digit()
-                            || matches!(
-                                km.map(nx.ch),
-                                Some(
-                                    ZhuyinKey::Medial(_) | ZhuyinKey::Rime(_) | ZhuyinKey::Tone(_)
-                                )
-                            ))
-                }) {
-                costs.zhuyin_number
-            } else {
-                0.0
-            };
-            let at_boundary = space_next
-                || raw
-                    .get(j + 1)
-                    .is_none_or(|next| !next.ch.is_ascii() || next.hint == LangHint::Zh);
-            let cost = if whole_token
-                && at_boundary
-                && structured_ascii(&word, k.ch.is_ascii_digit() && toned[j + 1 - i])
-            {
-                costs.en_number_base
-            } else {
-                costs.english(&word, chars, all_digit, en) + glue + zhuyin + cut
-            };
-
-            lat.relax(base, i, j + 1, cost, || SpanKind::English(word.clone()));
-
-            if space_next {
-                let spaced = if all_digit { cost + costs.space } else { cost };
-                lat.relax(base, i, j + 2, spaced, || {
-                    SpanKind::English(format!("{word} "))
-                });
-            }
+        Self {
+            key,
+            parsed,
+            repairs,
         }
     }
+}
 
-    lat.backtrack(n)
+#[derive(Default)]
+pub(crate) struct SegmentCache {
+    rows: Vec<Analysis>,
+    lattice: Lattice,
+    typo_fix: bool,
+}
+
+impl SegmentCache {
+    pub(crate) fn clear(&mut self) {
+        self.rows.clear();
+        self.lattice.best.clear();
+        self.lattice.back.clear();
+        self.lattice.stable = 0;
+    }
+
+    // Local analysis reads at most four sound keys and a tone. Keep only
+    // windows wholly inside the unchanged prefix. A pin cuts the input short,
+    // so use the uncached path whenever the user has pinned a selection.
+    pub(crate) fn segment<'a>(
+        &mut self,
+        raw: &[RawKey],
+        km: &dyn Keymap,
+        zh: &dyn Lexicon,
+        en: &EnglishLexicon,
+        costs: &Costs,
+        pins: impl Iterator<Item = &'a Span>,
+    ) -> Vec<Span> {
+        let mut pins = pins.peekable();
+        if pins.peek().is_some() {
+            self.clear();
+        } else {
+            let shared = self
+                .rows
+                .iter()
+                .zip(raw)
+                .take_while(|(row, key)| row.key == **key)
+                .count();
+            // English neighbour scoring can also see the entire trailing word.
+            let letters = raw[..shared]
+                .iter()
+                .rev()
+                .take_while(|k| k.ch.is_ascii_alphabetic() || k.ch == '\'')
+                .count();
+            self.lattice.stable = if self.typo_fix != costs.typo_fix {
+                0
+            } else {
+                shared.saturating_sub(REPAIR_LOOKAHEAD.max(letters + 1))
+            };
+            self.typo_fix = costs.typo_fix;
+            // A tone terminates both parsing and typo search. Nothing before
+            // that boundary can depend on newly typed keys.
+            let mut keep = shared;
+            if shared != raw.len() || shared != self.rows.len() {
+                while keep > shared.saturating_sub(MAX_TYPO_KEYS) {
+                    if matches!(km.map(raw[keep - 1].ch), Some(ZhuyinKey::Tone(_))) {
+                        break;
+                    }
+                    keep -= 1;
+                }
+            }
+            self.rows.truncate(keep);
+            self.rows.reserve(raw.len() - keep);
+            for i in keep..raw.len() {
+                self.rows.push(Analysis::new(raw, i, km, zh, en));
+            }
+        }
+        self.solve(raw, km, zh, en, costs, pins)
+    }
+
+    fn solve<'a>(
+        &mut self,
+        raw: &[RawKey],
+        km: &dyn Keymap,
+        zh: &dyn Lexicon,
+        en: &EnglishLexicon,
+        costs: &Costs,
+        pins: impl Iterator<Item = &'a Span>,
+    ) -> Vec<Span> {
+        let mut pins = pins.peekable();
+        let n = raw.len();
+        let lat = &mut self.lattice;
+        let rows = &self.rows;
+        lat.reset_suffix(n);
+        let mut toned = Vec::new();
+        let mut word = String::new();
+
+        // Replay all edges crossing the frozen prefix, including a trailing space.
+        let start = lat
+            .stable
+            .saturating_sub(costs.max_en_word.max(MAX_TYPO_KEYS));
+        for i in start..n {
+            let Some(base) = lat.best[i] else {
+                continue;
+            };
+            if let Some(pin) = pins.peek()
+                && pin.start == i
+            {
+                lat.relax(base, i, pin.end, 0.0, || pin.kind.clone());
+                pins.next();
+                continue;
+            }
+            let raw = &raw[..pins.peek().map_or(n, |pin| pin.start)];
+            let k = raw[i];
+
+            if i + MAX_TYPO_KEYS >= lat.stable {
+                let uncached;
+                let row = if let Some(row) = rows.get(i) {
+                    row
+                } else {
+                    uncached = Analysis::new(raw, i, km, zh, en);
+                    &uncached
+                };
+                if let Some((end, syl)) = row.parsed {
+                    let cost = if syl.is_pending() {
+                        costs.zh_pending
+                    } else if zh.is_common_syllable(&syl)
+                        && !english_neighbour(raw, km, zh, en, &lat.back[i], end)
+                    {
+                        costs.zh_common
+                    } else {
+                        costs.zh_syllable
+                    };
+                    lat.relax(base, i, end, cost, || SpanKind::Zhuyin(syl));
+                } else if k.hint != LangHint::En
+                    && !matches!(&lat.back[i], Some(SpanKind::English(w)) if w.chars().any(char::is_alphabetic))
+                    && let Some((end, syl)) = missing_first_tone(raw, i, km, zh, en)
+                {
+                    lat.relax(base, i, end, costs.zh_pending + costs.space, || {
+                        SpanKind::Zhuyin(syl)
+                    });
+                }
+
+                if k.hint != LangHint::En
+                    && row.parsed.is_none()
+                    && let Some((end, syl)) = contextual_typo(raw, i, km, zh, lat, &row.repairs)
+                        .or_else(|| {
+                            costs
+                                .typo_fix
+                                .then(|| typo_fix(raw, i, km, zh, en))
+                                .flatten()
+                        })
+                {
+                    lat.relax(base, i, end, costs.zh_typo, || SpanKind::Zhuyin(syl));
+                }
+            }
+            if k.ch == ' ' {
+                lat.relax(base, i, i + 1, costs.space, || {
+                    SpanKind::English(" ".into())
+                });
+                continue;
+            }
+
+            if !k.ch.is_ascii() {
+                let shown = match k.hint {
+                    LangHint::En => punct::halfwidth(k.ch).unwrap_or(k.ch),
+                    _ => k.ch,
+                };
+                lat.relax(base, i, i + 1, costs.punct, || {
+                    SpanKind::English(shown.to_string())
+                });
+                continue;
+            }
+
+            if k.hint == LangHint::Zh {
+                lat.relax(base, i, i + 1, costs.zh_unmapped, || {
+                    SpanKind::English(k.ch.to_string())
+                });
+                continue;
+            }
+
+            let glue = match &lat.back[i] {
+                Some(SpanKind::English(w)) if w.ends_with(|c: char| c.is_ascii_alphanumeric()) => {
+                    costs.en_glue
+                }
+                _ => 0.0,
+            };
+            if k.ch.is_ascii_digit() {
+                let limit = i
+                    .saturating_add(costs.max_en_word)
+                    .saturating_add(1)
+                    .min(raw.len());
+                toned_reach(raw, i, limit, km, &mut toned);
+            }
+            let whole_token = i == 0
+                || raw[i - 1].ch == ' '
+                || !raw[i - 1].ch.is_ascii()
+                || raw[i - 1].hint == LangHint::Zh;
+            word.clear();
+            let mut all_digit = true;
+            for j in i..raw.len() {
+                let kj = raw[j];
+                if kj.ch == ' '
+                    || !kj.ch.is_ascii()
+                    || kj.hint == LangHint::Zh
+                    || word.len() == costs.max_en_word
+                {
+                    break;
+                }
+                word.push(kj.ch);
+                all_digit &= kj.ch.is_ascii_digit();
+                let space_next = raw
+                    .get(j + 1)
+                    .is_some_and(|nx| nx.ch == ' ' && nx.hint != LangHint::Zh);
+                if j + 1 + usize::from(space_next) <= lat.stable {
+                    continue;
+                }
+                let zhuyin = if all_digit && (toned[j + 1 - i] || (space_next && toned[j + 2 - i]))
+                {
+                    costs.zhuyin_number
+                } else {
+                    0.0
+                };
+                let cut = if all_digit
+                    && raw.get(j + 1).is_some_and(|nx| {
+                        nx.hint != LangHint::En
+                            && (nx.ch.is_ascii_digit()
+                                || matches!(
+                                    km.map(nx.ch),
+                                    Some(
+                                        ZhuyinKey::Medial(_)
+                                            | ZhuyinKey::Rime(_)
+                                            | ZhuyinKey::Tone(_)
+                                    )
+                                ))
+                    }) {
+                    costs.zhuyin_number
+                } else {
+                    0.0
+                };
+                let at_boundary = space_next
+                    || raw
+                        .get(j + 1)
+                        .is_none_or(|next| !next.ch.is_ascii() || next.hint == LangHint::Zh);
+                let cost = if whole_token
+                    && at_boundary
+                    && structured_ascii(&word, k.ch.is_ascii_digit() && toned[j + 1 - i])
+                {
+                    costs.en_number_base
+                } else {
+                    costs.english(&word, all_digit, en) + glue + zhuyin + cut
+                };
+
+                lat.relax(base, i, j + 1, cost, || SpanKind::English(word.clone()));
+
+                if space_next {
+                    let spaced = if all_digit { cost + costs.space } else { cost };
+                    lat.relax(base, i, j + 2, spaced, || {
+                        SpanKind::English(format!("{word} "))
+                    });
+                }
+            }
+        }
+
+        lat.backtrack(n)
+    }
 }
 
 #[cfg(test)]

@@ -76,6 +76,8 @@ The package holds the daemon, the fcitx5 addon, the manager, the systemd user se
 
 Needs Rust (stable), CMake, clang, fcitx5 development files, Qt 6.5+ (Qt Quick Controls and Qt SVG, for the manager only) and Python 3.
 
+Run Cargo from the repository root so it picks up the CPU settings in `.cargo/config.toml`. If you built the model backend before 1.12.0, run `cargo clean -p llama-cpp-sys-2` once to discard cached CPU flags. For a build used only on this machine, you can set `RUSTFLAGS="-C target-cpu=native"`.
+
 ```sh
 cargo build --release --locked -p ime-daemon --features llama
 sudo install -Dm755 target/release/chengyi-ime-daemon /usr/bin/chengyi-ime-daemon
