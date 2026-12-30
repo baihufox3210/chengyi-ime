@@ -32,6 +32,7 @@ add_custom_target(ime_client_ffi_manager ALL
 
 qt_add_executable(chengyi-ime-manager src/main.cpp src/backend.cpp src/backend.h src/session.cpp src/session.h
   src/models.cpp src/models.h src/modeldownloadtask.cpp src/modeldownloadtask.h src/inputsettings.cpp)
+qt_add_resources(chengyi-ime-manager "updater" PREFIX "/" FILES update.sh)
 add_dependencies(chengyi-ime-manager ime_client_ffi_manager)
 target_include_directories(chengyi-ime-manager PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src" "${REPO_ROOT}/shells/fcitx5/src")
 target_compile_options(chengyi-ime-manager PRIVATE -Wall -Wextra)
@@ -75,6 +76,7 @@ install(FILES chengyi-ime-manager.desktop DESTINATION "${CMAKE_INSTALL_DATADIR}/
 
 if(BUILD_TESTING)
   enable_testing()
+  add_test(NAME updater COMMAND bash "${CMAKE_CURRENT_SOURCE_DIR}/tests/update.sh" "${CMAKE_CURRENT_SOURCE_DIR}/update.sh")
   add_executable(test-admin tests/admin.cpp)
   add_dependencies(test-admin ime_client_ffi_manager)
   target_include_directories(test-admin PRIVATE src "${REPO_ROOT}/shells/fcitx5/src")

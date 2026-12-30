@@ -21,6 +21,13 @@ ApplicationWindow {
     color: Theme.bg
     font.pixelSize: Theme.sizeBody
 
+    onClosing: close => {
+        if (backend.updating) {
+            close.accepted = false
+            toast("更新進行中，請稍候再關閉視窗。")
+        }
+    }
+
     readonly property string themeMode: Theme.mode
     onThemeModeChanged: backend.applyColorScheme(themeMode)
     Component.onCompleted: {

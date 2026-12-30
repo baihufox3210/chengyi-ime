@@ -320,6 +320,27 @@ Item {
                     }
                 }
             }
+            Card {
+                Layout.fillWidth: true
+                implicitHeight: software.implicitHeight + 2 * Theme.pad
+                RowLayout {
+                    id: software
+                    anchors.fill: parent
+                    anchors.margins: Theme.pad
+                    spacing: 16
+                    SettingLabel {
+                        title: "澄意注音更新"
+                        description: root.backend.updateStatus ||
+                            "檢查並下載 GitHub 正式版。授權 pacman 安裝後會重啟背景服務，請先完成輸入。"
+                    }
+                    Btn {
+                        text: root.backend.updating ? "更新中…" : "一鍵更新"
+                        tone: "primary"
+                        enabled: !root.backend.updating && !root.backend.busy
+                        onClicked: root.backend.updateSoftware()
+                    }
+                }
+            }
         }
     }
 

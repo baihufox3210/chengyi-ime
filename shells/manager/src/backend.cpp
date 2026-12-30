@@ -6,6 +6,7 @@
 #include <QDBusVariant>
 #include <QDesktopServices>
 #include <QDir>
+#include <QFile>
 #include <QGuiApplication>
 #include <QStandardPaths>
 #include <QStyleHints>
@@ -39,7 +40,22 @@ void collectPlugin(void *user, const char *name, const char *description, uint32
 }
 
 Backend::Backend(const char *endpoint, QObject *parent)
-    : QObject(parent), wordsChannel_(endpoint), pluginsChannel_(endpoint) {}
+    : QObject(parent), wordsChannel_(endpoint), pluginsChannel_(endpoint) {
+    connect(&updater_, &QProcess::stateChanged, this, &Backend::updateChanged);
+    connect(&updater_, &QProcess::readyReadStandardOutput, this, [this] {
+        while (updater_.canReadLine()) {
+            updateStatus_ = QString::fromUtf8(updater_.readLine()).trimmed();
+        }
+        emit updateChanged();
+    });
+    connect(&updater_, &QProcess::errorOccurred, this, [this] {
+        updateStatus_ = QStringLiteral("更新程式無法啟動或意外中止。");
+        emit updateChanged();
+    });
+    connect(&updater_, &QProcess::finished, this, [this](int code, QProcess::ExitStatus) {
+        if (code != 0) emit failed(updateStatus_);
+    });
+}
 
 bool Backend::refreshInputSettings() {
     const auto error = loadInputSettings(inputSettingsPath(), inputSettings_);
@@ -190,6 +206,22 @@ void Backend::forgetWord(const QString &text) {
 
 void Backend::forgetLearned() {
     updateWords(ime_admin_forget_learned, [this] { emit notice(QStringLiteral("已清除所有已學到的詞")); });
+}
+
+void Backend::updateSoftware() {
+    if (updating()) return;
+    QFile script(QStringLiteral(":/update.sh"));
+    if (!script.open(QIODevice::ReadOnly)) {
+        emit failed(QStringLiteral("無法讀取更新程式"));
+        return;
+    }
+    auto env = QProcessEnvironment::systemEnvironment();
+    env.insert("PATH", "/usr/bin");
+    env.remove("BASH_ENV");
+    updater_.setProcessEnvironment(env);
+    updater_.setStandardErrorFile(QProcess::nullDevice());
+    updateStatus_ = QStringLiteral("正在檢查 GitHub 正式版…");
+    updater_.start("/usr/bin/bash", {"-c", QString::fromUtf8(script.readAll())});
 }
 
 void Backend::clearActivity() {

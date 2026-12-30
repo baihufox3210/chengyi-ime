@@ -1,6 +1,7 @@
 #pragma once
 
 #include <QObject>
+#include <QProcess>
 #include <QString>
 #include <QVariantList>
 #include <QtQml/qqmlregistration.h>
@@ -36,6 +37,8 @@ class Backend : public QObject {
     Q_PROPERTY(int maxGhostChars READ maxGhostChars CONSTANT)
     Q_PROPERTY(int pageSize READ pageSize NOTIFY inputSettingsChanged)
     Q_PROPERTY(int maxPageSize READ maxPageSize CONSTANT)
+    Q_PROPERTY(bool updating READ updating NOTIFY updateChanged)
+    Q_PROPERTY(QString updateStatus READ updateStatus NOTIFY updateChanged)
     Q_PROPERTY(bool history READ history NOTIFY inputSettingsChanged)
 
 public:
@@ -66,6 +69,9 @@ public:
     int maxPageSize() const { return InputSettings::maxPageSize; }
     bool history() const { return inputSettings_.history; }
 
+    bool updating() const { return updater_.state() != QProcess::NotRunning; }
+    QString updateStatus() const { return updateStatus_; }
+    Q_INVOKABLE void updateSoftware();
     Q_INVOKABLE void refresh();
     Q_INVOKABLE void refreshPlugins();
     Q_INVOKABLE void openPluginFolder();
@@ -82,6 +88,7 @@ public:
                                        int gpuLayers, int ghostChars, int pageSize, bool history);
 
 signals:
+    void updateChanged();
     void busyChanged();
     void wordAdded(const QString &zhuyin, const QString &text);
     void notice(const QString &message);
@@ -93,6 +100,8 @@ signals:
 private:
     void updateWords(std::function<int(ImeClient *)> operation, std::function<void()> onSuccess);
 
+    QProcess updater_;
+    QString updateStatus_;
     AdminChannel wordsChannel_;
     AdminChannel pluginsChannel_;
     QVariantList words_;
