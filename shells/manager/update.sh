@@ -45,8 +45,9 @@ echo "即將安裝 $tag，請在系統授權視窗確認。"
 pkexec /usr/bin/pacman -U --needed --noconfirm "$work/$asset" >/dev/null ||
     fail '授權已取消或安裝失敗，請檢查系統授權與套件管理器。'
 [[ $(pacman -Q chengyi-ime) == "$package" ]] || fail '無法確認安裝結果，請檢查套件版本。'
-if systemctl --user daemon-reload && systemctl --user restart chengyi-ime-daemon; then
-    echo "已安裝 $tag。請重新開啟管理工具，並重新登入以載入新版 Fcitx 元件。"
+echo "正在重新載入輸入法。"
+if reload_error=$(bash /usr/lib/chengyi-ime/reload-session); then
+    echo "已安裝 $tag，輸入法已重新載入。請重新開啟管理工具。"
 else
-    echo "已安裝 $tag，背景服務未能重啟。請登出再登入。"
+    fail "已安裝 $tag。${reload_error:-無法重新載入輸入法。}"
 fi

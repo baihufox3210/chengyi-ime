@@ -6,10 +6,10 @@ post_install() {
 ==> 可在應用程式選單搜尋「澄意注音」開啟個人詞庫管理視窗
 ==> 符號／表情選擇器的格狀介面預設啟用（已內含修改過的 Classic UI）。
     環境設定在 /usr/lib/environment.d 與 /etc/profile.d；./install.sh 會立即套用，
-    否則需「登出再登入」。
+    手動安裝後也可執行 /usr/lib/chengyi-ime/reload-session 套用。
 EOF
 }
 
 post_upgrade() {
-  echo '==> 重新啟動 daemon：systemctl --user restart chengyi-ime-daemon'
+  echo '==> 請在桌面工作階段執行 /usr/lib/chengyi-ime/reload-session 套用更新'
 }

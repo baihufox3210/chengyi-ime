@@ -42,9 +42,16 @@ pkexec() {
     [[ $scenario != cancel ]] || return 126
     echo 2.0.0-1 > "$dir/version"
 }
-systemctl() { echo "$*" >> "$dir/restarts"; }
+bash() {
+    [[ $1 == /usr/lib/chengyi-ime/reload-session ]] || return 1
+    touch "$dir/restarts"
+    if [[ $scenario == reload_failed ]]; then
+        echo 'Fcitx5 未能重新載入'
+        return 1
+    fi
+}
 
-for scenario in offline invalid current newer corrupt mismatch cancel success; do
+for scenario in offline invalid current newer corrupt mismatch cancel success reload_failed; do
     rm -f "$dir"/{download,auth,restarts}
     tag_fixture=v2.0.0
     echo 1.8.0-1 > "$dir/version"
@@ -58,10 +65,11 @@ for scenario in offline invalid current newer corrupt mismatch cancel success; d
     (source "$script") || status=$?
     case "$scenario" in
         current|newer) [[ $status == 0 && ! -f $dir/download ]] ;;
-        success) [[ $status == 0 && -f $dir/auth ]] && grep -q 'restart chengyi-ime-daemon' "$dir/restarts" || exit 1 ;;
+        success) [[ $status == 0 && -f $dir/auth ]] && [[ -f $dir/restarts ]] || exit 1 ;;
+        reload_failed) [[ $status != 0 && -f $dir/restarts && $(cat "$dir/version") == 2.0.0-1 ]] ;;
         cancel) [[ $status != 0 && -f $dir/auth ]] ;;
         *) [[ $status != 0 && ! -f $dir/auth ]] ;;
     esac
-    if [[ $scenario != success ]]; then [[ ! -f $dir/restarts ]]; fi
+    if [[ $scenario != success && $scenario != reload_failed ]]; then [[ ! -f $dir/restarts ]]; fi
     if [[ -f $dir/download ]]; then [[ ! -d $(cat "$dir/download") ]]; fi
 done

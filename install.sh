@@ -30,6 +30,15 @@ else
 fi
 sudo pacman -U --noconfirm "$pkg"
 
+# Keep compatibility with release packages that predate the session helper.
+if [[ -x /usr/lib/chengyi-ime/reload-session ]]; then
+  systemctl --user daemon-reload
+  systemctl --user enable chengyi-ime-daemon
+  /usr/lib/chengyi-ime/reload-session
+  echo "完成：已安裝並套用。到 fcitx5-configtool 加入「澄意注音」即可使用。"
+  exit 0
+fi
+
 # Same variables as /usr/lib/environment.d/50-chengyi-ime.conf, applied now.
 export FCITX_ADDON_DIRS=/usr/lib/chengyi-ime/fcitx5:/usr/lib/fcitx5
 export CHENGYI_SYMBOL_GRID=1

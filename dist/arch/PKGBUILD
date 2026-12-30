@@ -147,6 +147,7 @@ package() {
   install -Dm755 "$srcdir/target/release/chengyi-ime-daemon" "$pkgdir/usr/bin/chengyi-ime-daemon"
   DESTDIR="$pkgdir" cmake --install "$srcdir/build-fcitx5"
   DESTDIR="$pkgdir" cmake --install "$srcdir/build-manager"
+  install -Dm755 dist/fcitx5/reload-session.sh "$pkgdir/usr/lib/chengyi-ime/reload-session"
   install -Dm644 dist/systemd/chengyi-ime-daemon.service \
     "$pkgdir/usr/lib/systemd/user/chengyi-ime-daemon.service"
   install -Dm644 "$srcdir/lexicon.bin" "$pkgdir/usr/share/chengyi-ime/lexicon.bin"
