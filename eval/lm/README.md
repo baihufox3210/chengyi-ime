@@ -41,7 +41,7 @@ eval/lm/run.sh chengyi-lan ~/.local/share/chengyi-ime/models/chengyi-lan-Q4_K_M.
 
 ## 游標右文實驗
 
-管理程式的輸入設定可切換關閉、快速（預設，最多 2 字）或完整（最多 8 字），也可在 `~/.config/chengyi-ime/config` 設定 `right_context = off`、`fast` 或 `full`。設定檔沒有此項時才讀取舊環境變數 `IME_RIGHT_CONTEXT`。Fcitx 5 只在快照有效、沒有選取文字且通過隱私檢查時把右文送至本機服務。右文只參與候選和逐詞驗證的模型評分，不會接到輸出、輸入歷史或續寫提示。句尾沒有右文時仍使用原流程。
+管理程式「設定」頁的「參考後方文字」可切換關閉、快速（預設，最多 2 字）或完整（最多 8 字），也可在 `~/.config/chengyi-ime/config` 設定 `right_context = off`、`fast` 或 `full`。設定檔沒有此項時才讀取舊環境變數 `IME_RIGHT_CONTEXT`。Fcitx 5 只在快照有效、沒有選取文字且通過隱私檢查時把右文送至本機服務。右文只參與候選和逐詞驗證的模型評分，不會接到輸出、輸入歷史或續寫提示。句尾沒有右文時仍使用原流程。
 
 `right.tsv` 是 8 組人工對照題。每組保持按鍵、前文相同，改變右文和正解。下列指令比較實際引擎輸出，需先設定詞庫與 `IME_LLAMA_MODEL`。未全對時評測會回傳 1。
 

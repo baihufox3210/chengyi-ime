@@ -47,7 +47,7 @@ No mode switch. Nothing leaves your computer.</p>
 curl -fsSL https://raw.githubusercontent.com/baihufox3210/chengyi-ime/master/install.sh | bash
 ```
 
-This downloads the latest release package, checks its SHA-256, installs it (sudo is asked only for `pacman -U`), enables the daemon and restarts fcitx5 with the patched Classic UI. No re-login needed. Run it again to upgrade, or choose **首頁 → 一鍵更新** in the manager. The latter requires a pacman installation, curl, polkit and a desktop authentication agent. It checks GitHub for a newer stable version, verifies the package checksum, name and version, then asks for system authorization to install with pacman. The manager can reuse a verified package if authorization or installation fails. After installation it checks that the daemon responds and that Fcitx has loaded the new addon. If that check fails, **重新載入** retries the desktop reload. Reopen the manager to use the new interface.
+This downloads the latest release package, checks its SHA-256, installs it (sudo is asked only for `pacman -U`), enables the daemon and restarts fcitx5 with the patched Classic UI. No re-login needed. Run it again to upgrade, or use the update button at the bottom of the manager's sidebar (**更新 vX.Y.Z**). The latter requires a pacman installation, curl, polkit and a desktop authentication agent. It checks GitHub for a newer stable version, verifies the package checksum, name and version, then asks for system authorization to install with pacman. The manager can reuse a verified package if authorization or installation fails. After installation it checks that the daemon responds and that Fcitx has loaded the new addon. If that check fails, **重新載入輸入法** in the same sidebar area retries the desktop reload. Reopen the manager to use the new interface.
 
 Then add **澄意注音** in `fcitx5-configtool`.
 
@@ -232,7 +232,7 @@ Data files are looked up in `~/.local/share/chengyi-ime/`, then `/usr/share/chen
 - History (`~/.local/share/chengyi-ime/history.log`) is encrypted with ChaCha20-Poly1305. The key is created on first run in `~/.config/chengyi-ime/keys/` (mode 0600).
 - Nothing is recorded in password fields, terminals or password managers. Terminals are also recognised by program name (`data/privacy.txt`), since many do not set fcitx5's terminal flag.
 - **Right context** defaults to fast mode. In eligible fields without a selection, Fcitx can send up to two characters after the cursor to the local daemon for scoring. Full mode allows up to eight. Choose Off in the manager to disable it. This suffix stays out of history and ghost text. See [the evaluation procedure](eval/lm/README.md#游標右文實驗).
-- History is kept for 180 days, except words you add by hand. **輸入設定 → 清除紀錄** removes automatic learning, selection frequencies and word associations while keeping manually added words. **個人詞彙 → 清除全部輸入紀錄** also deletes manually added words. Neither action changes the recording switch.
+- History is kept for 180 days, except words you add by hand. **設定 → 資料 → 清除輸入紀錄** removes automatic learning, selection frequencies and word associations while keeping manually added words. **設定 → 資料 → 清除全部輸入紀錄** also deletes manually added words. Neither action changes the recording switch.
 
 </details>
 
