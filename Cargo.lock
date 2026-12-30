@@ -126,7 +126,7 @@ dependencies = [
 
 [[package]]
 name = "clang-sys"
-version = "1.9.1"
+version = "1.9.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "157a8ba7b480713b56f4c09fd13fc3e0a22a5dfab8097ba61cbc5feef950788a"
 dependencies = [
@@ -274,7 +274,7 @@ dependencies = [
 
 [[package]]
 name = "ime-cli"
-version = "1.9.1"
+version = "1.9.2"
 dependencies = [
  "ime-core",
  "ime-history",
@@ -286,7 +286,7 @@ dependencies = [
 
 [[package]]
 name = "ime-client-ffi"
-version = "1.9.1"
+version = "1.9.2"
 dependencies = [
  "ime-platform",
  "ime-protocol",
@@ -294,7 +294,7 @@ dependencies = [
 
 [[package]]
 name = "ime-core"
-version = "1.9.1"
+version = "1.9.2"
 dependencies = [
  "ime-protocol",
  "rustc-hash",
@@ -302,7 +302,7 @@ dependencies = [
 
 [[package]]
 name = "ime-daemon"
-version = "1.9.1"
+version = "1.9.2"
 dependencies = [
  "ime-core",
  "ime-history",
@@ -315,7 +315,7 @@ dependencies = [
 
 [[package]]
 name = "ime-history"
-version = "1.9.1"
+version = "1.9.2"
 dependencies = [
  "base64",
  "chacha20poly1305",
@@ -328,7 +328,7 @@ dependencies = [
 
 [[package]]
 name = "ime-platform"
-version = "1.9.1"
+version = "1.9.2"
 dependencies = [
  "getrandom 0.3.4",
  "libc",
@@ -337,14 +337,14 @@ dependencies = [
 
 [[package]]
 name = "ime-plugin"
-version = "1.9.1"
+version = "1.9.2"
 dependencies = [
  "ime-core",
 ]
 
 [[package]]
 name = "ime-predictor"
-version = "1.9.1"
+version = "1.9.2"
 dependencies = [
  "ime-core",
  "ime-protocol",
@@ -353,7 +353,7 @@ dependencies = [
 
 [[package]]
 name = "ime-protocol"
-version = "1.9.1"
+version = "1.9.2"
 
 [[package]]
 name = "inout"
