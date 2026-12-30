@@ -2,6 +2,7 @@
 pub struct ContextBuffer {
     committed: String,
     surrounding: Option<String>,
+    right: String,
     max_chars: usize,
 }
 
@@ -29,11 +30,24 @@ impl ContextBuffer {
         let before = &text[..cursor];
         let start = tail_start(before, self.max_chars);
         let effective = &before[start..];
-        let changed = self.text() != effective;
+        let suffix = &text[cursor..];
+        let end = suffix
+            .char_indices()
+            .nth(ime_protocol::RIGHT_CONTEXT_CHARS)
+            .map_or(suffix.len(), |(i, _)| i);
+        let right = &suffix[..end];
+        let changed = self.text() != effective || self.right != right;
+        if self.right != right {
+            right.clone_into(&mut self.right);
+        }
         if changed || self.surrounding.is_none() {
             self.surrounding = Some(effective.to_owned());
         }
         changed
+    }
+
+    pub fn right(&self) -> &str {
+        &self.right
     }
 
     pub fn text(&self) -> &str {
@@ -43,6 +57,7 @@ impl ContextBuffer {
     pub fn clear(&mut self) {
         self.committed.clear();
         self.surrounding = None;
+        self.right.clear();
     }
 }
 

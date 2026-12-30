@@ -3,7 +3,7 @@
 use ime_platform::{paths, transport};
 use ime_protocol::{
     Action, AdminReply, AdminReq, CtxId, Frame, FrameBuf, KeyEvent, ModelInfo, ModelState,
-    NamedKey, ShellMsg, WordInfo,
+    NamedKey, ShellMsg, WordInfo, caps, privacy,
 };
 use std::collections::{HashMap, VecDeque};
 use std::ffi::{CStr, CString, c_char, c_int, c_void};
@@ -525,9 +525,8 @@ pub extern "C" fn ime_surrounding_chars() -> usize {
     ime_protocol::SURROUNDING_CHARS
 }
 
-fn send_surrounding(c: *mut ImeClient, ctx: u64, bytes: &[u8], cursor: usize) -> c_int {
-    // Only the prefix affects decoding. Bound allocation and transmission even
-    // when a client supplies its entire document instead of a text window.
+fn surrounding_window(bytes: &[u8], cursor: usize, include_right: bool) -> (String, u32) {
+    // Bound reads and allocation even when the caller supplies the entire document.
     let mut end = cursor.min(bytes.len());
     while end > 0 && end < bytes.len() && bytes[end] & 0xc0 == 0x80 {
         end -= 1;
@@ -542,8 +541,28 @@ fn send_surrounding(c: *mut ImeClient, ctx: u64, bytes: &[u8], cursor: usize) ->
         .rev()
         .nth(ime_protocol::SURROUNDING_CHARS - 1)
         .map_or(0, |(i, _)| i);
-    let text = prefix[offset..].to_owned();
-    let cursor = text.len() as u32;
+    let mut text = prefix[offset..].to_owned();
+    let wire_cursor = text.len() as u32;
+    if include_right && end == cursor {
+        let mut right_end = end
+            .saturating_add(4 * ime_protocol::RIGHT_CONTEXT_CHARS)
+            .min(bytes.len());
+        while right_end > end && right_end < bytes.len() && bytes[right_end] & 0xc0 == 0x80 {
+            right_end -= 1;
+        }
+        if let Ok(right) = std::str::from_utf8(&bytes[end..right_end]) {
+            let cut = right
+                .char_indices()
+                .nth(ime_protocol::RIGHT_CONTEXT_CHARS)
+                .map_or(right.len(), |(i, _)| i);
+            text.push_str(&right[..cut]);
+        }
+    }
+    (text, wire_cursor)
+}
+
+fn send_surrounding(c: *mut ImeClient, ctx: u64, bytes: &[u8], cursor: usize) -> c_int {
+    let (text, cursor) = surrounding_window(bytes, cursor, false);
     send(c, ctx, ShellMsg::Surrounding { ctx, text, cursor })
 }
 
@@ -583,6 +602,35 @@ pub unsafe extern "C" fn ime_surrounding_n(
             unsafe { std::slice::from_raw_parts(text.cast(), len) }
         };
         send_surrounding(c, ctx, bytes, cursor)
+    })
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn ime_surrounding_with_right_n(
+    c: *mut ImeClient,
+    ctx: u64,
+    text: *const c_char,
+    len: usize,
+    cursor: usize,
+) -> c_int {
+    guard(0, || {
+        let Some(c) = (unsafe { client(c) }) else {
+            return 0;
+        };
+        let Some(focus) = c.contexts.get(&ctx) else {
+            return 0;
+        };
+        let caps = focus.caps | privacy::caps_for(&focus.program);
+        if caps & (caps::PASSWORD | caps::SENSITIVE | caps::TERMINAL) != 0
+            || text.is_null()
+            || len > isize::MAX as usize
+        {
+            return 0;
+        }
+        // The caller supplies len readable bytes for the duration of the call.
+        let bytes = unsafe { std::slice::from_raw_parts(text.cast(), len) };
+        let (text, cursor) = surrounding_window(bytes, cursor, true);
+        c_int::from(c.request(ShellMsg::Surrounding { ctx, text, cursor }, ctx))
     })
 }
 

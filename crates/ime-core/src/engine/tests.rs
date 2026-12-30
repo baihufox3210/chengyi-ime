@@ -3244,3 +3244,33 @@ fn a_lone_interjection_comes_first_until_the_user_prefers_another_word() {
     let boost = [("喝".to_string(), 3.0)].into_iter().collect();
     assert_eq!(typed(plain().with_boost(boost), "").composition(CTX), "喝");
 }
+
+#[test]
+fn changing_only_the_right_context_invalidates_an_inflight_pick() {
+    let mut e = engine_with(LEX_SPLIT, EngineConfig::default());
+    let set = |e: &mut Engine, text: &str| {
+        e.handle(ShellMsg::Surrounding {
+            ctx: CTX,
+            text: text.into(),
+            cursor: 0,
+        });
+    };
+    set(&mut e, "一二三四五六七八九");
+    type_str(&mut e, "su3cl3");
+    let old = last_job(&mut e);
+    assert_eq!(old.right_context, "一二三四五六七八");
+    assert!(old.context.is_empty());
+    set(&mut e, "新");
+    let new = last_job(&mut e);
+    assert_eq!(new.right_context, "新");
+    assert_ne!(new.generation, old.generation);
+    assert!(
+        e.apply_llm(LlmResult {
+            best: Some(1),
+            ..LlmResult::empty(&old)
+        })
+        .is_none()
+    );
+    set(&mut e, "");
+    assert!(last_job(&mut e).right_context.is_empty());
+}

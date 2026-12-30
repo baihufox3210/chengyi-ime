@@ -145,7 +145,10 @@ fn a_long_sentence_comes_back_whole_though_its_start_was_committed_early() {
         cfg: EngineConfig::default(),
     };
     let mut typist = Typist::new(&ime, false).unwrap();
-    assert_eq!(typist.convert(&"su3cl3".repeat(12), ""), "你好".repeat(12));
+    assert_eq!(
+        typist.convert(&"su3cl3".repeat(12), "", ""),
+        "你好".repeat(12)
+    );
 }
 
 #[test]

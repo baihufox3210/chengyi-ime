@@ -1,4 +1,4 @@
-# 依程式名稱保護隱私，由 crates/ime-core/src/privacy.rs 在編譯時嵌入。
+# 依程式名稱保護隱私，由 crates/ime-protocol/src/privacy.rs 在編譯時嵌入。
 # 輸入法回報的程式名稱（例如 org.kde.konsole）只要包含下列任一名稱（不分大小寫），就視為該類型。
 # fcitx5 的終端機旗標要靠程式自己設定，很多終端機沒有設，所以另外用名稱判斷。
 #

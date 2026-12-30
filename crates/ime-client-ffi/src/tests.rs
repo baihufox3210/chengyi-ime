@@ -804,3 +804,70 @@ fn sized_surrounding_handles_nonterminated_utf8_and_embedded_nuls() {
         );
     }
 }
+
+#[test]
+fn opt_in_surrounding_bounds_both_sides_and_preserves_the_byte_cursor() {
+    let d = Dir::new();
+    let ep = d.endpoint();
+    let rx = server(&ep, 1, Box::new(|s, id, _| reply(s, id, true, vec![])));
+    let mut c = client_for(&ep);
+    assert_eq!(unsafe { ime_focus_in(&mut c, 2, c"kate".as_ptr(), 0) }, 1);
+    assert!(matches!(rx.recv().unwrap().1, ShellMsg::FocusIn { .. }));
+    let left = "字".repeat(ime_protocol::SURROUNDING_CHARS);
+    let right = "右😀\0右😀123";
+    assert_eq!(right.chars().count(), ime_protocol::RIGHT_CONTEXT_CHARS);
+    let prefix = "a".repeat(90_000) + &left;
+    let right_doc = format!("{right}{}", "無".repeat(90_000));
+    let doc = format!("{prefix}{right_doc}");
+    for (input, cursor, expected_left, expected_right) in [
+        (doc.as_str(), prefix.len(), left.as_str(), right),
+        (right_doc.as_str(), 0, "", right),
+        ("左😀右", "左".len() + 1, "左", ""),
+        ("左😀右", usize::MAX, "左😀右", ""),
+        ("", 0, "", ""),
+    ] {
+        assert_eq!(
+            unsafe {
+                ime_surrounding_with_right_n(&mut c, 2, input.as_ptr().cast(), input.len(), cursor)
+            },
+            1
+        );
+        assert_eq!(
+            rx.recv().unwrap().1,
+            ShellMsg::Surrounding {
+                ctx: 2,
+                text: format!("{expected_left}{expected_right}"),
+                cursor: expected_left.len() as u32,
+            }
+        );
+    }
+}
+
+#[test]
+fn opt_in_surrounding_does_not_send_text_for_private_or_inactive_contexts() {
+    let d = Dir::new();
+    let ep = d.endpoint();
+    let rx = server(&ep, 1, Box::new(|s, id, _| reply(s, id, true, vec![])));
+    let mut c = client_for(&ep);
+    let snapshot = |c: &mut ImeClient| unsafe {
+        ime_surrounding_with_right_n(c, 2, c"秘密".as_ptr(), "秘密".len(), 0)
+    };
+    assert_eq!(snapshot(&mut c), 0);
+    for (program, flags) in [
+        (c"org.keepassxc.KeePassXC", 0),
+        (c"org.kde.konsole", 0),
+        (c"kate", caps::PASSWORD),
+        (c"kate", caps::SENSITIVE),
+        (c"kate", caps::TERMINAL),
+    ] {
+        assert_eq!(
+            unsafe { ime_focus_in(&mut c, 2, program.as_ptr(), flags) },
+            1
+        );
+        assert!(matches!(rx.recv().unwrap().1, ShellMsg::FocusIn { .. }));
+        assert_eq!(snapshot(&mut c), 0);
+    }
+    assert_eq!(unsafe { ime_focus_out(&mut c, 2) }, 1);
+    assert!(matches!(rx.recv().unwrap().1, ShellMsg::FocusOut { .. }));
+    assert_eq!(snapshot(&mut c), 0);
+}

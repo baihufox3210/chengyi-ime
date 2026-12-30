@@ -1,3 +1,4 @@
+use ime_core::engine::LlmRequest;
 use ime_core::llm::{CompletionHint, LlmJob, LlmResult};
 use ime_protocol::CtxId;
 use std::cell::RefCell;
@@ -52,6 +53,18 @@ pub trait LanguageModel: Send {
         }
         self.score(context, candidates)
     }
+    /// Score complete candidate + editor suffix strings in the same batch.
+    fn score_with_right_until(
+        &mut self,
+        context: &str,
+        candidates: &[String],
+        right: &str,
+        stop: &dyn Fn() -> bool,
+    ) -> Option<Vec<f32>> {
+        let joined: Vec<_> = candidates.iter().map(|c| format!("{c}{right}")).collect();
+        self.score_until(context, &joined, stop)
+    }
+
     fn predict(
         &mut self,
         text: &str,
@@ -327,12 +340,28 @@ impl Predictor {
         }
     }
 
+    // Score the suffix jointly with each alternative, without ever changing
+    // the text returned to the editor or used for prediction.
+    fn score_edits(
+        &mut self,
+        context: &str,
+        candidates: &[String],
+        right: &str,
+        stale: &dyn Fn() -> bool,
+    ) -> Option<Vec<f32>> {
+        if right.is_empty() {
+            return self.model.score_until(context, candidates, stale);
+        }
+        self.model
+            .score_with_right_until(context, candidates, right, stale)
+    }
+
     fn pick(&mut self, context: &str, job: &LlmJob, stale: &dyn Fn() -> bool) -> Option<Pick> {
         let candidates = &job.candidates;
         if candidates.len() < 2 {
             return None;
         }
-        let scores = self.model.score_until(context, candidates, stale)?;
+        let scores = self.score_edits(context, candidates, &job.right_context, stale)?;
         if scores.len() != candidates.len() || !scores[0].is_finite() {
             return None;
         }
@@ -363,7 +392,7 @@ impl Predictor {
             }
         }
         let (index, _) = best?;
-        let keep = self.confident_words(context, job, index, scores[index], stale);
+        let keep = self.confident_words(context, job, index, &scores, stale);
         if keep.is_empty() || keep.contains(&true) {
             return Some(Pick { index, keep });
         }
@@ -381,20 +410,42 @@ impl Predictor {
         context: &str,
         job: &LlmJob,
         index: usize,
-        chosen: f32,
+        scores: &[f32],
         stale: &dyn Fn() -> bool,
     ) -> Vec<bool> {
         let variants = job.split(index);
         if variants.len() < 2 || self.cfg.word_margin <= 0.0 {
             return Vec::new();
         }
-        match self.model.score_until(context, variants, stale) {
-            Some(without) if without.len() == variants.len() => without
-                .iter()
-                .map(|&w| !w.is_finite() || chosen - w >= self.cfg.word_margin)
-                .collect(),
-            _ => Vec::new(),
+        // Compare scores from one batch. The tokenizer can merge the end of
+        // the context with a candidate, changing the shared prefix per batch.
+        let margin = self.cfg.word_margin;
+        let confident = |chosen: f32, without: f32| {
+            chosen.is_finite() && without.is_finite() && chosen - without >= margin
+        };
+        let cached: Option<Vec<_>> = variants
+            .iter()
+            .map(|text| {
+                let i = job.candidates.iter().position(|c| c == text)?;
+                Some(confident(scores[index], scores[i]))
+            })
+            .collect();
+        if let Some(keep) = cached {
+            return keep;
         }
+
+        let batch = std::iter::once(&job.candidates[index])
+            .chain(variants)
+            .cloned()
+            .collect::<Vec<_>>();
+        let Some(check) = self
+            .score_edits(context, &batch, &job.right_context, stale)
+            .filter(|values| values.len() == batch.len())
+        else {
+            // Empty means accept everything. Reject an unverified joint edit.
+            return vec![false; variants.len()];
+        };
+        check[1..].iter().map(|&w| confident(check[0], w)).collect()
     }
 
     pub fn run(&mut self, job: &LlmJob) -> LlmResult {
@@ -433,7 +484,7 @@ impl Predictor {
         if job.candidates.len() < 2 {
             return None;
         }
-        self.model.score(scoring, &job.candidates)
+        self.score_edits(scoring, &job.candidates, &job.right_context, &|| false)
     }
 
     /// Whether a multi-candidate job can keep the decoder choice without model scoring.
@@ -446,6 +497,7 @@ impl Predictor {
             || self.cfg.cost_weight != defaults.cost_weight
             || self.cfg.switch_bias != defaults.switch_bias
             || !job.context.trim().is_empty()
+            || !job.right_context.is_empty()
             || job.candidates.len() < 2
         {
             return false;
@@ -603,6 +655,7 @@ enum JobInput {
         ctx: CtxId,
         generation: u64,
         completed: bool,
+        completed_right: bool,
         prepare: Box<dyn FnOnce() -> Option<LlmJob> + Send>,
     },
 }
@@ -619,6 +672,32 @@ impl JobInput {
 
     fn is_priming(&self) -> bool {
         matches!(self, Self::Ready(job) if job.is_priming())
+    }
+
+    fn is_completed(&self) -> bool {
+        matches!(
+            self,
+            Self::Deferred {
+                completed: true,
+                ..
+            } | Self::Deferred {
+                completed_right: true,
+                ..
+            }
+        )
+    }
+
+    fn debounce(&self, debounce: Duration, replacing_completed_work: bool) -> Duration {
+        match self {
+            Self::Deferred {
+                completed_right: true,
+                ..
+            } if !replacing_completed_work => debounce.min(Duration::from_millis(3)),
+            Self::Deferred {
+                completed: true, ..
+            } => debounce.min(Duration::from_millis(6)),
+            _ => debounce,
+        }
     }
 
     fn prepare(self) -> Option<LlmJob> {
@@ -639,11 +718,18 @@ enum Next {
     Reload,
 }
 
+struct PendingJob {
+    input: JobInput,
+    queued_at: Instant,
+    replacing_completed_work: bool,
+}
+
 #[derive(Default)]
 struct Queue {
-    pending: HashMap<CtxId, (JobInput, Instant)>,
+    pending: HashMap<CtxId, PendingJob>,
     order: Vec<CtxId>,
     latest: HashMap<CtxId, u64>,
+    running: Option<CtxId>,
     reload: bool,
     closed: bool,
 }
@@ -819,10 +905,36 @@ impl PredictorHandle {
         completed: bool,
         prepare: impl FnOnce() -> Option<LlmJob> + Send + 'static,
     ) {
+        self.defer(ctx, generation, completed, false, prepare);
+    }
+
+    pub fn submit_request(
+        &self,
+        request: LlmRequest,
+        prepare: impl FnOnce() -> Option<LlmJob> + Send + 'static,
+    ) {
+        self.defer(
+            request.ctx,
+            request.generation,
+            request.is_completed_input(),
+            request.has_completed_right_context(),
+            prepare,
+        );
+    }
+
+    fn defer(
+        &self,
+        ctx: CtxId,
+        generation: u64,
+        completed: bool,
+        completed_right: bool,
+        prepare: impl FnOnce() -> Option<LlmJob> + Send + 'static,
+    ) {
         self.shared.submit(JobInput::Deferred {
             ctx,
             generation,
             completed,
+            completed_right,
             prepare: Box::new(prepare),
         });
     }
@@ -843,8 +955,17 @@ impl Shared {
             return;
         }
         let (ctx, generation) = job.id();
+        // Completing a pending syllable can use the fast debounce. Repeated
+        // completions and updates during inference keep the usual delay.
+        let replacing_completed_work =
+            q.running == Some(ctx) || q.pending.get(&ctx).is_some_and(|p| p.input.is_completed());
         q.latest.insert(ctx, generation);
-        if q.pending.insert(ctx, (job, Instant::now())).is_none() {
+        let pending = PendingJob {
+            input: job,
+            queued_at: Instant::now(),
+            replacing_completed_work,
+        };
+        if q.pending.insert(ctx, pending).is_none() {
             q.order.push(ctx);
         }
         drop(q);
@@ -867,6 +988,7 @@ impl Shared {
 
     fn finish(&self, ctx: CtxId, generation: u64) {
         let mut q = self.lock();
+        q.running = None;
         if q.latest.get(&ctx) == Some(&generation) && !q.pending.contains_key(&ctx) {
             q.latest.remove(&ctx);
         }
@@ -900,30 +1022,20 @@ impl Shared {
             let mut wait: Option<Duration> = None;
             // The queue may have slept through the entire backoff. Recheck
             // the deadline on every wake before dispatching a job to NullModel.
-            if !loaded && q.pending.values().any(|(job, _)| !job.is_priming()) {
+            if !loaded && q.pending.values().any(|p| !p.input.is_priming()) {
                 match retry_at {
                     Some(at) if now < at => wait = Some(at - now),
                     _ => return Some(Next::Wanted),
                 }
             }
             let due = q.order.iter().position(|c| {
-                let Some((input, at)) = q.pending.get(c) else {
+                let Some(pending) = q.pending.get(c) else {
                     return false;
                 };
-                // A completed Chinese syllable can be scored sooner. Partial
-                // syllables still coalesce for the full debounce interval.
-                let delay = if matches!(
-                    input,
-                    JobInput::Deferred {
-                        completed: true,
-                        ..
-                    }
-                ) {
-                    debounce.min(Duration::from_millis(6))
-                } else {
-                    debounce
-                };
-                let left = (*at + delay).saturating_duration_since(now);
+                let delay = pending
+                    .input
+                    .debounce(debounce, pending.replacing_completed_work);
+                let left = (pending.queued_at + delay).saturating_duration_since(now);
                 if left.is_zero() {
                     return true;
                 }
@@ -932,8 +1044,11 @@ impl Shared {
             });
             if let Some(pos) = due {
                 let ctx = q.order.remove(pos);
-                if let Some((job, queued_at)) = q.pending.remove(&ctx) {
-                    return Some(Next::Job(job, queued_at));
+                if let Some(pending) = q.pending.remove(&ctx) {
+                    if !pending.input.is_priming() {
+                        q.running = Some(ctx);
+                    }
+                    return Some(Next::Job(pending.input, pending.queued_at));
                 }
                 continue;
             }

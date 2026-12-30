@@ -1,10 +1,14 @@
 use std::fmt;
 use std::io::{self, Read, Write};
 
+pub mod privacy;
+
 pub type CtxId = u64;
 
 /// Number of Unicode scalar values before the cursor used by the desktop IME.
 pub const SURROUNDING_CHARS: usize = 400;
+/// Maximum number of Unicode scalar values after the cursor used for reranking.
+pub const RIGHT_CONTEXT_CHARS: usize = 8;
 pub const MAX_FRAME_LEN: usize = 1 << 20;
 pub const MAX_STR_LEN: usize = 256 << 10;
 pub const MAX_ITEMS: usize = 1024;

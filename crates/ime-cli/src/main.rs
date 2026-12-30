@@ -38,6 +38,7 @@ const USAGE: &str = "\
 用法：
   ime-cli decode [按鍵...]       顯示分段與轉換結果；沒有按鍵參數時從 stdin 逐行讀取
   ime-cli nbest <k> [按鍵...]    列出前 k 名整句候選；沒有按鍵參數時從 stdin 逐行讀取
+  ime-cli eval --llm --right <cases.tsv>  欄位依序為按鍵、期望文字、前文、後文、其他可接受寫法
   ime-cli eval [--llm] <cases.tsv>
                                  跑評估集（按鍵<TAB>期望文字[<TAB>前文[<TAB>可接受的其他寫法…]]），有失敗案例時結束碼為 1；
                                  --llm 透過完整輸入引擎與語言模型轉換（需 llama 功能）
@@ -333,7 +334,7 @@ impl Typist {
         steps
     }
 
-    fn convert(&mut self, keys: &str, context: &str) -> String {
+    fn convert(&mut self, keys: &str, context: &str, right: &str) -> String {
         self.ctx += 1;
         let ctx = self.ctx;
         self.engine.handle(ShellMsg::FocusIn {
@@ -341,10 +342,10 @@ impl Typist {
             program: "ime-cli".into(),
             caps: 0,
         });
-        if !context.is_empty() {
+        if !context.is_empty() || !right.is_empty() {
             self.engine.handle(ShellMsg::Surrounding {
                 ctx,
-                text: context.into(),
+                text: format!("{context}{right}"),
                 cursor: u32::try_from(context.len()).unwrap_or(u32::MAX),
             });
         }
@@ -680,16 +681,18 @@ fn type_sim(ime: &Ime) -> CliResult<ExitCode> {
 enum EvalMode {
     Decoder,
     Model,
+    ModelRight,
     Candidates,
 }
 
 fn eval(ime: &Ime, path: &str, mode: EvalMode) -> CliResult<ExitCode> {
-    if mode == EvalMode::Model && !cfg!(feature = "llama") {
+    let use_model = matches!(mode, EvalMode::Model | EvalMode::ModelRight);
+    if use_model && !cfg!(feature = "llama") {
         return Err("--llm 需要以 llama 功能編譯：cargo run -p ime-cli --features llama".into());
     }
     let mut typist = match mode {
         EvalMode::Candidates => Typist::without_model(ime, true),
-        _ => Typist::new(ime, mode == EvalMode::Model)?,
+        _ => Typist::new(ime, use_model)?,
     };
     let src = std::fs::read_to_string(path).map_err(|e| format!("讀取評估集 {path} 失敗：{e}"))?;
     let mut out = BufWriter::new(io::stdout().lock());
@@ -707,6 +710,13 @@ fn eval(ime: &Ime, path: &str, mode: EvalMode) -> CliResult<ExitCode> {
             return Err(format!("{path}:{line_no}：缺少 <TAB> 分隔的期望文字").into());
         };
         let context = fields.next().unwrap_or("");
+        let right = if mode == EvalMode::ModelRight {
+            fields
+                .next()
+                .ok_or_else(|| format!("{path}:{line_no}：需提供前文與後文欄位"))?
+        } else {
+            ""
+        };
         let alternatives: Vec<&str> = fields.filter(|text| !text.is_empty()).collect();
         let matches = |text: &str| text == want || alternatives.contains(&text);
         total += 1;
@@ -727,7 +737,7 @@ fn eval(ime: &Ime, path: &str, mode: EvalMode) -> CliResult<ExitCode> {
             }
             continue;
         }
-        let got = typist.convert(keys, context);
+        let got = typist.convert(keys, context, right);
         if matches(&got) {
             ok += 1;
         } else {
@@ -1021,6 +1031,9 @@ fn run() -> CliResult<ExitCode> {
         #[cfg(feature = "llama")]
         "type" => type_sim(&Ime::load()?),
         "eval" => match rest {
+            [flag, right, path] if flag == "--llm" && right == "--right" => {
+                eval(&Ime::load()?, path, EvalMode::ModelRight)
+            }
             [path] => eval(&Ime::load()?, path, EvalMode::Decoder),
             [flag, path] if flag == "--llm" => eval(&Ime::load()?, path, EvalMode::Model),
             [flag, path] if flag == "--candidates" => {

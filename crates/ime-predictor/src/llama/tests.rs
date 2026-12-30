@@ -223,6 +223,96 @@ fn shared_prefixes_score_like_separate_candidates() {
 
 #[test]
 #[ignore = "需要 IME_LLAMA_MODEL 指向 GGUF 模型檔"]
+fn batched_right_context_matches_tree_scores() {
+    let path = std::env::var_os("IME_LLAMA_MODEL").expect("請設定 IME_LLAMA_MODEL");
+    let mut cfg = LlamaConfig::new(path);
+    cfg.n_gpu_layers = 0;
+    let mut model = LlamaModel::load(&cfg).unwrap();
+    let context = "我們晚上";
+    for (right, candidates) in [
+        (
+            "延後的通知。",
+            strings(&["會議", "會意", "會", "繪", "會議"]),
+        ),
+        (
+            "再一起過來。",
+            strings(&[
+                "你吃過飯了嗎",
+                "你吃過飯了嘛",
+                "妳吃過飯了嗎",
+                "你吃過飯",
+                "去",
+                "",
+            ]),
+        ),
+        (
+            " from school.",
+            strings(&[
+                " went home",
+                " went homes",
+                " want to go home",
+                " walked",
+                " went home",
+            ]),
+        ),
+    ] {
+        let joined: Vec<_> = candidates.iter().map(|c| format!("{c}{right}")).collect();
+        let expected = model.score(context, &joined).unwrap();
+        let got = model
+            .score_with_right_until(context, &candidates, right, &|| false)
+            .unwrap();
+        // Larger decode batches can select different quantized kernels.
+        // Apply the same tolerance used for grouped versus separate scores.
+        assert!(
+            got.iter().zip(&expected).all(|(a, b)| (a - b).abs() < 0.25),
+            "{got:?} vs {expected:?}"
+        );
+        let ranks = |scores: &[f32]| {
+            let mut order: Vec<_> = (0..scores.len()).collect();
+            order.sort_by(|&a, &b| scores[b].total_cmp(&scores[a]));
+            order
+        };
+        assert_eq!(ranks(&got), ranks(&expected), "{got:?} vs {expected:?}");
+
+        let checks = std::cell::Cell::new(0);
+        let cancelled = model.score_with_right_until(context, &candidates, right, &|| {
+            checks.set(checks.get() + 1);
+            checks.get() >= 3
+        });
+        assert!(cancelled.is_none());
+        let recovered = model.score(context, &joined).unwrap();
+        assert!(
+            close(&recovered, &expected),
+            "{recovered:?} vs {expected:?}"
+        );
+    }
+}
+
+#[test]
+#[ignore = "需要 IME_LLAMA_MODEL 指向 GGUF 模型檔"]
+fn right_context_batches_preserve_candidate_indices_across_splits() {
+    let mut model = real_model();
+    let candidates = strings(&[
+        "會議", "會", "會意", "繪", "回憶", "匯", "會議", "惠", "匯入", "會合",
+    ]);
+    let right = "延後到下週三舉行";
+    let scores = model
+        .score_with_right_until("通知", &candidates, right, &|| false)
+        .unwrap();
+    assert_eq!(scores.len(), candidates.len());
+    for (candidate, got) in candidates.iter().zip(scores) {
+        let expected = model
+            .score("通知", &[format!("{candidate}{right}")])
+            .unwrap()[0];
+        assert!(
+            (got - expected).abs() < 0.25,
+            "{candidate}: {got} vs {expected}"
+        );
+    }
+}
+
+#[test]
+#[ignore = "需要 IME_LLAMA_MODEL 指向 GGUF 模型檔"]
 fn real_model_predicts_short_continuations() {
     let mut m = real_model();
     let g = m.predict("今天天氣很好，我們一起去", 6, 0.0, &|| false);
@@ -285,6 +375,7 @@ fn real_model_changes_english_word_choice_only_with_confidence() {
             ctx: 1,
             generation: 1,
             context: String::new(),
+            right_context: String::new(),
             candidates: strings(cands),
             costs: vec![],
             splits: vec![],

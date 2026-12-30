@@ -140,9 +140,9 @@ pub(super) fn replay(ime: &Ime, opts: ReplayOpts) -> CliResult<ExitCode> {
             .filter(|(at, _)| ts.saturating_sub(*at) <= REPLAY_CONTEXT_SECS)
             .map(|(_, t)| t.clone())
             .unwrap_or_default();
-        let got = typist.convert(&keys, &context);
+        let got = typist.convert(&keys, &context, "");
         if llm {
-            let base = plain.convert(&keys, &context);
+            let base = plain.convert(&keys, &context, "");
             fixed += usize::from(base != want && got == want);
             broken += usize::from(base == want && got != want);
         }

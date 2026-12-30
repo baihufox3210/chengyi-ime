@@ -81,7 +81,7 @@ Running the `release` workflow by hand builds without publishing and keeps the p
 
 ### Measuring selective reranking
 
-The daemon gives completed Chinese input requesting a prediction a 6 ms debounce cap. Other jobs keep the configured debounce (15 ms by default). In the default scoring mode, same-length Han alternatives without surrounding context can skip reranking when their combined weight relative to the decoder choice is at most `exp(-6)`. Completion and ghost prediction remain independent. Mixed input, missing costs, custom fusion weights and explicit calibration profiles keep model scoring.
+For completed Chinese input with editor text to the right, the daemon caps the wait at 3 ms when no complete job is pending or running for the same field. This includes a completed syllable replacing its unfinished input. During bursts, or without right context, completed input requesting a prediction keeps a 6 ms cap. Other jobs use the configured wait (15 ms by default). In the default scoring mode, same-length Han alternatives without surrounding context can skip reranking when their combined weight relative to the decoder choice is at most `exp(-6)`. Completion and ghost prediction remain independent. Mixed input, missing costs, custom fusion weights and explicit calibration profiles keep model scoring.
 
 Use `ime-cli jobs --gate` with the llama feature to inspect the first pass without loading a model. It accepts keystrokes and optional tab-separated context. Count `skip_rerank` among jobs with at least two candidates. For full conversion, compare `IME_RERANK_MIN_GAP=0 ime-cli eval --llm cases.tsv` with the default. Raw `jobs --llm` scores used for training always include skipped candidates.
 

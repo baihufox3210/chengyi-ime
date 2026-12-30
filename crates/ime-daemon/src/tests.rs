@@ -72,6 +72,7 @@ fn effects_map_to_history_events() {
         ctx: 1,
         generation: 0,
         context: String::new(),
+        right_context: String::new(),
         candidates: vec![],
         costs: vec![],
         splits: vec![],

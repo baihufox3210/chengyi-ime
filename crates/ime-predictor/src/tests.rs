@@ -28,6 +28,55 @@ fn worker_only_prepares_the_latest_debounced_job() {
     assert_eq!(result.generation, 4);
     assert_eq!(*prepared.lock().unwrap(), [4]);
 }
+
+#[test]
+fn completed_right_context_dispatches_early_except_during_a_burst() {
+    let shared = Shared::default();
+    let debounce = Duration::from_millis(15);
+    let submit = |generation, completed, completed_right| {
+        shared.submit(JobInput::Deferred {
+            ctx: 1,
+            generation,
+            completed,
+            completed_right,
+            prepare: Box::new(|| None),
+        });
+    };
+    let pending_delay = |debounce| {
+        let queue = shared.lock();
+        let pending = &queue.pending[&1];
+        pending
+            .input
+            .debounce(debounce, pending.replacing_completed_work)
+    };
+
+    submit(1, false, false);
+    assert_eq!(pending_delay(debounce), debounce);
+    submit(2, false, true);
+    assert_eq!(pending_delay(debounce), Duration::from_millis(3));
+    submit(3, true, true);
+    assert_eq!(pending_delay(debounce), Duration::from_millis(6));
+
+    let Some(Next::Job(job, _)) = shared.next(Duration::ZERO, None, true, None) else {
+        panic!("expected the latest queued job");
+    };
+    assert_eq!(job.id(), (1, 3));
+    submit(4, false, false);
+    assert_eq!(pending_delay(debounce), debounce);
+    submit(5, false, true);
+    assert_eq!(pending_delay(debounce), debounce);
+    assert!(!shared.is_current(1, 3));
+
+    let Some(Next::Job(job, _)) = shared.next(Duration::ZERO, None, true, None) else {
+        panic!("expected the replacement job");
+    };
+    let (ctx, generation) = job.id();
+    shared.finish(ctx, generation);
+    submit(6, true, true);
+    assert_eq!(pending_delay(debounce), Duration::from_millis(3));
+    assert_eq!(pending_delay(Duration::ZERO), Duration::ZERO);
+}
+
 use std::time::Duration;
 
 struct FakeModel {
@@ -65,6 +114,7 @@ fn job(c: &[&str]) -> LlmJob {
         ctx: 1,
         generation: 3,
         context: String::new(),
+        right_context: String::new(),
         candidates: c.iter().map(|s| s.to_string()).collect(),
         costs: vec![],
         splits: vec![],
@@ -1020,6 +1070,49 @@ fn two_change_job(costs: Vec<Option<f32>>) -> LlmJob {
 }
 
 #[test]
+fn joint_checks_reuse_first_round_variants_in_split_order() {
+    let mut j = two_change_job(vec![Some(0.0); 4]);
+    j.candidates.extend(["子乙".into(), "甲丑".into()]);
+    let (mut p, seen) = scripted(Some(vec![0.0, 5.0, 4.8, 0.2]), None);
+    let r = p.run(&j);
+    assert_eq!(r.best, Some(1));
+    assert_eq!(r.keep, [true, false]);
+    assert_eq!(seen.lock().unwrap().len(), 1);
+}
+
+#[test]
+fn incomplete_word_checks_fall_back_to_a_verified_single_edit() {
+    let mut j = two_change_job(vec![Some(0.0); 4]);
+    j.candidates.extend(["辰乙".into(), "甲巳".into()]);
+    // Scripted returns four scores for a check of the winner and two variants.
+    let (mut p, _) = scripted(Some(vec![0.0, 5.0, 3.0, 0.2]), None);
+    assert_eq!(p.run(&j).best, Some(2));
+}
+
+#[test]
+fn nonfinite_word_evidence_does_not_authorize_a_change() {
+    let j = two_change_job(vec![Some(0.0); 2]);
+    let r = fake(&[("子丑", 5.0), ("甲丑", f32::NAN)], None).run(&j);
+    assert_eq!(r.keep, [false, true]);
+}
+
+#[test]
+fn contextual_word_checks_compare_against_the_same_batch() {
+    let mut j = two_change_job(vec![Some(0.0); 2]);
+    j.context = "前文".into();
+    let mut p = fake(&[("子", 5.0), ("丑", 0.2)], None);
+    // The first batch scored a longer prefix, shifting all scores by -10.
+    assert_eq!(
+        p.confident_words("前文", &j, 1, &[-10.0, -4.8], &|| false),
+        [true, false]
+    );
+    assert_eq!(
+        p.confident_words("前文", &j, 1, &[-10.0, -4.8], &|| true),
+        [false, false]
+    );
+}
+
+#[test]
 fn a_weak_word_of_a_multi_word_change_is_not_overwritten() {
     let j = two_change_job(vec![Some(0.0), Some(0.0)]);
     let r = fake(&[("子", 5.0), ("丑", 0.2)], None).run(&j);
@@ -1124,4 +1217,28 @@ fn retry_backoff_still_lets_jobs_through_before_the_deadline() {
         Some(Instant::now() + LOAD_RETRY_BASE),
     );
     assert!(matches!(next, Some(Next::Job(_, _))));
+}
+
+#[test]
+fn right_context_reranks_at_document_start_without_becoming_output() {
+    let mut j = job(&["會意", "會議"]);
+    j.costs = vec![Some(0.0), Some(8.0)];
+    let mut p = fake(&[("會議延後", 10.0)], None);
+    assert!(p.skips_rerank(&j));
+    j.right_context = "延後".into();
+    assert!(!p.skips_rerank(&j));
+    assert_eq!(p.score_candidates(&j).unwrap(), [0.0, 10.0]);
+    assert_eq!(p.run(&j).best_in(&j), Some("會議"));
+    let (mut p, seen) = scripted(Some(vec![0., 10.]), None);
+    j.want_prediction = true;
+    p.run(&j);
+    assert!(seen.lock().unwrap().iter().all(|s| !s.contains("延後")));
+}
+
+#[test]
+fn independent_word_checks_use_the_same_editor_suffix() {
+    let mut j = two_change_job(vec![Some(0.0); 2]);
+    j.right_context = "後".into();
+    let mut p = fake(&[("子丑後", 5.0), ("子乙後", 4.8)], None);
+    assert_eq!(p.run(&j).keep, [true, false]);
 }

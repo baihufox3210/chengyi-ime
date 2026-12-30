@@ -18,7 +18,10 @@ pub type LoadError = Box<dyn std::error::Error + Send + Sync>;
 
 const MIN_CTX: u32 = 64;
 const TOKENS_PER_CHAR: usize = 4;
-const UBATCH: u32 = 64;
+// Bound CPU graph scratch and the dense logits of a short right-context
+// batch separately. llama.cpp reserves output rows for the entire decode.
+const CPU_BATCH: usize = 32;
+const GPU_BATCH: u32 = 64;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LlamaConfig {
@@ -221,7 +224,11 @@ impl LlamaModel {
         let ctx_params = LlamaContextParams::default()
             .with_n_ctx(NonZeroU32::new(n_ctx))
             .with_n_batch(n_ctx)
-            .with_n_ubatch(UBATCH.min(n_ctx))
+            .with_n_ubatch(if gpu.is_none() {
+                CPU_BATCH as u32
+            } else {
+                GPU_BATCH.min(n_ctx)
+            })
             .with_n_seq_max(1 + MAX_BRANCHES as u32)
             .with_kv_unified(true)
             .with_n_threads(threads)
@@ -352,8 +359,9 @@ impl LlamaModel {
         let rest = &tokens[keep..];
         let last = rest.len() - 1;
         self.decode(MAIN, keep, rest, |i| i == last)?;
-        self.last_logits = self.ctx.get_logits_ith(i32::try_from(last).ok()?).to_vec();
-        self.cached = tokens.to_vec();
+        self.last_logits
+            .extend_from_slice(self.ctx.get_logits_ith(i32::try_from(last).ok()?));
+        self.cached.extend_from_slice(rest);
         Some(())
     }
 
@@ -465,6 +473,7 @@ impl LlamaModel {
         tails: &[Vec<LlamaToken>],
         sets: &[Arc<[LlamaToken]>],
         scores: &mut [f32],
+        stop: &dyn Fn() -> bool,
     ) -> Option<()> {
         let path = |i: usize| &tails[i][..tails[i].len() - 1];
         let total: usize = items.iter().map(|&i| path(i).len()).sum();
@@ -482,6 +491,9 @@ impl LlamaModel {
         }
         if self.ctx.decode(&mut batch).is_err() {
             self.reset();
+            return None;
+        }
+        if stop() {
             return None;
         }
         for (&i, &offset) in items.iter().zip(&offsets) {
@@ -502,24 +514,19 @@ impl LlamaModel {
         self.clear_seq(SCRATCH);
         self.ctx.copy_kv_cache_seq(MAIN, SCRATCH, None, None).ok()
     }
-}
 
-impl LanguageModel for LlamaModel {
-    fn score(&mut self, context: &str, candidates: &[String]) -> Option<Vec<f32>> {
-        self.score_until(context, candidates, &|| false)
-    }
-
-    fn score_until(
+    fn score_candidates(
         &mut self,
         context: &str,
         candidates: &[String],
+        right: &str,
         stop: &dyn Fn() -> bool,
     ) -> Option<Vec<f32>> {
         if stop() {
             return None;
         }
         let prefix = self.prefix_tokens(context)?;
-        if candidates.iter().all(String::is_empty) {
+        if right.is_empty() && candidates.iter().all(String::is_empty) {
             self.sync_main(&prefix)?;
             return (!stop()).then(|| vec![0.0; candidates.len()]);
         }
@@ -527,11 +534,12 @@ impl LanguageModel for LlamaModel {
         let mut tails: Vec<Vec<LlamaToken>> = candidates
             .iter()
             .map(|c| {
-                if c.is_empty() {
+                if c.is_empty() && right.is_empty() {
                     return Some(prefix.clone());
                 }
                 text.truncate(context.len());
                 text.push_str(c);
+                text.push_str(right);
                 let mut joint = self.prefix_tokens(&text)?;
                 if prefix.first() != joint.first() && prefix.len() == 1 {
                     joint.insert(0, prefix[0]);
@@ -572,7 +580,14 @@ impl LanguageModel for LlamaModel {
         }
 
         let mut pending: Vec<usize> = (0..tails.len()).filter(|&i| tails[i].len() > 1).collect();
-        if !self.on_gpu && pending.len() > MAX_BRANCHES {
+        let short_edit = !self.on_gpu
+            && !right.is_empty()
+            && candidates.iter().all(|c| c.chars().nth(2).is_none());
+        // Group similar-length branches without changing candidate indices.
+        // Longer edits benefit more from sharing prefixes in the tree.
+        if short_edit {
+            pending.sort_unstable_by_key(|&i| tails[i].len());
+        } else if !self.on_gpu && pending.len() > MAX_BRANCHES {
             let path = |i: usize| tails[i][..tails[i].len() - 1].iter().map(|t| t.0);
             pending.sort_unstable_by(|&a, &b| path(a).cmp(path(b)).then(a.cmp(&b)));
         }
@@ -594,6 +609,8 @@ impl LanguageModel for LlamaModel {
             }
             let flat_take = if self.on_gpu {
                 fitting(rest, budget.min(MAX_OUTPUTS))
+            } else if short_edit {
+                fitting(rest, budget.min(CPU_BATCH))
             } else {
                 0
             };
@@ -609,16 +626,42 @@ impl LanguageModel for LlamaModel {
             let (group, tail_rest) = rest.split_at(take);
             rest = tail_rest;
             let ok = if flat {
-                self.score_flat(start, group, &tails, &sets, &mut scores)
+                self.score_flat(start, group, &tails, &sets, &mut scores, stop)
             } else {
                 self.score_tree(start, group, &tails, &sets, &mut scores, stop)
             };
-            for b in 0..MAX_BRANCHES {
+            // Both paths allocate scratch sequence IDs from the low end.
+            for b in 0..take {
                 self.clear_seq(SCRATCH + b as i32);
             }
             ok?;
         }
         (!stop()).then_some(scores)
+    }
+}
+
+impl LanguageModel for LlamaModel {
+    fn score(&mut self, context: &str, candidates: &[String]) -> Option<Vec<f32>> {
+        self.score_until(context, candidates, &|| false)
+    }
+
+    fn score_until(
+        &mut self,
+        context: &str,
+        candidates: &[String],
+        stop: &dyn Fn() -> bool,
+    ) -> Option<Vec<f32>> {
+        self.score_candidates(context, candidates, "", stop)
+    }
+
+    fn score_with_right_until(
+        &mut self,
+        context: &str,
+        candidates: &[String],
+        right: &str,
+        stop: &dyn Fn() -> bool,
+    ) -> Option<Vec<f32>> {
+        self.score_candidates(context, candidates, right, stop)
     }
 
     fn warm_up(&mut self) {

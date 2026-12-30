@@ -110,11 +110,16 @@ pub struct LlmRequest {
     pub generation: u64,
     prediction: bool,
     completion: bool,
+    completed_right: bool,
 }
 
 impl LlmRequest {
     pub fn is_completed_input(self) -> bool {
         self.prediction && self.completion
+    }
+
+    pub fn has_completed_right_context(self) -> bool {
+        self.completed_right
     }
 }
 
@@ -1170,6 +1175,9 @@ impl Engine {
                     generation: s.generation,
                     prediction: wants_prediction && s.ghost.is_none(),
                     completion: true,
+                    completed_right: wants_prediction
+                        && self.cfg.max_llm_candidates > 1
+                        && !s.context.right().is_empty(),
                 }));
             }
         }
@@ -1576,6 +1584,12 @@ impl Engine {
             ctx,
             generation: s.generation,
             context: s.context.text().to_string(),
+            // A pending keystroke lies between the scored text and the suffix.
+            right_context: if typing.is_empty() && candidates.len() > 1 {
+                s.context.right().to_owned()
+            } else {
+                String::new()
+            },
             candidates,
             costs,
             splits,
@@ -1686,6 +1700,7 @@ impl Engine {
                 generation: s.generation,
                 prediction: !s.local_ghost,
                 completion: false,
+                completed_right: false,
             }));
         }
         Some(self.render(res.ctx))
