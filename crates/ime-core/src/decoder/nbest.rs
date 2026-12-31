@@ -160,7 +160,8 @@ impl Lattice {
             }
             if exact {
                 pops += 1;
-                if pops > k * NBEST_POP_FACTOR {
+                // Even a single unambiguous path can require one pop per syllable.
+                if pops > k.saturating_mul(NBEST_POP_FACTOR.max(n + 1)) {
                     break;
                 }
             }

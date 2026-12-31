@@ -738,3 +738,27 @@ fn compact_hash_table_has_room_for_unsuccessful_probes() {
         assert_eq!(lex.freq(&format!("item{i}x")), None);
     }
 }
+
+#[test]
+fn shared_partner_requires_both_orders_and_discounts_common_characters() {
+    let mut rows = String::from("甲丙\tㄐㄧㄚˇ ㄅㄧㄥˇ\t1\n乙丙\tㄧˇ ㄅㄧㄥˇ\t1\n");
+    let score = |text: &str| {
+        MemLexicon::from_tsv(text)
+            .unwrap()
+            .partner_bonus('甲', '乙')
+    };
+    // Keep the number of distinct heads constant as the partner becomes common.
+    for ch in "天地玄黃宇宙洪荒".chars() {
+        rows.push_str(&format!("{ch}丁\tㄧˉ ㄉㄧㄥˉ\t1\n"));
+    }
+    assert_eq!(score(&rows), 0.0);
+    rows.push_str("丙乙\tㄅㄧㄥˇ ㄧˇ\t1\n");
+    let rare = score(&rows);
+    assert!(rare > 0.0);
+    let packed = MemLexicon::from_tsv(&rows).unwrap().to_bytes();
+    let mapped = MemLexicon::from_bytes(&packed).unwrap();
+    assert_eq!(mapped.partner_bonus('甲', '乙'), rare);
+    assert_eq!(mapped.partner_bonus('乙', '甲'), 0.0);
+    rows.push_str("天丙\tㄊㄧㄢˉ ㄅㄧㄥˇ\t1\n");
+    assert!(score(&rows) < rare);
+}

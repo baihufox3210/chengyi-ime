@@ -439,3 +439,115 @@ fn focus_out_commits_once_and_drops_cached_text() {
     assert!(commits(&e.handle(out)).is_empty());
     assert!(!e.ctxs.contains_key(&CTX));
 }
+
+#[test]
+fn suffix_after_both_slide_limits_can_still_change_the_first_character() {
+    let mut rows = String::from(
+        "枝\tㄓˉ\t110\n芝\tㄓˉ\t100\n步\tㄅㄨˋ\t100\n基\tㄐㄧˉ\t100\n你好\tㄋㄧˇ ㄏㄠˇ\t500\n",
+    );
+    for c in "甲乙丙丁戊己庚辛壬癸".chars() {
+        rows.push_str(&format!(
+            "芝{c}枝\tㄓˉ ㄐㄧㄚˇ ㄓˉ\t1\n{c}飛基\tㄐㄧㄚˇ ㄈㄟ ㄐㄧˉ\t1\n"
+        ));
+    }
+    let lex = MemLexicon::from_tsv(&rows)
+        .unwrap()
+        .with_bigrams(HashMap::from([
+            (("枝".into(), "步".into()), 3.5),
+            (("芝".into(), "步".into()), 3.0),
+            (("步".into(), "步".into()), 3.0),
+            (("步".into(), "基".into()), 3.0),
+        ]));
+    let mut e = engine_with(
+        &rows,
+        EngineConfig {
+            enable_llm: false,
+            word_completion: None,
+            ..Default::default()
+        },
+    );
+    e.set_lexicon(Arc::new(lex));
+    let body = "步".repeat(36);
+    let sent = type_collect(&mut e, &format!("su3cl35 {}", "1j4".repeat(36)));
+    assert_eq!(sent, ["你好"]);
+    assert_eq!(e.composition(CTX), format!("枝{body}"));
+    assert!(type_collect(&mut e, "ru ").is_empty());
+    assert_eq!(e.composition(CTX), format!("芝{body}基"));
+    assert_eq!(
+        commits(&named(&mut e, NamedKey::Enter)),
+        [format!("芝{body}基")]
+    );
+}
+
+#[test]
+fn unfinished_dictionary_prefix_can_outgrow_the_window() {
+    let mut e = engine_with(
+        "枝\tㄓˉ\t100\n步\tㄅㄨˋ\t100\n基\tㄐㄧˉ\t100\n芝步步步基\tㄓˉ ㄅㄨˋ ㄅㄨˋ ㄅㄨˋ ㄐㄧˉ\t500\n",
+        EngineConfig {
+            preedit_chars: 2,
+            enable_llm: false,
+            word_completion: None,
+            ..Default::default()
+        },
+    );
+    assert!(type_collect(&mut e, "5 1j41j41j4ru ").is_empty());
+    assert_eq!(e.composition(CTX), "芝步步步基");
+    assert_eq!(type_collect(&mut e, "1j41j4"), ["芝步步步基"]);
+}
+
+fn boundary_engine(pair: f32, separate_words: bool) -> Engine {
+    let mut rows =
+        String::from("甲\tㄐㄧㄚˇ\t100\n乙\tㄧˇ\t100\n丙\tㄅㄧㄥˇ\t100\n丁\tㄉㄧㄥˉ\t100\n");
+    if separate_words {
+        // Give the middle two characters opposite positional preferences.
+        for ch in "一二三四五六七八九十".chars() {
+            rows.push_str(&format!("丙{ch}乙\tㄅㄧㄥˇ ㄧˉ ㄧˇ\t1\n"));
+        }
+    }
+    let lex = MemLexicon::from_tsv(&rows)
+        .unwrap()
+        .with_corpus_bigrams_tsv(&format!("甲\t乙\t3\n乙\t\t1\n乙\t丙\t{pair}\n丙\t丁\t3\n"))
+        .unwrap();
+    let mut e = engine_with(
+        &rows,
+        EngineConfig {
+            preedit_chars: 2,
+            enable_llm: false,
+            word_completion: None,
+            ..Default::default()
+        },
+    );
+    e.set_lexicon(Arc::new(lex));
+    e
+}
+
+#[test]
+fn marginal_join_waits_for_a_completed_syllable_before_sliding() {
+    let mut e = boundary_engine(0.8, false);
+    assert!(type_collect(&mut e, "ru83u31u/32u/").is_empty());
+    assert!(type_collect(&mut e, " ").is_empty());
+    assert_eq!(e.composition(CTX), "甲乙丙丁");
+    assert_eq!(commits(&named(&mut e, NamedKey::Enter)), ["甲乙丙丁"]);
+}
+
+#[test]
+fn productive_boundary_separates_two_stronger_pairs() {
+    let mut e = boundary_engine(1.2, true);
+    assert!(type_collect(&mut e, "ru83u31u/32u/").is_empty());
+    assert_eq!(type_collect(&mut e, " "), ["甲乙"]);
+    assert_eq!(e.composition(CTX), "丙丁");
+}
+
+#[test]
+fn missing_join_still_allows_the_leading_word_to_slide() {
+    let mut e = boundary_engine(0.0, false);
+    assert_eq!(type_collect(&mut e, "ru83u31u/32u/ "), ["甲乙"]);
+    assert_eq!(e.composition(CTX), "丙丁");
+}
+
+#[test]
+fn forced_english_resolves_a_marginal_boundary() {
+    let mut e = boundary_engine(0.8, false);
+    assert_eq!(type_collect(&mut e, "ru83u31u/3A"), ["甲乙"]);
+    assert_eq!(e.composition(CTX), "丙A");
+}

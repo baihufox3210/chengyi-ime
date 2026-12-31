@@ -915,3 +915,114 @@ fn reused_rows_match_fresh_decodes_after_edits_and_misses() {
         assert_eq!(decoder.decode(&spans, &base, &[]), decode(&spans, &base));
     }
 }
+
+#[test]
+fn positions_from_unrelated_words_resolve_an_unlisted_compound() {
+    let mut rows = String::from("枝\tㄓˉ\t110\n芝\tㄓˉ\t100\n步\tㄅㄨˋ\t100\n基\tㄐㄧˉ\t100\n");
+    let spans = zh_run(&["ㄓˉ", "ㄅㄨˋ", "ㄐㄧˉ"]);
+    let pairs = HashMap::from([
+        (("枝".into(), "步".into()), 3.5),
+        (("芝".into(), "步".into()), 3.0),
+        (("步".into(), "基".into()), 3.0),
+        (("步".into(), "步".into()), 3.0),
+        (("枝".into(), "基".into()), 3.5),
+        (("芝".into(), "基".into()), 3.0),
+    ]);
+    let sparse = lex(&rows).with_bigrams(pairs.clone());
+    assert_eq!(texts(&decode(&spans, &sparse)), ["枝", "步", "基"]);
+    // Synthetic index entries supply positional evidence without the target
+    // or either of its adjacent character pairs.
+    for c in "甲乙丙丁戊己庚辛壬癸".chars() {
+        rows.push_str(&format!("芝{c}枝\tㄓˉ ㄐㄧㄚˇ ㄓˉ\t1\n{c}步衣\tㄐㄧㄚˇ ㄅㄨˋ ㄧ\t1\n{c}飛基\tㄐㄧㄚˇ ㄈㄟ ㄐㄧˉ\t1\n"));
+    }
+    let full = lex(&rows).with_bigrams(pairs);
+    assert!(
+        full.lookup(&[
+            Syllable::parse("ㄓˉ").unwrap(),
+            Syllable::parse("ㄅㄨˋ").unwrap(),
+            Syllable::parse("ㄐㄧˉ").unwrap()
+        ])
+        .is_empty()
+    );
+    assert_eq!(texts(&decode(&spans, &full)), ["芝", "步", "基"]);
+    // One weak internal pair should not hide the suffix from the first
+    // character, but a string of weak links must not merge unrelated words.
+    let weak = lex(&rows)
+        .with_corpus_bigrams_tsv("枝\t步\t3.5\n芝\t步\t3\n步\t\t1\n步\t步\t0.8\n步\t基\t3\n")
+        .unwrap();
+    let linked = zh_run(&["ㄓˉ", "ㄅㄨˋ", "ㄅㄨˋ", "ㄐㄧˉ"]);
+    assert_eq!(texts(&decode(&linked, &weak)), ["芝", "步", "步", "基"]);
+    let separated = zh_run(&["ㄓˉ", "ㄅㄨˋ", "ㄅㄨˋ", "ㄅㄨˋ", "ㄐㄧˉ"]);
+    assert_eq!(decode(&separated, &weak)[0].text, "枝");
+    // Only the first character is ambiguous. The suffix must influence it
+    // even beyond the dictionary and the old fixed k-best search budget.
+    for len in [2, 4, 5, 8, 17, 65, 1024] {
+        let mut reading = vec!["ㄅㄨˋ"; len];
+        reading[0] = "ㄓˉ";
+        reading[len - 1] = "ㄐㄧˉ";
+        let input = zh_run(&reading);
+        let result = decode(&input, &full);
+        assert_eq!(result[0].text, "芝", "length {len}");
+        assert_covers(&result, len);
+        assert_eq!(
+            decode(&input[..len - 1], &full)[0].text,
+            "枝",
+            "length {len}"
+        );
+    }
+    let lock = Lock {
+        raw: 0..1,
+        text: "枝".into(),
+    };
+    assert_eq!(
+        texts(&Decoder::default().decode(&spans, &full, &[lock])),
+        ["枝", "步", "基"]
+    );
+}
+
+#[test]
+fn unseen_pairs_require_independent_evidence_on_both_sides() {
+    let mut rows = String::from("枝\tㄓˉ\t110\n芝\tㄓˉ\t100\n步\tㄅㄨˋ\t100\n基\tㄐㄧˉ\t100\n");
+    let spans = zh_run(&["ㄓˉ", "ㄅㄨˋ", "ㄐㄧˉ"]);
+    // No bigram table. The target and both its adjacent pairs are absent
+    // even inside the longer dictionary entries.
+    for ch in "甲乙丙".chars() {
+        rows.push_str(&format!(
+            "芝{ch}枝\tㄓˉ ㄐㄧㄚˇ ㄓˉ\t1\n{ch}飛基\tㄐㄧㄚˇ ㄈㄟ ㄐㄧˉ\t1\n"
+        ));
+    }
+    assert_eq!(texts(&decode(&spans, &lex(&rows))), ["枝", "步", "基"]);
+    for ch in "甲乙丙".chars() {
+        rows.push_str(&format!("{ch}步衣\tㄐㄧㄚˇ ㄅㄨˋ ㄧˉ\t1\n"));
+    }
+    let dict = lex(&rows);
+    assert_eq!(texts(&decode(&spans, &dict)), ["芝", "步", "基"]);
+    let long = zh_run(&["ㄓˉ", "ㄅㄨˋ", "ㄅㄨˋ", "ㄅㄨˋ", "ㄐㄧˉ"]);
+    assert_eq!(decode(&long, &dict)[0].text, "芝");
+    let locked = Lock {
+        raw: 0..1,
+        text: "枝".into(),
+    };
+    assert_eq!(
+        Decoder::default().decode(&spans, &dict, &[locked])[0].text,
+        "枝"
+    );
+    let stronger = lex(&rows.replace("枝\tㄓˉ\t110", "枝\tㄓˉ\t100000"));
+    assert_eq!(decode(&spans, &stronger)[0].text, "枝");
+}
+
+#[test]
+fn sparse_suffix_can_preserve_an_intact_stem() {
+    let mut rows = String::from("芝步\tㄓˉ ㄅㄨˋ\t500\n機\tㄐㄧˉ\t110\n基\tㄐㄧˉ\t100\n");
+    let input = zh_run(&["ㄓˉ", "ㄅㄨˋ", "ㄐㄧˉ"]);
+    for c in "甲乙丙丁戊己庚辛壬癸".chars() {
+        rows.push_str(&format!(
+            "機{c}衣\tㄐㄧˉ ㄐㄧㄚˇ ㄧˉ\t1\n芝{c}衣\tㄓˉ ㄐㄧㄚˇ ㄧˉ\t1\n{c}飛基\tㄐㄧㄚˇ ㄈㄟ ㄐㄧˉ\t1\n"
+        ));
+    }
+    assert_eq!(texts(&decode(&input, &lex(&rows))), ["芝步", "機"]);
+    for c in "甲乙丙".chars() {
+        rows.push_str(&format!("{c}步衣\tㄐㄧㄚˇ ㄅㄨˋ ㄧˉ\t1\n"));
+    }
+    assert_eq!(texts(&decode(&input, &lex(&rows))), ["芝步", "基"]);
+}

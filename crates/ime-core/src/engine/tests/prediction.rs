@@ -1044,3 +1044,15 @@ fn disabling_the_model_preserves_a_visible_plugin_phrase() {
     e.set_llm(false);
     assert_eq!(commits(&named(&mut e, NamedKey::Tab)), ["你好嗎"]);
 }
+
+#[test]
+fn common_homophone_does_not_erase_the_following_character_association() {
+    // The decoder prefers the less frequent spelling because of the pair.
+    // Its rival's unigram advantage must not count again during LM reranking.
+    let mut e = bigram_engine(&[("在", "他")]);
+    type_str(&mut e, "y94w8 ");
+    let job = last_job(&mut e);
+    assert_eq!(job.candidates[0], "在他");
+    let i = job.candidates.iter().position(|s| s == "再他").unwrap();
+    assert!((job.cost(i).unwrap() - 3.0).abs() < 1e-5);
+}

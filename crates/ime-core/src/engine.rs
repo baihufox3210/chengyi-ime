@@ -645,19 +645,18 @@ impl Engine {
         if !s.at_end() {
             return self.refresh(ctx, false);
         }
-        let mut cut = width_cut(s, self.cfg.preedit_chars.saturating_mul(2));
-        if cut.is_none() && s.raw.len() > max_keys {
-            cut = slide_cut(s, |n| s.raw.len() - s.segments[n].raw.start <= max_keys);
-            if cut.is_none() {
-                cut = s.segments.len().checked_sub(1).filter(|&n| n > 0);
-                if cut.is_none() {
-                    return self.commit(ctx, None);
-                }
-            }
-        }
-        let Some(n) = cut else {
+        let Some(n) = slide_cut(
+            s,
+            &*self.lex,
+            &*self.keymap,
+            self.cfg.preedit_chars.saturating_mul(2),
+            max_keys,
+        ) else {
             return self.refresh(ctx, false);
         };
+        if n >= s.segments.len() {
+            return self.commit(ctx, None);
+        }
         let mut acts = self.commit_leading(ctx, n);
         acts.extend(self.changed(ctx));
         acts

@@ -3,6 +3,8 @@ mod nbest;
 use nbest::NbestCache;
 
 mod boundary;
+mod compound;
+pub(crate) use compound::{Join, compound_join};
 mod revision;
 
 use crate::grammar::Agreement;

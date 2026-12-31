@@ -54,6 +54,20 @@ fn breaks_faithful_word(old: &Segment, path: &[Segment], lex: &dyn Lexicon) -> b
         )
 }
 
+// A correction on the other side of a word boundary can explain why the
+// original word was wrong. A distant edit must not waive the split penalty.
+fn isolated_split(old: &[Segment], path: &[Segment], lex: &dyn Lexicon) -> bool {
+    old.iter().any(|word| {
+        breaks_faithful_word(word, path, lex)
+            && !old.iter().any(|neighbor| {
+                (neighbor.raw.end == word.raw.start || neighbor.raw.start == word.raw.end)
+                    && path
+                        .iter()
+                        .any(|g| g.raw == neighbor.raw && g.text != neighbor.text)
+            })
+    })
+}
+
 fn before_window(s: &CtxState, i: usize) -> Before<'_> {
     match i.checked_sub(1).map(|h| &s.segments[h]) {
         None if s.decoder.lead().is_empty() => Before::Nothing,
@@ -136,10 +150,7 @@ pub(super) fn window_edits(
             }
             let next = after_window(s, j);
             let paths = prefixes.nbest_with_penalty(syllables, WINDOW_NBEST, next, |path| {
-                if segs[i..=j]
-                    .iter()
-                    .any(|old| breaks_faithful_word(old, path, lex))
-                {
+                if isolated_split(&segs[i..=j], path, lex) {
                     INTACT_WORD_SPLIT_PENALTY
                 } else {
                     0.0
@@ -183,6 +194,12 @@ pub(super) fn window_edits(
                 })
                 .collect();
             let mut shapes: Vec<(Vec<usize>, f32, usize)> = Vec::new();
+            // A frequent character can mask the loss of a strong association
+            // with the next character. The LM also sees that frequency prior.
+            let neighbor =
+                next.filter(|w| syllables == 1 && *w != BOUNDARY && w.chars().count() == 1);
+            let link = |word: &str, right: &str| lex.bigram(word, right) - lex.backoff(word);
+            let association = neighbor.map(|w| (w, link(shown, w)));
             let mut ranked: Vec<(f32, Vec<Segment>)> = paths
                 .into_iter()
                 .map(|(cost, path)| {
@@ -194,10 +211,19 @@ pub(super) fn window_edits(
                         let chars = characters(&path, &s.spans);
                         preference(&s.agreements, displayed, &chars)
                     });
-                    (delta - adjustment, path)
+                    let mut delta = delta - adjustment;
+                    if delta > 0.0
+                        && let Some((right, original)) = association
+                    {
+                        // Restore at most one split penalty, never double-count
+                        // the association loss already included in the cost.
+                        let loss = original - link(&path[0].text, right);
+                        delta += (loss - delta).clamp(0.0, INTACT_WORD_SPLIT_PENALTY);
+                    }
+                    (delta, path)
                 })
                 .collect();
-            if floor.is_some() || !s.agreements.is_empty() {
+            if neighbor.is_some() || floor.is_some() || !s.agreements.is_empty() {
                 ranked.sort_by(|a, b| a.0.total_cmp(&b.0));
             }
             for (delta, path) in ranked {
@@ -334,5 +360,12 @@ mod tests {
 
         assert!(breaks_faithful_word(&whole, &split, &lex));
         assert!(!breaks_faithful_word(&whole, &homophone, &lex));
+
+        let old = [whole, segment("射", 2, 3, &["ㄕㄜˋ"])];
+        let mut joint = split;
+        joint.push(old[1].clone());
+        assert!(isolated_split(&old, &joint, &lex));
+        joint[2].text = "社".into();
+        assert!(!isolated_split(&old, &joint, &lex));
     }
 }

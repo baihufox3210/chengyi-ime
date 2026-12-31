@@ -47,6 +47,7 @@ impl Revision {
             ),
         ];
         let adjacent = edges.map(|_| std::cell::OnceCell::new());
+        let compound = super::compound::infer(run, &words);
         let mut found = Vec::new();
         let mut unmet = Vec::new();
         let mut tried: Vec<Vec<Lock>> = Vec::new();
@@ -69,6 +70,16 @@ impl Revision {
                 {
                     agreements.push((a.clone(), a.met_by(&[], &shown)));
                 }
+            }
+            for a in &compound {
+                if !allowed(a)
+                    || agreements
+                        .iter()
+                        .any(|(other, _)| other.picks.iter().any(|p| conflicts(p, &a.picks)))
+                {
+                    continue;
+                }
+                agreements.push((a.clone(), a.met_by(&[], &shown)));
             }
             found.clear();
             for (agreement, met) in agreements {

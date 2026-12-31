@@ -268,6 +268,16 @@ pub trait Lexicon: Send + Sync {
         true
     }
 
+    /// Counts at the beginning, interior and end of words of similar length.
+    fn compound_counts(&self, _ch: char, _len: usize) -> [u32; 3] {
+        [0; 3]
+    }
+
+    /// Evidence that two characters share a productive, reversible partner.
+    fn partner_bonus(&self, _a: char, _b: char) -> f32 {
+        0.0
+    }
+
     fn primary_reading(&self, _ch: char) -> Option<Syllable> {
         None
     }
@@ -358,6 +368,8 @@ pub struct MemLexicon {
     index: Arc<Index>,
     complements: Arc<Index>,
     common: Arc<HashSet<Syllable>>,
+    followers: Arc<FxHashMap<char, Vec<char>>>,
+    positions: Arc<FxHashMap<(char, usize), [u32; 3]>>,
     primary: Arc<FxHashMap<char, Syllable>>,
     style: SpellingStyle,
     boost: HashMap<String, f32>,
@@ -445,6 +457,8 @@ impl MemLexicon {
         let total = r.f64()?;
         r.finish()?;
         Ok(MemLexicon {
+            followers: Arc::new(Self::followers(&index)),
+            positions: Arc::new(Self::positions(&index)),
             primary: Arc::new(Self::primary_readings(&index)),
             index: Arc::new(index),
             complements: Arc::new(complements),
@@ -487,6 +501,8 @@ impl MemLexicon {
             },
         );
         MemLexicon {
+            followers: Arc::new(Self::followers(&index)),
+            positions: Arc::new(Self::positions(&index)),
             primary: Arc::new(Self::primary_readings(&index)),
             index: Arc::new(index),
             complements: Arc::new(complements),
@@ -557,6 +573,59 @@ impl MemLexicon {
                 )
             })
             .collect()
+    }
+
+    fn followers(index: &Index) -> FxHashMap<char, Vec<char>> {
+        let mut graph = FxHashMap::default();
+        for g in 0..index.group_count() {
+            if index.key(g).len() != 2 {
+                continue;
+            }
+            for (text, _) in index.entries(g) {
+                let mut chars = text.chars();
+                if let (Some(a), Some(b), None) = (chars.next(), chars.next(), chars.next())
+                    && a != b
+                    && is_han(a)
+                    && is_han(b)
+                {
+                    graph.entry(a).or_insert_with(Vec::new).push(b);
+                }
+            }
+        }
+        for row in graph.values_mut() {
+            row.sort_unstable();
+            row.dedup();
+        }
+        graph
+    }
+
+    fn positions(index: &Index) -> FxHashMap<(char, usize), [u32; 3]> {
+        let mut counts = FxHashMap::default();
+        for g in 0..index.group_count() {
+            let len = index.key(g).len();
+            if len < 2 {
+                continue;
+            }
+            for (word, _) in index.entries(g) {
+                if word.chars().count() == len {
+                    for (pos, ch) in word.chars().enumerate() {
+                        let role = if pos == 0 {
+                            0
+                        } else if pos + 1 == len {
+                            2
+                        } else {
+                            1
+                        };
+                        counts.entry((ch, len)).or_insert([0; 3])[role] += 1;
+                        if len > 2 {
+                            // Pool evidence for lengths unseen in the dictionary.
+                            counts.entry((ch, 0)).or_insert([0; 3])[role] += 1;
+                        }
+                    }
+                }
+            }
+        }
+        counts
     }
 
     fn primary_readings(index: &Index) -> FxHashMap<char, Syllable> {
@@ -776,6 +845,37 @@ impl MemLexicon {
 }
 
 impl Lexicon for MemLexicon {
+    fn partner_bonus(&self, a: char, b: char) -> f32 {
+        let (Some(left), Some(right)) = (self.followers.get(&a), self.followers.get(&b)) else {
+            return 0.0;
+        };
+        if a == b {
+            return 0.0;
+        }
+        // AX, BX and XB supply two distinct links from A to B. Weight the
+        // most specific partner by inverse document frequency.
+        left.iter()
+            .filter(|x| right.binary_search(x).is_ok())
+            .filter_map(|x| {
+                let row = self.followers.get(x)?;
+                if row.binary_search(&b).is_err() {
+                    return None;
+                }
+                let degree = self.positions.get(&(*x, 2))?[2];
+                Some((self.followers.len() as f32 / (1 + degree) as f32).ln())
+            })
+            .fold(0.0, f32::max)
+    }
+
+    fn compound_counts(&self, ch: char, len: usize) -> [u32; 3] {
+        self.positions
+            .get(&(ch, len))
+            .filter(|v| v.iter().sum::<u32>() >= 5)
+            .or_else(|| self.positions.get(&(ch, 0)))
+            .copied()
+            .unwrap_or_default()
+    }
+
     fn primary_reading(&self, ch: char) -> Option<Syllable> {
         self.primary.get(&ch).copied()
     }

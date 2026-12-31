@@ -445,6 +445,14 @@ impl Lexicon for RecentLexicon<'_> {
         self.base.has_prefix(syls) || self.repeated(syls).is_some()
     }
 
+    fn partner_bonus(&self, a: char, b: char) -> f32 {
+        self.base.partner_bonus(a, b)
+    }
+
+    fn compound_counts(&self, ch: char, len: usize) -> [u32; 3] {
+        self.base.compound_counts(ch, len)
+    }
+
     fn primary_reading(&self, ch: char) -> Option<Syllable> {
         self.base.primary_reading(ch)
     }
