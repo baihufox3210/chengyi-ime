@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- Run the language model several times faster on processors with AVX2 when using the release package. The daemon picks the matching build at startup, and older x86-64 processors keep the compatible one. Packages built on your own machine already had this speed.
+
 ## 1.15.3 — 2026-12-31
 
 - Match the Vocabulary, Models, Plugins and Settings pages to the home page. Cards follow their content height, with scrolling available when needed.

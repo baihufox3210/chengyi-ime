@@ -67,7 +67,7 @@ cd chengyi-ime
 
 `install.sh --build` builds the package from the checkout instead of downloading it, installs it, enables the daemon, applies the symbol-grid environment to your running session and restarts fcitx5, so nothing needs a re-login.
 
-The package holds the daemon, the fcitx5 addon, the manager, the systemd user service, the lexicon and word-pair tables from release [`data-stats-9f0b7c9`](https://github.com/baihufox3210/chengyi-ime/releases/tag/data-stats-9f0b7c9), the English word list and the chengyi-di language model (about 15 MB). The PKGBUILD pins and checks its data downloads. The quick installer fetches the package and its checksum from the same release. To verify against an independently trusted SHA-256, run `CHENGYI_PACKAGE_SHA256="$trusted_digest" ./install.sh` from a trusted checkout.
+The package holds the daemon, the fcitx5 addon, the manager, the systemd user service, the lexicon and word-pair tables from release [`data-stats-9f0b7c9`](https://github.com/baihufox3210/chengyi-ime/releases/tag/data-stats-9f0b7c9), the English word list and the chengyi-di language model (about 15 MB). The release package also has a second daemon for processors with AVX2 (x86-64-v3), which the first one switches to at startup. The PKGBUILD pins and checks its data downloads. The quick installer fetches the package and its checksum from the same release. To verify against an independently trusted SHA-256, run `CHENGYI_PACKAGE_SHA256="$trusted_digest" ./install.sh` from a trusted checkout.
 
 <details>
 <summary><b>Other distributions (manual build)</b></summary>

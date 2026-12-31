@@ -6,6 +6,8 @@ use history::{normalize_word, to_event};
 #[cfg(all(feature = "llama", target_os = "linux", target_env = "gnu"))]
 mod adaptive;
 mod config;
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+mod cpu;
 
 use ime_core::abbrev::AbbrevTable;
 use ime_core::lexicon::PairTable;
@@ -936,6 +938,9 @@ fn check_service(endpoint: Option<String>) -> io::Result<()> {
 }
 
 fn main() -> ExitCode {
+    #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+    cpu::use_best_build();
+
     let args = match parse_args(std::env::args().skip(1)) {
         Ok(Some(a)) => a,
         Ok(None) => {
