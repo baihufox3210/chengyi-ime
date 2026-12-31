@@ -82,8 +82,10 @@ jobs:
           cat arch/SHA256SUMS windows/SHA256SUMS > SHA256SUMS
           # Don't publish an earlier build after a tag was moved.
           test "$(gh api "repos/$GITHUB_REPOSITORY/commits/$GITHUB_REF_NAME" --jq .sha)" = "$GITHUB_SHA"
+          # GitHub follows first parents only and misses releases that came in through a merge.
+          previous=$(gh release view --repo "$GITHUB_REPOSITORY" --json tagName --jq .tagName)
           gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" \
-            --verify-tag --title "$GITHUB_REF_NAME" --generate-notes \
+            --verify-tag --title "$GITHUB_REF_NAME" --generate-notes --notes-start-tag "$previous" \
             arch/chengyi-ime-x86_64.pkg.tar.zst windows/chengyi-ime-windows-x64-setup.exe SHA256SUMS
 
   windows-data:
