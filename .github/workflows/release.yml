@@ -94,12 +94,7 @@ jobs:
           startdir="$GITHUB_WORKSPACE/dist/arch"
           srcdir=$(mktemp -d "$RUNNER_TEMP/chengyi-data.XXXXXX")
           source "$startdir/PKGBUILD"
-          for i in "${!source[@]}"; do
-            artifact=${source[i]%%::*}
-            curl -fsSL --proto '=https' --tlsv1.2 --retry 3 --max-time 300 \
-              "${source[i]#*::}" -o "$srcdir/$artifact"
-            (cd "$srcdir" && sha256sum --check --status <<<"${sha256sums[i]}  $artifact")
-          done
+          fetch_data
           cargo build --release --locked -p ime-cli
           prepare_data
           output="$RUNNER_TEMP/windows-data"

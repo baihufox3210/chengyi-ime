@@ -79,6 +79,7 @@ const
 
 var
   AsideFrom, AsideTo: TStringList;
+  RestorePending: Boolean;
 
 function RunHidden(const Exe, Params: String): Integer;
 begin
@@ -215,13 +216,14 @@ begin
 end;
 
 { Handles everyone who is signed in. ExecAsOriginalUser only covers whoever opened the installer. }
-procedure RunForUsers(const Dir, Params: String);
+function RunForUsers(const Dir, Params: String): Boolean;
 var
   Code: Integer;
 begin
   Code := RunHidden(ExpandConstant('{sys}\WindowsPowerShell\v1.0\powershell.exe'),
                     '-NoProfile -ExecutionPolicy Bypass -File "' + Dir + '\users.ps1" ' + Params);
-  if Code <> 0 then
+  Result := Code = 0;
+  if not Result then
     Log('users.ps1 ' + Params + ' failed with code ' + IntToStr(Code) + '.');
 end;
 
@@ -232,8 +234,14 @@ end;
 
 function PrepareToInstall(var NeedsRestart: Boolean): String;
 begin
-  ExtractTemporaryFile('users.ps1');
-  RunForUsers(ExpandConstant('{tmp}'), '-Action SaveDaemonUsers -List "' + DaemonUsers + '"');
+  if not FileExists(ExpandConstant('{tmp}\users.ps1')) then
+    ExtractTemporaryFile('users.ps1');
+  if not RunForUsers(ExpandConstant('{tmp}'), '-Action SaveDaemonUsers -List "' + DaemonUsers + '"') or
+     not FileExists(DaemonUsers) then begin
+    Result := '無法記錄使用中的輸入法服務，請重試。';
+    exit;
+  end;
+  RestorePending := True;
   StopProcesses;
   Result := '';
 end;
@@ -258,6 +266,21 @@ begin
     Log('Could not add the keyboard to the language list (code ' + IntToStr(Code) + ').');
 end;
 
+{ The previous version may not include users.ps1. Use the copy from setup. }
+procedure RestoreDaemons;
+var
+  Lines: TArrayOfString;
+  I: Integer;
+begin
+  if not RestorePending then exit;
+  RestorePending := False;
+  if not RunForUsers(ExpandConstant('{tmp}'), '-Action StartDaemons -List "' + DaemonUsers +
+                     '" -AppDir "' + ExpandConstant('{app}') + '"') then
+    SuppressibleMsgBox('部分使用者的輸入法服務可能未啟動，請重新登入。', mbError, MB_OK, IDOK);
+  if LoadStringsFromFile(DaemonUsers + '.results', Lines) then
+    for I := 0 to GetArrayLength(Lines) - 1 do Log('Daemon: ' + Lines[I]);
+end;
+
 procedure StartPrograms;
 var
   Code: Integer;
@@ -267,8 +290,7 @@ begin
   if ExpandConstant('{param:RELAUNCH|0}') = '1' then
     ExecAsOriginalUser(ExpandConstant('{app}\chengyi-ime-manager.exe'), '', ExpandConstant('{app}'), SW_SHOWNORMAL, ewNoWait, Code);
   { StopProcesses also closed the daemons of other people. }
-  if FileExists(DaemonUsers) then
-    RunForUsers(ExpandConstant('{app}'), '-Action StartDaemons -List "' + DaemonUsers + '"');
+  RestoreDaemons;
 end;
 
 procedure CurStepChanged(CurStep: TSetupStep);
@@ -290,6 +312,7 @@ end;
 procedure DeinitializeSetup;
 begin
   RestoreAsideFiles;
+  RestoreDaemons;
 end;
 
 procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);

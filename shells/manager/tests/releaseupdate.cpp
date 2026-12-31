@@ -80,7 +80,9 @@ int main(int argc, char **argv) {
     if (!out.tag.isEmpty() || !out.error.isEmpty()) return 4;
     // A release without a Windows installer must not be offered.
     out = run(false, "1.15.2", "v1.16.0", other, program);
-    if (!out.tag.isEmpty() || out.error.isEmpty()) return 5;
+    if (!out.done || !out.tag.isEmpty() || !out.error.isEmpty()) return 5;
+    out = run(false, "1.15.2", "v1.16.0", other + "invalid  " + name + "\n", program);
+    if (!out.tag.isEmpty() || out.error.isEmpty()) return 9;
     out = run(false, "1.15.2", "windows-v1.16.0", sums, program);
     if (!out.tag.isEmpty() || out.error.isEmpty()) return 6;
 

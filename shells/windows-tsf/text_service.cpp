@@ -684,7 +684,10 @@ private:
         if (page_.empty()) return;
         TF_SELECTION selection{};
         ULONG count = 0;
-        if (FAILED(context->GetSelection(cookie, TF_DEFAULT_SELECTION, 1, &selection, &count)) || !count) return;
+        if (FAILED(context->GetSelection(cookie, TF_DEFAULT_SELECTION, 1, &selection, &count)) || !count || !selection.range) {
+            candidates_.clear();
+            return;
+        }
         ComPtr<ITfRange> caret;
         caret.Attach(selection.range);
         candidates_.show(context, cookie, caret.Get(), page_);

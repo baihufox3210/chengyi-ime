@@ -132,8 +132,14 @@ void ReleaseUpdate::readChecksums(const QString &tag) {
             finish({}, QStringLiteral("無法取得安裝檔校驗碼。"));
             return;
         }
-        const auto digest = digestOf(reply->read(kMaxChecksums), installerName().toLatin1());
-        if (digest.isEmpty()) {
+        const auto sums = reply->read(kMaxChecksums);
+        const auto name = installerName().toLatin1();
+        const auto digest = digestOf(sums, name);
+        if (state_ == State::Checking && !sums.contains(name) &&
+            !digestOf(sums, "chengyi-ime-x86_64.pkg.tar.zst").isEmpty()) {
+            // Stable releases currently ship only the Arch package.
+            finish({}, {});
+        } else if (digest.isEmpty()) {
             finish({}, QStringLiteral("%1 還沒有 Windows 安裝檔。").arg(tag));
         } else if (state_ == State::Checking) {
             finish(tag, {});

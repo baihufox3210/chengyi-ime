@@ -118,6 +118,7 @@ public:
         return S_OK;
     }
     HRESULT STDMETHODCALLTYPE GetSelection(TfEditCookie, ULONG, ULONG, TF_SELECTION *selection, ULONG *count) override {
+        if (!selectionAvailable) return E_FAIL;
         *selection = {&range_, {TF_AE_NONE, FALSE}};
         *count = 1;
         return S_OK;
@@ -132,6 +133,7 @@ public:
     }
     HRESULT STDMETHODCALLTYPE InsertEmbeddedAtSelection(TfEditCookie, DWORD, IDataObject *, ITfRange **) override { return E_NOTIMPL; }
 
+    bool selectionAvailable = true;
     std::wstring text;
 
 private:
@@ -174,6 +176,11 @@ bool testPalette(ITfKeyEventSink *keys, ITfTextLayoutSink *layout, Document &doc
     press(keys, &document, 'E', true);
     if (!check(findPopup() != nullptr, "open the emoji palette without the daemon")) return false;
 
+    document.selectionAvailable = false;
+    layout->OnLayoutChange(&document, TF_LC_CHANGE, &document.view);
+    if (!check(!findPopup(), "hide the palette when selection is unavailable")) return false;
+    document.selectionAvailable = true;
+
     // Programs that lay out text later have no position to give during the key.
     document.view.layout = TF_E_NOLAYOUT;
     layout->OnLayoutChange(&document, TF_LC_CHANGE, &document.view);
@@ -186,8 +193,8 @@ bool testPalette(ITfKeyEventSink *keys, ITfTextLayoutSink *layout, Document &doc
 
     // The service looks for the daemon again after two seconds.
     Sleep(2'100);
-    press(keys, &document, '1');
-    return check(document.text.size() >= 2 && IS_HIGH_SURROGATE(document.text[0]), "choose an emoji after a pause") &&
+    press(keys, &document, VK_NUMPAD1);
+    return check(document.text.size() >= 2 && IS_HIGH_SURROGATE(document.text[0]), "choose an emoji by keypad after a pause") &&
            check(!findPopup(), "close the palette");
 }
 

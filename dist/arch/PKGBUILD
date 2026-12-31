@@ -100,6 +100,18 @@ build_classicui() {
   cd "$_root"
 }
 
+# CI and Windows need the packaged data, but only makepkg builds Classic UI.
+fetch_data() (
+  cd "$srcdir" || exit 1
+  for i in "${!source[@]}"; do
+    artifact=${source[i]%%::*}
+    [[ $artifact != "fcitx5-$_fcitxver.tar.gz" ]] || continue
+    curl -fsSL --proto '=https' --tlsv1.2 --retry 3 --max-time 300 \
+      "${source[i]#*::}" -o "$artifact" || exit 1
+    sha256sum --check --quiet <<<"${sha256sums[i]}  $artifact" || exit 1
+  done
+)
+
 prepare_data() {
   python3 -I scripts/convert_english.py "$srcdir/en_50k-${_freqwords:0:7}.txt" >"$srcdir/english.txt"
   python3 -I scripts/build_stats.py fragments --lexicon "$srcdir/lexicon-$_lexicon.tsv" \

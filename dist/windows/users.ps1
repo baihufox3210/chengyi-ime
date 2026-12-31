@@ -3,11 +3,12 @@
 param(
     [Parameter(Mandatory)][ValidateSet('SaveDaemonUsers', 'StartDaemons', 'RemoveKeyboards')][string]$Action,
     # Holds the SID of everyone whose daemon was running, one per line.
-    [string]$List
+    [string]$List,
+    [string]$AppDir = $PSScriptRoot
 )
 
 $ErrorActionPreference = 'Stop'
-$daemon = Join-Path $PSScriptRoot 'chengyi-ime-daemon.exe'
+$daemon = Join-Path $AppDir 'chengyi-ime-daemon.exe'
 $tip = '0404:{1FC34C90-3112-45ED-9E84-DD4B5059E886}{261469A0-B4F8-4619-B775-63AD3D3657E8}'
 # Local, domain and Microsoft Entra accounts, but no services.
 $person = '^S-1-(5-21|12-1)-[0-9-]+$'
@@ -15,7 +16,14 @@ $person = '^S-1-(5-21|12-1)-[0-9-]+$'
 function Get-DaemonUser {
     Get-CimInstance Win32_Process -Filter "Name = 'chengyi-ime-daemon.exe'" | ForEach-Object {
         # The process can end in the meantime.
-        try { (Invoke-CimMethod -InputObject $_ -MethodName GetOwnerSid).Sid } catch { Write-Warning $_ }
+        $process = $_
+        try {
+            $owner = Invoke-CimMethod -InputObject $process -MethodName GetOwnerSid
+            if (!$owner.Sid) { throw "Cannot determine the daemon owner for PID $($process.ProcessId)." }
+            $owner.Sid
+        } catch {
+            if (Get-Process -Id $process.ProcessId -ErrorAction SilentlyContinue) { throw }
+        }
     } | Where-Object { $_ -match $person } | Sort-Object -Unique
 }
 
@@ -24,7 +32,7 @@ function Get-DaemonUser {
 # scheduler. Deleting the task does not end the program.
 function Invoke-AsUser([string]$Sid, [string]$Program, [string]$Arguments, [switch]$Wait) {
     $name = 'Chengyi IME ' + [Guid]::NewGuid().ToString('N')
-    $command = @{ Execute = $Program; WorkingDirectory = $PSScriptRoot }
+    $command = @{ Execute = $Program; WorkingDirectory = $AppDir }
     if ($Arguments) { $command.Argument = $Arguments }
     $task = @{
         TaskName = $name
@@ -63,12 +71,29 @@ function Get-KeyboardUser {
 }
 
 switch ($Action) {
-    'SaveDaemonUsers' { Set-Content -LiteralPath $List -Value @(Get-DaemonUser) -Encoding Ascii }
+    'SaveDaemonUsers' {
+        $users = @(Get-DaemonUser)
+        [IO.File]::WriteAllLines($List, [string[]]$users, [Text.Encoding]::ASCII)
+    }
     'StartDaemons' {
         $running = @(Get-DaemonUser)
-        foreach ($sid in Get-Content -LiteralPath $List | Where-Object { $_ -match $person -and $_ -notin $running }) {
-            try { Invoke-AsUser $sid $daemon } catch { Write-Warning $_ }
+        $failed = @()
+        $results = [Collections.Generic.List[string]]::new()
+        foreach ($sid in Get-Content -LiteralPath $List | Where-Object { $_ -match $person }) {
+            if ($sid -in $running) {
+                $results.Add("$sid already running")
+                continue
+            }
+            try {
+                Invoke-AsUser $sid $daemon
+                $results.Add("$sid started")
+            } catch {
+                $failed += $sid
+                $results.Add("$sid failed: $_")
+            }
         }
+        [IO.File]::WriteAllLines("$List.results", $results, [Text.Encoding]::UTF8)
+        if ($failed.Count) { throw "Failed to restart daemon for $failed" }
     }
     'RemoveKeyboards' {
         $powershell = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'

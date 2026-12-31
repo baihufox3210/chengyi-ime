@@ -20,6 +20,8 @@ ColumnLayout {
         if (root.backend.updating || root.backend.reloadPending) return root.backend.updateStatus
         if (root.backend.updateCheckError.length > 0) return root.backend.updateCheckError
         if (root.backend.updateStatus.length > 0) return root.backend.updateStatus
+        if (Qt.platform.os === "windows" && !root.hasUpdate && !root.backend.checkingUpdate)
+            return "請到發布頁下載最新的 Windows 預覽版。"
         if (!root.hasUpdate && !root.backend.checkingUpdate && root.backend.installedVersion.length > 0)
             return "已是最新版本。"
         return ""
@@ -27,6 +29,14 @@ ColumnLayout {
 
     Layout.fillWidth: true
     spacing: 8
+
+    Btn {
+        Layout.fillWidth: true
+        visible: Qt.platform.os === "windows" && !root.showPrimary
+        text: "下載 Windows 預覽版"
+        iconName: "download"
+        onClicked: Qt.openUrlExternally("https://github.com/baihufox3210/chengyi-ime/releases")
+    }
 
     RowLayout {
         Layout.fillWidth: true
@@ -46,7 +56,8 @@ ColumnLayout {
             visible: root.backend.installedVersion.length === 0
         }
         Btn {
-            text: root.backend.checkingUpdate ? "正在檢查…" : "檢查更新"
+            text: root.backend.checkingUpdate ? "正在檢查…"
+                : Qt.platform.os === "windows" ? "檢查正式版" : "檢查更新"
             implicitHeight: 26
             enabled: !root.backend.updating && !root.backend.busy && !root.backend.checkingUpdate
             onClicked: root.backend.checkForUpdates()

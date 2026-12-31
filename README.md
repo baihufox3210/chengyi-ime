@@ -43,7 +43,7 @@ No mode switch. Nothing leaves your computer.</p>
 
 ### Windows 11 x64
 
-Windows is available as a preview. Download `chengyi-ime-windows-x64-setup.exe` from the newest Windows pre-release (**Windows 預覽版**) on the [releases page](https://github.com/baihufox3210/chengyi-ime/releases) and run it. It installs the input method, daemon, manager, dictionaries and CPU model, and adds the keyboard. To upgrade, run a newer installer. The update button in the manager only finds stable releases, which don't include Windows yet. No restart is needed, but programs that are already open keep the old version until you reopen them. The installer is not signed yet. See the [Windows guide](shells/windows-tsf/README.md) for details.
+Windows is available as a preview. Download `chengyi-ime-windows-x64-setup.exe` from the newest Windows pre-release (**Windows 預覽版**) on the [releases page](https://github.com/baihufox3210/chengyi-ime/releases) and run it. It installs the input method, daemon, manager, dictionaries and CPU model, and adds the keyboard. To upgrade, click **下載 Windows 預覽版** in the manager and run the newest Windows preview installer from the releases page. **檢查正式版** checks stable releases only. No restart is needed, but programs that are already open keep the old version until you reopen them. The installer is not signed yet. See the [Windows guide](shells/windows-tsf/README.md) for details.
 
 ### Arch Linux
 
