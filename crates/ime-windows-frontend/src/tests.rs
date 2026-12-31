@@ -45,6 +45,22 @@ fn preflight_does_not_type_and_candidate_selection_commits_mixed_text() {
 }
 
 #[test]
+fn keypad_digits_reach_the_program_or_join_the_composition() {
+    let mut frontend = frontend();
+    let keypad = |ch| KeyEvent {
+        mods: mods::KEYPAD,
+        ..KeyEvent::char(ch)
+    };
+    assert!(!dispatch(&mut frontend, keypad('1')));
+    for ch in "su3".chars() {
+        assert!(dispatch(&mut frontend, KeyEvent::char(ch)));
+    }
+    assert!(dispatch(&mut frontend, keypad('1')));
+    assert!(dispatch(&mut frontend, KeyEvent::named(NamedKey::Enter)));
+    assert_eq!(String::from_utf16(&frontend.update.commit).unwrap(), "你1");
+}
+
+#[test]
 fn escape_and_focus_reset_clear_composition_and_shortcuts_pass() {
     let mut frontend = frontend();
     let ctrl_c = KeyEvent {

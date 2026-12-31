@@ -133,6 +133,7 @@ Put a model at `~/.local/share/chengyi-ime/models/model.gguf`: `chengyi-di-Q4_K_
 | `←` `→` in candidates | Previous / next page ("page a/b" at the top). `↑` `↓` move the highlight; `PageUp` `PageDown` also change page |
 | `←` `→` `Home` `End` | Move the cursor by syllable |
 | `Tab` after punctuation | Toggle full-width / half-width |
+| Numeric keypad | Types digits and `.` `+` `-` `*` `/` themselves, never Zhuyin. In an open candidate list, digits pick as usual |
 | `Backspace` `Delete` | One character of converted text, one key of Zhuyin or English still being typed. On an automatic fix, Backspace undoes it; undoing the same fix twice stops it for good |
 
 | Key | Output | Key | Output |

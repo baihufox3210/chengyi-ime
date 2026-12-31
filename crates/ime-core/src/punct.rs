@@ -38,7 +38,18 @@ pub fn fullwidth(key: char) -> Option<char> {
 }
 
 pub fn halfwidth(p: char) -> Option<char> {
-    table().half.get(&p).copied()
+    let narrow = || {
+        let c = char::from_u32(u32::from(p).checked_sub(WIDE_OFFSET)?)?;
+        c.is_ascii_graphic().then_some(c)
+    };
+    table().half.get(&p).copied().or_else(narrow)
+}
+
+const WIDE_OFFSET: u32 = 0xfee0;
+
+/// The full-width form of any printable ASCII character, such as １ for 1.
+pub fn wide_form(c: char) -> Option<char> {
+    char::from_u32(u32::from(c) + WIDE_OFFSET).filter(|_| c.is_ascii_graphic())
 }
 
 #[cfg(test)]
@@ -61,6 +72,10 @@ mod tests {
             assert_eq!(halfwidth(v), Some(k));
         }
         assert_eq!(halfwidth('你'), None);
+        for c in '!'..='~' {
+            assert_eq!(halfwidth(wide_form(c).unwrap()), Some(c));
+        }
+        assert_eq!(wide_form(' '), None);
     }
 
     #[test]

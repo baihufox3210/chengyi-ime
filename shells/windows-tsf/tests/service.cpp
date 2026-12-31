@@ -146,6 +146,27 @@ void press(ITfKeyEventSink *keys, ITfContext *context, WPARAM vk, bool palette =
     if (eaten) keys->OnKeyDown(context, vk, data, &eaten);
 }
 
+bool takes(ITfKeyEventSink *keys, ITfContext *context, WPARAM vk) {
+    BYTE state[256]{};
+    SetKeyboardState(state);
+    BOOL eaten = FALSE;
+    keys->OnTestKeyDown(context, vk, static_cast<LPARAM>(MapVirtualKeyW(static_cast<UINT>(vk), MAPVK_VK_TO_VSC)) << 16 | 1, &eaten);
+    return eaten;
+}
+
+bool testKeypad(ITfKeyEventSink *keys, ITfContext *context) {
+    for (WPARAM digit = 0; digit < 10; ++digit) {
+        // 3, 4, 6 and 7 are tones, which cannot start a syllable.
+        if (digit != 3 && digit != 4 && digit != 6 && digit != 7 &&
+            !check(takes(keys, context, '0' + digit), "type Zhuyin with the top row")) return false;
+        if (!check(!takes(keys, context, VK_NUMPAD0 + digit), "leave keypad digits to the program")) return false;
+    }
+    for (const WPARAM vk : {VK_MULTIPLY, VK_ADD, VK_SUBTRACT, VK_DECIMAL, VK_DIVIDE}) {
+        if (!check(!takes(keys, context, vk), "leave keypad operators to the program")) return false;
+    }
+    return true;
+}
+
 bool testPalette(ITfKeyEventSink *keys, ITfTextLayoutSink *layout, Document &document) {
     press(keys, &document, 'E', true);
     if (!check(findPopup() != nullptr, "open the emoji palette without the daemon")) return false;
@@ -187,6 +208,7 @@ int main() {
                        SUCCEEDED(service.As(&keys)) &&
                        SUCCEEDED(service->QueryInterface(kTextLayoutSink, reinterpret_cast<void **>(layout.GetAddressOf()))) &&
                        SUCCEEDED(service->ActivateEx(&manager, 1, 0)), "activate the service") &&
+                 testKeypad(keys.Get(), &document) &&
                  testPalette(keys.Get(), layout.Get(), document);
         if (service) service->Deactivate();
     }

@@ -197,7 +197,10 @@ impl KeyPreview {
             return self.composing;
         }
         key.ch.is_some_and(|c| {
-            c.is_ascii() && !c.is_control() && (self.composing || can_start_preedit(keymap, c))
+            c.is_ascii()
+                && !c.is_control()
+                && (self.composing
+                    || (key.mods & mods::KEYPAD == 0 && can_start_preedit(keymap, c)))
         })
     }
 }
@@ -659,8 +662,20 @@ impl Engine {
                 pass_with(self.commit(ctx, None))
             };
         }
-        if empty && !can_start_preedit(&*self.keymap, c) {
+        let keypad = key.mods & mods::KEYPAD != 0;
+        if empty && (keypad || !can_start_preedit(&*self.keymap, c)) {
             return pass();
+        }
+
+        if keypad && let Some(wide) = punct::wide_form(c) {
+            // Like half-width punctuation, it never joins the keys around it.
+            return self.insert(
+                ctx,
+                RawKey {
+                    ch: wide,
+                    hint: LangHint::En,
+                },
+            );
         }
 
         let hint = if c.is_ascii_uppercase() {

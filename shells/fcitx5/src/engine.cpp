@@ -166,15 +166,24 @@ uint32_t namedKey(fcitx::KeySym s) {
     case FcitxKey_Escape: return IME_KEY_ESCAPE;
     case FcitxKey_Tab:
     case FcitxKey_ISO_Left_Tab: return IME_KEY_TAB;
-    case FcitxKey_Left: return IME_KEY_LEFT;
-    case FcitxKey_Right: return IME_KEY_RIGHT;
-    case FcitxKey_Up: return IME_KEY_UP;
-    case FcitxKey_Down: return IME_KEY_DOWN;
-    case FcitxKey_Delete: return IME_KEY_DELETE;
-    case FcitxKey_Home: return IME_KEY_HOME;
-    case FcitxKey_End: return IME_KEY_END;
-    case FcitxKey_Page_Up: return IME_KEY_PAGE_UP;
-    case FcitxKey_Page_Down: return IME_KEY_PAGE_DOWN;
+    case FcitxKey_Left:
+    case FcitxKey_KP_Left: return IME_KEY_LEFT;
+    case FcitxKey_Right:
+    case FcitxKey_KP_Right: return IME_KEY_RIGHT;
+    case FcitxKey_Up:
+    case FcitxKey_KP_Up: return IME_KEY_UP;
+    case FcitxKey_Down:
+    case FcitxKey_KP_Down: return IME_KEY_DOWN;
+    case FcitxKey_Delete:
+    case FcitxKey_KP_Delete: return IME_KEY_DELETE;
+    case FcitxKey_Home:
+    case FcitxKey_KP_Home: return IME_KEY_HOME;
+    case FcitxKey_End:
+    case FcitxKey_KP_End: return IME_KEY_END;
+    case FcitxKey_Page_Up:
+    case FcitxKey_KP_Page_Up: return IME_KEY_PAGE_UP;
+    case FcitxKey_Page_Down:
+    case FcitxKey_KP_Page_Down: return IME_KEY_PAGE_DOWN;
     default: return IME_KEY_NONE;
     }
 }
@@ -185,6 +194,9 @@ uint32_t modsOf(const fcitx::Key &key) {
     if (key.states().test(fcitx::KeyState::Ctrl)) m |= IME_MOD_CTRL;
     if (key.states().test(fcitx::KeyState::Alt)) m |= IME_MOD_ALT;
     if (key.states().test(fcitx::KeyState::Super)) m |= IME_MOD_SUPER;
+    // With Num Lock off the keypad sends the navigation keys above instead.
+    const auto sym = key.sym();
+    if ((sym >= FcitxKey_KP_Multiply && sym <= FcitxKey_KP_9) || sym == FcitxKey_KP_Equal) m |= IME_MOD_KEYPAD;
     return m;
 }
 

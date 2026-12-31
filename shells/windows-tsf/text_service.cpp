@@ -45,6 +45,9 @@ NamedKey mapNamedKey(WPARAM vk) {
     }
 }
 
+// With Num Lock off the keypad sends the navigation keys above instead.
+bool keypadCharacter(WPARAM vk) { return vk >= VK_NUMPAD0 && vk <= VK_DIVIDE; }
+
 wchar_t ctrlPunctuation(WPARAM vk, bool shift) {
     switch (vk) {
     case VK_OEM_COMMA: return shift ? L'<' : L',';
@@ -76,6 +79,7 @@ Key translateKey(WPARAM vk, LPARAM data) {
         key.ch = static_cast<uint32_t>(vk - 'A' + 'a');
         return key;
     }
+    if (keypadCharacter(vk)) key.mods |= Keypad;
     if (key.named != NamedKey::None || key.mods & (Alt | Super) || vk == VK_PACKET || vk >= 256) return key;
 
     if ((key.mods & Ctrl) && vk >= 'A' && vk <= 'Z') {
