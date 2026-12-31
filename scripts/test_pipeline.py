@@ -102,38 +102,62 @@ class PipelineTests(unittest.TestCase):
         # 40 ordinary words per band set the usual number of predecessors.
         common = [chr(0x4E00 + i) + "常" for i in range(40)]
         rare = [chr(0x4E00 + i) + "少" for i in range(40)]
-        freq = {w: 1000.0 for w in common} | {w: 100.0 for w in rare}
-        # 片段 is part of a longer word; 專名 is just as rare in pairs but stands alone;
-        # 台字 only lacks pairs because they are filed under 臺字.
-        freq |= {"片段": 1000.0, "長片段": 900.0, "專名": 1000.0}
-        freq |= {"台字": 1000.0, "臺字": 1000.0, "台字長": 900.0}
-        pairs = [(p, w, 1.0) for w in common + ["臺字", "長片段"] for p in common + rare]
+        rows = [(w, "ㄅ ㄔㄤˊ", 1000.0) for w in common] + [(w, "ㄅ ㄕㄠˇ", 200.0) for w in rare]
+        # Every word below has too few predecessors for its frequency.
+        few = ["片段", "開頭", "詞目", "專名", "台字", "琳瑯", "兩讀"]
+        rows += [(w, f"ㄆ {w}", 1000.0) for w in few if w != "兩讀"]
+        rows += [("兩讀", "ㄌ ㄉㄨˊ", 900.0), ("兩讀", "ㄌ ㄉㄡˋ", 110.0)]
+        rows += [
+            ("長片段", "ㄔ ㄆ ㄉ", 900.0),
+            ("開頭長", "ㄎ ㄊ ㄔ", 900.0),
+            ("長詞目", "ㄔ ㄘ ㄇ", 900.0),
+            ("長台字", "ㄔ ㄊ ㄗ", 900.0),
+            ("滿琳瑯", "ㄇ ㄌ ㄌ", 900.0),
+            ("滿琳琅", "ㄇ ㄌ ㄌ", 900.0),
+            ("長兩讀", "ㄔ ㄌ ㄉ", 900.0),
+            ("臺字", "ㄊ ㄗ", 1000.0),
+            ("琳琅", "ㄌ ㄌ", 1000.0),
+        ]
+        varied = common + ["臺字", "琳琅"]
+        pairs = [(p, w, 1.0) for w in varied for p in common + rare]
         pairs += [(p, w, 1.0) for w in rare for p in common]
-        pairs += [("一常", w, 2.0) for w in ("片段", "專名", "台字")]
+        pairs += [("一常", w, 2.0) for w in few]
         with tempfile.TemporaryDirectory() as tmp:
             tmp = Path(tmp)
-            (tmp / "lexicon").write_text("".join(f"{w}\tㄅ\t{f}\n" for w, f in freq.items()))
+            (tmp / "lexicon").write_text("".join(f"{w}\t{r}\t{f}\n" for w, r, f in rows))
             (tmp / "bigram").write_text(
                 "# note\n一常\t\t0.5000\n" + "".join(f"{p}\t{w}\t{b:.4f}\n" for p, w, b in pairs)
             )
             (tmp / "variants").write_text("臺灣\tㄅ\t0\t台灣\tsource\n")
-            args = ["fragments", "--lexicon", f"{tmp}/lexicon", "--bigram", f"{tmp}/bigram"]
-            args += ["--variants", f"{tmp}/variants"]
+            args = ["fragments", "--headwords", "unused"]
+            for name in ("lexicon", "bigram", "variants"):
+                args += [f"--{name}", f"{tmp}/{name}"]
             args += ["--lexicon-out", f"{tmp}/l", "--bigram-out", f"{tmp}/b"]
-            with patch("sys.argv", ["build_stats.py", *args]), redirect_stderr(io.StringIO()):
+            with (
+                patch.object(stats, "headwords", return_value={"詞目"}),
+                patch("sys.argv", ["build_stats.py", *args]),
+                redirect_stderr(io.StringIO()),
+            ):
                 stats.main()
-            after = {r[0]: float(r[2]) for r in map(str.split, (tmp / "l").read_text().splitlines())}
-            self.assertEqual({w for w in freq if after[w] != freq[w]}, {"片段"})
-            self.assertLess(after["片段"], 200)
+            header, *lines = (tmp / "l").read_text().splitlines()
+            after = {(w, r): float(f) for w, r, f in (line.split("\t") for line in lines)}
+            before = {(w, r): f for w, r, f in rows}
+            changed = {k: f for k, f in after.items() if f != before[k]}
+            self.assertEqual({w for w, _ in changed}, {"片段", "兩讀"})
+            self.assertLess(after["片段", "ㄆ 片段"], 300)
+            # Readings keep enough to beat words that only the dictionary knows.
+            self.assertGreaterEqual(min(changed.values()), stats.FRAGMENT_MIN_FREQ)
+            # The penalty restores the cost of every other word.
+            total = sum(f for _, _, f in rows)
+            penalty = float(header.removeprefix("#! word-penalty "))
+            self.assertAlmostEqual(sum(after.values()) * math.exp(penalty), total, delta=0.1)
             old = (tmp / "bigram").read_text().splitlines()
             new = (tmp / "b").read_text().splitlines()
-            changed = [n for o, n in zip(old, new, strict=True) if o != n]
-            self.assertEqual([n.rsplit("\t", 1)[0] for n in changed], ["一常\t片段"])
+            moved = [n.split("\t") for o, n in zip(old, new, strict=True) if o != n]
+            self.assertEqual([m[:2] for m in moved], [["一常", "片段"], ["一常", "兩讀"]])
             # The listed part of the conditional probability stays the same.
-            bonus = float(changed[0].rsplit("\t", 1)[1])
-            self.assertAlmostEqual(
-                math.expm1(bonus) * after["片段"] / (math.expm1(2.0) * freq["片段"]), 1, places=3
-            )
+            kept = math.expm1(float(moved[0][2])) * after["片段", "ㄆ 片段"]
+            self.assertAlmostEqual(kept / (math.expm1(2.0) * 1000.0), 1, places=3)
 
 
 if __name__ == "__main__":

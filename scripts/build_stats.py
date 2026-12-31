@@ -38,15 +38,19 @@
       依 P(前詞)·P*·加分 留下前 keep 組；`。` 代表句首與句尾。
 
   build_stats.py fragments --lexicon 詞庫.tsv --bigram bigram.tsv --variants data/zh/moe-preferred.tsv
-                 --lexicon-out 檔案 --bigram-out 檔案
+                 --headwords 簡編本.zip --lexicon-out 檔案 --bigram-out 檔案
       降低「長詞片段」的獨立詞頻。phrase.occ 的次數連長詞裡的片段也算：「責人」來自「負責人」、
       「看起」來自「看起來」、「分之」來自「百分之五」，單獨打時卻照這個次數蓋過真正的詞（分支）。
-      三項證據都成立才調降：
+      四項證據都成立才調降：
         - 接過它的前詞種類，比同頻率的詞少很多（少 FRAGMENT_GAP 以上，取自然對數）；
         - 詞對能解釋的出現機率不到 FRAGMENT_EXPLAINED；
-        - 包含它的長詞，頻率總和至少有它的 FRAGMENT_INSIDE。
+        - 出現在長詞中間或結尾，這些長詞的頻率總和至少有它的 FRAGMENT_INSIDE（一半）；
+          開頭的片段不算，「越來」是打「越來越」時一定會經過的狀態；
+        - 不是教育部簡編本的詞目（「會心」雖然在「會心一笑」裡，也能單獨用）。
       只動退避用的低階分布：詞對的加分會反向補回，已知前詞後面的 P(詞|前詞) 不變。
-      台／臺這類異體字共用證據，寫法不同不會被當成片段。
+      每個讀音調降後都不低於 FRAGMENT_MIN_FREQ，才不會輸給辭典收了、語料卻沒見過的罕用詞。
+      異體寫法共用證據：--variants 列的字（台／臺），以及長詞兩種寫法都收的字（琳瑯滿目／琳琅滿目）。
+      總頻率變小會讓每個詞的成本都跟著變，所以輸出 `#! word-penalty` 補回，其他詞的成本不變。
 
   build_stats.py ptt --csv Gossiping-QA-Dataset-2_0.csv [--exclude 評估檔]...
       把 PTT 八卦版問答語料（zake7749/Gossiping-Chinese-Corpus）的標題與推文各當一行語料輸出：
@@ -67,10 +71,13 @@ import bisect
 import collections
 import csv
 import heapq
+import importlib.util
+import itertools
 import math
 import re
 import statistics
 import sys
+from pathlib import Path
 
 BOUNDARY = "。"
 SOURCE_STARTS = ("<s>",)
@@ -421,9 +428,10 @@ FRAGMENT_GAP = 2.0
 FRAGMENT_SLACK = 1.0
 FRAGMENT_LIMIT = 4.0
 FRAGMENT_EXPLAINED = 0.5
-FRAGMENT_INSIDE = 0.25
-# 頻率太低的詞，前詞種類的估計不可靠。
-FRAGMENT_MIN_FREQ = 50.0
+FRAGMENT_INSIDE = 0.5
+# 頻率太低的詞，前詞種類的估計不可靠：不判斷，也不把其他詞降到這以下。
+# 要明顯高於 apply_moe.py 給辭典補充詞的 35，否則「一無」會輸給語料沒見過的「咿唔」。
+FRAGMENT_MIN_FREQ = 100.0
 # 每個頻率區間至少要有這麼多詞，才能拿中位數當標準。
 FRAGMENT_BAND = 30
 
@@ -445,6 +453,33 @@ def variant_key(path):
                 if len(diff) == 1:
                     parent[root(diff[0][1])] = root(diff[0][0])
     return lambda w: "".join(map(root, w))
+
+
+def shared_spellings(rows):
+    """從長詞找異體寫法：琳瑯滿目與琳琅滿目同音、只差一個字，所以「琳瑯」也是「琳琅」。"""
+    same_reading = collections.defaultdict(set)
+    for w, r, _ in rows:
+        if len(w) > 2:
+            same_reading[r].add(w)
+    shared = collections.defaultdict(set)
+    for words in same_reading.values():
+        for a, b in itertools.permutations(words, 2):
+            diff = [i for i, (x, y) in enumerate(zip(a, b)) if x != y]
+            if len(a) != len(b) or len(diff) != 1:
+                continue
+            for i in range(diff[0] + 1):
+                for j in range(max(diff[0] + 1, i + 2), len(a) + 1):
+                    if j - i < len(a):
+                        shared[a[i:j]].add(b[i:j])
+    return shared
+
+
+def headwords(path):
+    """教育部簡編本的詞目，讀法與 apply_moe.py 相同。"""
+    spec = importlib.util.spec_from_file_location("apply_moe", Path(__file__).with_name("apply_moe.py"))
+    moe = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(moe)
+    return {word for word, _ in moe.moe_readings(path)}
 
 
 def usual_variety(freq, variety):
@@ -470,12 +505,12 @@ def usual_variety(freq, variety):
     return usual
 
 
-def fragment_cuts(freq, variety, explained, key):
+def fragment_cuts(freq, variety, explained, key, shared, headwords):
     """回傳 片段 → 獨立詞頻要調整的自然對數（負值）。"""
     inside = collections.Counter()
     for w, f in freq.items():
-        parts = {w[i:j] for i in range(len(w)) for j in range(i + 2, len(w) + 1)}
-        for part in parts - {w}:
+        parts = {w[i:j] for i in range(1, len(w)) for j in range(i + 2, len(w) + 1)}
+        for part in parts:
             inside[part] += f
     best_variety = collections.Counter()
     best_explained = collections.Counter()
@@ -484,12 +519,18 @@ def fragment_cuts(freq, variety, explained, key):
         best_variety[k] = max(best_variety[k], variety[w])
         best_explained[k] = max(best_explained[k], explained[w])
     usual = usual_variety(freq, variety)
+
+    def evidence(table, w):
+        return max(table[key(form)] for form in {w} | shared.get(w, set()))
+
     cuts = {}
     for w, f in freq.items():
-        if len(w) < 2 or f < FRAGMENT_MIN_FREQ or inside[w] < FRAGMENT_INSIDE * f:
+        if w in headwords or len(w) < 2 or f < FRAGMENT_MIN_FREQ:
             continue
-        gap = usual(math.log(f)) - math.log1p(best_variety[key(w)])
-        if gap > FRAGMENT_GAP and best_explained[key(w)] < FRAGMENT_EXPLAINED:
+        if inside[w] < FRAGMENT_INSIDE * f:
+            continue
+        gap = usual(math.log(f)) - math.log1p(evidence(best_variety, w))
+        if gap > FRAGMENT_GAP and evidence(best_explained, w) < FRAGMENT_EXPLAINED:
             cuts[w] = -min(gap - FRAGMENT_SLACK, FRAGMENT_LIMIT)
     return cuts
 
@@ -515,10 +556,26 @@ def cmd_fragments(a):
             variety[word] += 1
             explained[word] += math.expm1(float(score)) * left.get(prev, 1.0) * p_prev
 
-    cuts = fragment_cuts(freq, variety, explained, variant_key(a.variants))
+    dictionary = headwords(a.headwords)
+    if not dictionary:
+        sys.exit(f"{a.headwords}：沒有詞目")
+    raw = fragment_cuts(
+        freq, variety, explained, variant_key(a.variants), shared_spellings(rows), dictionary
+    )
+    lowered = [
+        (w, r, max(f * math.exp(raw[w]), min(f, FRAGMENT_MIN_FREQ)) if w in raw else f)
+        for w, r, f in rows
+    ]
+    after = collections.defaultdict(float)
+    for w, _, f in lowered:
+        after[w] += f
+    cuts = {w: math.log(after[w] / freq[w]) for w in raw if after[w] < freq[w]}
+    removed = sum(freq[w] - after[w] for w in cuts)
+    before = sum(f for _, _, f in rows)
     with open(a.lexicon_out, "w", encoding="utf-8") as out:
-        for w, r, f in rows:
-            out.write(f"{w}\t{r}\t{f * math.exp(cuts.get(w, 0.0)):.6g}\n")
+        out.write(f"#! word-penalty {math.log(before / (before - removed)):.6f}\n")
+        for w, r, f in lowered:
+            out.write(f"{w}\t{r}\t{f:.6g}\n")
     with open(a.bigram, encoding="utf-8") as src, open(a.bigram_out, "w", encoding="utf-8") as out:
         for line in src:
             cols = line.rstrip("\n").split("\t")
@@ -603,6 +660,7 @@ def main():
     fr.add_argument("--lexicon", required=True)
     fr.add_argument("--bigram", required=True)
     fr.add_argument("--variants", required=True, help="異體寫法表（data/zh/moe-preferred.tsv）")
+    fr.add_argument("--headwords", required=True, help="教育部《國語辭典簡編本》的 ZIP")
     fr.add_argument("--lexicon-out", required=True)
     fr.add_argument("--bigram-out", required=True)
     pt = sub.add_parser("ptt")
