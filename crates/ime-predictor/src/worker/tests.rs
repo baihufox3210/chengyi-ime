@@ -11,7 +11,7 @@ fn completed_right_context_dispatches_early_except_during_a_burst() {
             generation,
             completed,
             completed_right,
-            prepare: Box::new(|| None),
+            prepare: Box::new(|_, _| None),
         });
     };
     let pending_delay = |debounce| {

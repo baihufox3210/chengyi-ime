@@ -115,6 +115,7 @@ pub(super) fn model_ghost(predictor: &mut ModelGhost, context: &str, typed: &str
         right_context: String::new(),
         candidates: vec![typed.to_string()],
         costs: vec![None],
+        guided_start: None,
         splits: vec![],
         want_prediction: true,
         completion: None,

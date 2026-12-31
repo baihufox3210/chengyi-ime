@@ -72,6 +72,7 @@ pub(super) fn job(c: &[&str]) -> LlmJob {
         right_context: String::new(),
         candidates: c.iter().map(|s| s.to_string()).collect(),
         costs: vec![],
+        guided_start: None,
         splits: vec![],
         want_prediction: false,
         completion: None,
@@ -1197,7 +1198,7 @@ fn pruned_word_evidence_is_rescored_with_the_winner() {
 }
 
 #[test]
-fn compact_scoring_preserves_distant_edits_and_original_indices() {
+fn cpu_scoring_keeps_late_alternatives_at_the_same_position() {
     let mut p = fake(&[("天", 12.0)], None);
     let mut j = job(&[
         "甲乙丙丁戊己庚",
@@ -1214,8 +1215,10 @@ fn compact_scoring_preserves_distant_edits_and_original_indices() {
     ]);
     j.costs = vec![Some(2.0); 11];
     j.costs[0] = Some(0.0);
-    assert!(p.compact_pick(&j));
-    assert_eq!(Predictor::compact_indices(&j), [0, 1, 2, 3, 4, 5, 8]);
+    assert!(p.use_long_han_weight(&j));
+    // Even the last of many edits at one position can win on model evidence.
+    let mut late = fake(&[("九", 12.0)], None);
+    assert_eq!(late.run(&j).best, Some(10));
     assert_eq!(p.run(&j).best, Some(8));
     assert_eq!(p.score_candidates(&j).unwrap().len(), 11);
     // A single viable change still wins under the original switch threshold.
@@ -1224,22 +1227,61 @@ fn compact_scoring_preserves_distant_edits_and_original_indices() {
     // Two viable corrections compete using the fitted decoder weight.
     let mut competing = fake(&[("天", 12.0), ("一", 8.0)], None);
     assert_eq!(competing.run(&j).best, Some(1));
-    j.costs[8] = Some(0.0);
-    j.costs[2] = Some(8.0);
-    assert_eq!(Predictor::compact_indices(&j), [0, 1, 3, 4, 5, 6, 8]);
-    for cost in &mut j.costs[1..] {
-        *cost = Some(1.0);
-    }
-    assert_eq!(Predictor::compact_indices(&j).len(), 11);
     j.right_context = "人".into();
-    assert!(!p.compact_pick(&j));
+    assert!(!p.use_long_han_weight(&j));
     j.right_context.clear();
     j.context = "前文".into();
-    assert!(!p.compact_pick(&j));
+    assert!(!p.use_long_han_weight(&j));
     j.context.clear();
     j.costs[8] = None;
-    assert!(!p.compact_pick(&j));
+    assert!(!p.use_long_han_weight(&j));
     j.costs[8] = Some(0.0);
     j.candidates[8] = "hello".into();
-    assert!(!p.compact_pick(&j));
+    assert!(!p.use_long_han_weight(&j));
+}
+
+#[test]
+fn new_lattice_edges_do_not_displace_the_old_beam_or_change_its_score_origin() {
+    struct Separate {
+        extra: Option<f32>,
+    }
+    impl LanguageModel for Separate {
+        fn name(&self) -> &str {
+            "separate"
+        }
+        fn predict(&mut self, _: &str, _: usize, _: f32, _: &dyn Fn() -> bool) -> Option<String> {
+            None
+        }
+        fn score(&mut self, _: &str, paths: &[String]) -> Option<Vec<f32>> {
+            assert_eq!(paths.len(), 2);
+            assert_eq!(paths[0], "原文");
+            match paths[1].as_str() {
+                "原聞" => Some(vec![-101., -97.]),
+                "原紋" => self.extra.map(|delta| vec![-10., -10. + delta]),
+                _ => unreachable!(),
+            }
+        }
+    }
+    let mut j = job(&["原文", "原聞", "原紋"]);
+    j.costs = vec![Some(0.); 3];
+    j.guided_start = std::num::NonZeroUsize::new(2);
+    for (extra, expected) in [(Some(3.), 1), (Some(5.), 2), (None, 1)] {
+        let mut p = Predictor::new(Box::new(Separate { extra }), PredictorConfig::default());
+        assert_eq!(p.run(&j).best, Some(expected));
+    }
+}
+
+#[test]
+fn insertion_compares_suffix_support_and_preserves_raw_exports() {
+    let mut j = job(&["甲", "乙"]);
+    j.context = "前".into();
+    j.right_context = "後".into();
+    j.costs = vec![Some(0.0); 2];
+    let mut p = fake(&[("乙", 12.), ("甲後", 6.)], None);
+    assert_eq!(p.score_candidates(&j).unwrap(), [6., 12.]);
+    assert_eq!(p.run(&j).best, None);
+    let mut p = fake(&[("甲", 12.), ("乙後", 6.)], None);
+    assert_eq!(p.run(&j).best, Some(1));
+    j.right_context.clear();
+    assert_eq!(p.run(&j).best, None);
 }

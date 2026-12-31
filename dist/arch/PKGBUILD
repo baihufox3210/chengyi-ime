@@ -1,5 +1,5 @@
 pkgname=chengyi-ime
-pkgver=1.15.3
+pkgver=1.15.7
 pkgrel=1
 pkgdesc='Chinese-English zhuyin input method for fcitx5 with an on-device language model'
 arch=('x86_64')
@@ -44,9 +44,12 @@ _root=$(realpath "$startdir/../..")
 _march=${CHENGYI_MARCH:-native}
 
 _env() {
+  local _march=${1:-$_march}
   cd "$_root"
-  export CARGO_TARGET_DIR="$srcdir/target"
-  export RUSTFLAGS="$RUSTFLAGS -C target-cpu=$_march"
+  export CARGO_TARGET_DIR="$srcdir/target${1:+-$1}"
+  # llama.cpp takes the first target-cpu, so a second call must not append another.
+  : "${_rustflags=${RUSTFLAGS:-}}"
+  export RUSTFLAGS="$_rustflags -C target-cpu=$_march"
   local variable flags march_pattern='(^|[[:space:]])-march=[^[:space:]]+'
   for variable in CFLAGS CXXFLAGS; do
     flags=${!variable}
@@ -71,6 +74,17 @@ build() (
   cmake --build "$srcdir/build-manager"
   build_classicui
   prepare_data
+  if [[ $_march == x86-64 ]]; then
+    build_v3
+  fi
+)
+
+# Packages for any x86-64 processor also carry a daemon for those with AVX2,
+# where the model runs several times faster. The daemon in /usr/bin switches to
+# it at startup. Builds for one machine already use what that machine has.
+build_v3() (
+  _env x86-64-v3
+  cargo build --release --locked -p ime-daemon --features llama
 )
 
 # Patched Classic UI that renders the symbol-picker grid (layout hint 3,
@@ -142,12 +156,20 @@ check_data() (
 
 check() (
   _env
-  cargo test --release --locked --workspace && check_data
+  cargo test --release --locked --workspace && check_data || return
+  if [[ $_march == x86-64 ]] && grep -qw avx2 /proc/cpuinfo; then
+    _env x86-64-v3
+    check_data
+  fi
 )
 
 package() {
   cd "$_root"
   install -Dm755 "$srcdir/target/release/chengyi-ime-daemon" "$pkgdir/usr/bin/chengyi-ime-daemon"
+  if [[ $_march == x86-64 ]]; then
+    install -Dm755 "$srcdir/target-x86-64-v3/release/chengyi-ime-daemon" \
+      "$pkgdir/usr/lib/chengyi-ime/x86-64-v3/chengyi-ime-daemon"
+  fi
   DESTDIR="$pkgdir" cmake --install "$srcdir/build-fcitx5"
   DESTDIR="$pkgdir" cmake --install "$srcdir/build-manager"
   install -Dm755 dist/fcitx5/reload-session.sh "$pkgdir/usr/lib/chengyi-ime/reload-session"

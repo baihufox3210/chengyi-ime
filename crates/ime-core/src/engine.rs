@@ -30,7 +30,7 @@ mod slide;
 mod state;
 mod window;
 
-pub use prediction::{LlmPreparation, PreparedLlm};
+pub use prediction::{EdgeSelector, LlmPreparation, PreparedLlm};
 use slide::*;
 use state::*;
 use window::*;

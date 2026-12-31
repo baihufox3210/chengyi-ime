@@ -1,5 +1,22 @@
 # Changelog
 
+## 1.15.7 — 2026-12-31
+
+- Let the language model look for one more conversion among the dictionary words that match your keys, including words that the usual candidate limit leaves out. It competes with the original conversion under the same scoring.
+- Keep corrections made from the surrounding text as you continue typing.
+
+## 1.15.6 — 2026-12-31
+
+- Choose verbs more reliably after 來, 去 and similar directional phrases, such as 盯 in place of its homophones. This also works when the phrase was already committed, and the language model no longer overrides it.
+
+## 1.15.5 — 2026-12-31
+
+- Fix the tray icon showing as a missing image in Quickshell-based desktop shells. The input method now refers to its icon by theme name.
+
+## 1.15.4 — 2026-12-31
+
+- Run the language model several times faster on processors with AVX2 when using the release package. The daemon picks the matching build at startup, and older x86-64 processors keep the compatible one. Packages built on your own machine already had this speed.
+
 ## 1.15.3 — 2026-12-31
 
 - Match the Vocabulary, Models, Plugins and Settings pages to the home page. Cards follow their content height, with scrolling available when needed.

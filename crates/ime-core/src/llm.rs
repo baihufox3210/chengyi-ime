@@ -15,6 +15,8 @@ pub struct LlmJob {
     pub right_context: String,
     pub candidates: Vec<String>,
     pub costs: Vec<Option<f32>>,
+    /// Start of optional model-expanded paths, after the ordinary batch.
+    pub guided_start: Option<std::num::NonZeroUsize>,
     pub splits: Vec<Vec<String>>,
     pub want_prediction: bool,
     pub completion: Option<CompletionHint>,
@@ -29,6 +31,7 @@ impl LlmJob {
             right_context: String::new(),
             candidates: vec![String::new()],
             costs: vec![None],
+            guided_start: None,
             splits: Vec::new(),
             want_prediction: false,
             completion: None,
@@ -40,6 +43,11 @@ impl LlmJob {
             && self.completion.is_none()
             && !self.candidates.is_empty()
             && self.candidates.iter().all(String::is_empty)
+    }
+
+    pub fn ordinary_len(&self) -> usize {
+        let n = self.candidates.len();
+        self.guided_start.map_or(n, |i| i.get().min(n))
     }
 
     pub fn cost(&self, i: usize) -> Option<f32> {
@@ -104,6 +112,7 @@ mod tests {
             right_context: String::new(),
             candidates: vec!["很好".into(), "很糟".into()],
             costs: vec![],
+            guided_start: None,
             splits: vec![],
             want_prediction: true,
             completion: None,

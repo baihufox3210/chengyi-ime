@@ -49,7 +49,7 @@ const USAGE: &str = "\
   ime-cli eval [--llm] <cases.tsv>
                                  跑評估集（按鍵<TAB>期望文字[<TAB>前文[<TAB>可接受的其他寫法…]]），有失敗案例時結束碼為 1；
                                  --llm 透過完整輸入引擎與語言模型轉換（需 llama 功能）
-  ime-cli eval --candidates <cases.tsv>
+  ime-cli eval [--llm] --candidates <cases.tsv>
                                  統計解碼錯的句子有幾句可由首輪語言模型候選修正
   ime-cli jobs [--llm | --gate]   從 stdin 讀按鍵<TAB>前文，逐句輸出首輪候選 JSON；
                                  --llm 先輸出融合設定，再附上原始模型分數（需 llama 功能）
@@ -276,19 +276,34 @@ impl Typist {
             });
             done.push_str(&committed(&r.actions));
         }
-        let job = self
-            .engine
-            .take_effects()
-            .into_iter()
-            .rev()
-            .find_map(|f| match f {
-                Effect::Llm(job) if job.ctx == ctx => Some(job),
-                _ => None,
-            });
+        let job = self.effects().into_iter().rev().find_map(|f| match f {
+            Effect::Llm(job) if job.ctx == ctx => Some(job),
+            _ => None,
+        });
         let committed_len = done.len();
         let out = done + &self.engine.composition(ctx);
         self.engine.handle(ShellMsg::Destroy { ctx });
         (out, committed_len, job)
+    }
+
+    fn effects(&mut self) -> Vec<Effect> {
+        #[cfg(feature = "llama")]
+        if let Some(predictor) = &mut self.predictor {
+            return self
+                .engine
+                .take_deferred_effects()
+                .into_iter()
+                .filter_map(|effect| match effect {
+                    Effect::PrepareLlm(request) => {
+                        let snapshot = self.engine.snapshot_llm(request)?;
+                        let prepared = predictor.prepare(snapshot, &|| false)?;
+                        self.engine.install_llm(prepared).map(Effect::Llm)
+                    }
+                    e => Some(e),
+                })
+                .collect();
+        }
+        self.engine.take_effects()
     }
 
     #[cfg(feature = "llama")]
@@ -315,15 +330,10 @@ impl Typist {
                 key: KeyEvent::char(c),
             });
             done.push_str(&committed(&r.actions));
-            let job = self
-                .engine
-                .take_effects()
-                .into_iter()
-                .rev()
-                .find_map(|f| match f {
-                    Effect::Llm(job) if job.ctx == ctx => Some(job),
-                    _ => None,
-                });
+            let job = self.effects().into_iter().rev().find_map(|f| match f {
+                Effect::Llm(job) if job.ctx == ctx => Some(job),
+                _ => None,
+            });
             let (cands, best) = match (job, self.predictor.as_mut()) {
                 (Some(job), Some(p)) => {
                     let res = p.run(&job);
@@ -368,30 +378,20 @@ impl Typist {
             });
             done.push_str(&committed(&r.actions));
         }
-        let job = self
-            .engine
-            .take_effects()
-            .into_iter()
-            .rev()
-            .find_map(|f| match f {
-                Effect::Llm(job) if job.ctx == ctx => Some(job),
-                _ => None,
-            });
+        let job = self.effects().into_iter().rev().find_map(|f| match f {
+            Effect::Llm(job) if job.ctx == ctx => Some(job),
+            _ => None,
+        });
         #[cfg(feature = "llama")]
-        if let (Some(mut job), Some(p)) = (job, self.predictor.as_mut()) {
-            loop {
+        if let Some(mut job) = job {
+            while let Some(p) = self.predictor.as_mut() {
                 if let Some(acts) = self.engine.apply_llm(p.run(&job)) {
                     done.push_str(&committed(&acts));
                 }
-                let next = self
-                    .engine
-                    .take_effects()
-                    .into_iter()
-                    .rev()
-                    .find_map(|f| match f {
-                        Effect::Llm(j) if j.ctx == ctx => Some(j),
-                        _ => None,
-                    });
+                let next = self.effects().into_iter().rev().find_map(|f| match f {
+                    Effect::Llm(j) if j.ctx == ctx => Some(j),
+                    _ => None,
+                });
                 match next {
                     Some(j) => job = j,
                     None => break,
@@ -531,6 +531,9 @@ fn run() -> CliResult<ExitCode> {
         #[cfg(feature = "llama")]
         "type" => commands::type_sim(&Ime::load()?),
         "eval" => match rest {
+            [flag, mode, path] if flag == "--llm" && mode == "--candidates" => {
+                eval(&Ime::load()?, path, EvalMode::ModelCandidates)
+            }
             [flag, right, path] if flag == "--llm" && right == "--right" => {
                 eval(&Ime::load()?, path, EvalMode::ModelRight)
             }
@@ -540,7 +543,7 @@ fn run() -> CliResult<ExitCode> {
             [flag, path] if flag == "--candidates" => {
                 eval(&Ime::load()?, path, EvalMode::Candidates)
             }
-            _ => Err("用法：ime-cli eval [[--llm] [--right] | --candidates] <cases.tsv>".into()),
+            _ => Err("用法：ime-cli eval [--llm] [--right | --candidates] <cases.tsv>".into()),
         },
         "replay" => {
             let known = ["--llm", "--show", "--first", "--out"];

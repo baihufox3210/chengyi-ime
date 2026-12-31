@@ -180,8 +180,26 @@ jobs:
       - uses: actions/checkout@v5
       - uses: dtolnay/rust-toolchain@stable
       - run: sudo apt-get update && sudo apt-get install -y cmake libfcitx5core-dev fcitx5-modules-dev librsvg2-bin
-      - run: cmake -S shells/fcitx5 -B build/fcitx5 -DRUST_PROFILE=release
+      - run: cmake -S shells/fcitx5 -B build/fcitx5 -DRUST_PROFILE=release -DCMAKE_INSTALL_PREFIX=/usr
       - run: cmake --build build/fcitx5
+      - name: Verify installed Fcitx5 icons
+        shell: bash
+        run: |
+          export DESTDIR="$(mktemp -d)"
+          verify_icons() {
+            local share="$DESTDIR$1/share" icon size
+            icon=$(sed -n 's/^Icon=//p' "$share/fcitx5/inputmethod/chengyi-ime.conf")
+            [[ "$icon" =~ ^chengyi-ime-[0-9a-f]{16}$ ]]
+            for size in 16 22 24 32 48 64 128 256; do
+              test -s "$share/icons/hicolor/${size}x${size}/apps/chengyi-ime.png"
+              cmp "$share/icons/hicolor/${size}x${size}/apps/$icon.png" \
+                  "$share/icons/hicolor/${size}x${size}/apps/chengyi-ime.png"
+            done
+          }
+          cmake --install build/fcitx5
+          verify_icons /usr
+          cmake --install build/fcitx5 --prefix /opt/chengyi
+          verify_icons /opt/chengyi
 
   manager:
     runs-on: ubuntu-latest

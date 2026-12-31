@@ -11,6 +11,7 @@ pub trait ModelSource: Send {
     fn unloaded(&mut self) {}
 }
 
+type Prepare = dyn FnOnce(&mut Predictor, &dyn Fn() -> bool) -> Option<LlmJob> + Send;
 enum JobInput {
     Ready(LlmJob),
     Deferred {
@@ -18,7 +19,7 @@ enum JobInput {
         generation: u64,
         completed: bool,
         completed_right: bool,
-        prepare: Box<dyn FnOnce() -> Option<LlmJob> + Send>,
+        prepare: Box<Prepare>,
     },
 }
 
@@ -62,10 +63,10 @@ impl JobInput {
         }
     }
 
-    fn prepare(self) -> Option<LlmJob> {
+    fn prepare(self, predictor: &mut Predictor, stale: &dyn Fn() -> bool) -> Option<LlmJob> {
         match self {
             Self::Ready(job) => Some(job),
-            Self::Deferred { prepare, .. } => prepare(),
+            Self::Deferred { prepare, .. } => prepare(predictor, stale),
         }
     }
 }
@@ -210,7 +211,8 @@ impl PredictorWorker {
                                 log_elapsed("queue", queued_at);
                             }
                             if !stale()
-                                && let Some(job) = timed("prepare", || input.prepare())
+                                && let Some(job) =
+                                    timed("prepare", || input.prepare(&mut predictor, &stale))
                             {
                                 predictor.cfg.ghost_max_chars =
                                     worker.ghost_chars.load(Ordering::Relaxed);
@@ -285,13 +287,21 @@ impl PredictorHandle {
         completed: bool,
         prepare: impl FnOnce() -> Option<LlmJob> + Send + 'static,
     ) {
-        self.defer(ctx, generation, completed, false, prepare);
+        self.defer(ctx, generation, completed, false, move |_, _| prepare());
     }
 
     pub fn submit_request(
         &self,
         request: LlmRequest,
         prepare: impl FnOnce() -> Option<LlmJob> + Send + 'static,
+    ) {
+        self.submit_guided(request, move |_, _| prepare());
+    }
+
+    pub fn submit_guided(
+        &self,
+        request: LlmRequest,
+        prepare: impl FnOnce(&mut Predictor, &dyn Fn() -> bool) -> Option<LlmJob> + Send + 'static,
     ) {
         self.defer(
             request.ctx,
@@ -308,7 +318,7 @@ impl PredictorHandle {
         generation: u64,
         completed: bool,
         completed_right: bool,
-        prepare: impl FnOnce() -> Option<LlmJob> + Send + 'static,
+        prepare: impl FnOnce(&mut Predictor, &dyn Fn() -> bool) -> Option<LlmJob> + Send + 'static,
     ) {
         self.shared.submit(JobInput::Deferred {
             ctx,

@@ -94,14 +94,14 @@ fn candidate_windows_stop_when_preparation_is_cancelled() {
     let parts: Vec<_> = s.segments.iter().map(|g| s.seg_text(g)).collect();
     let text = parts.concat();
     assert!(s.segments.len() > 1);
-    assert!(window_edits(s, &*e.lex, &text, &parts, &|| false).is_some());
+    assert!(window_edits(s, &*e.lex, &text, &parts, &[], &|| false).is_some());
 
     let checks = std::cell::Cell::new(0);
     let stale = || {
         checks.set(checks.get() + 1);
         checks.get() >= 3
     };
-    assert!(window_edits(s, &*e.lex, &text, &parts, &stale).is_none());
+    assert!(window_edits(s, &*e.lex, &text, &parts, &[], &stale).is_none());
     assert_eq!(checks.get(), 3);
 }
 

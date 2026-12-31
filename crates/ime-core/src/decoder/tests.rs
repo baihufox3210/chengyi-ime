@@ -1011,18 +1011,186 @@ fn unseen_pairs_require_independent_evidence_on_both_sides() {
     assert_eq!(decode(&spans, &stronger)[0].text, "枝");
 }
 
-#[test]
-fn sparse_suffix_can_preserve_an_intact_stem() {
+fn suffix_rows() -> String {
     let mut rows = String::from("芝步\tㄓˉ ㄅㄨˋ\t500\n機\tㄐㄧˉ\t110\n基\tㄐㄧˉ\t100\n");
-    let input = zh_run(&["ㄓˉ", "ㄅㄨˋ", "ㄐㄧˉ"]);
     for c in "甲乙丙丁戊己庚辛壬癸".chars() {
         rows.push_str(&format!(
             "機{c}衣\tㄐㄧˉ ㄐㄧㄚˇ ㄧˉ\t1\n芝{c}衣\tㄓˉ ㄐㄧㄚˇ ㄧˉ\t1\n{c}飛基\tㄐㄧㄚˇ ㄈㄟ ㄐㄧˉ\t1\n"
         ));
     }
+    rows.push_str("車\tㄔㄜˉ\t100\n");
+    rows
+}
+
+#[test]
+fn sparse_suffix_can_preserve_an_intact_stem() {
+    let rows = suffix_rows();
+    let input = zh_run(&["ㄓˉ", "ㄅㄨˋ", "ㄐㄧˉ"]);
     assert_eq!(texts(&decode(&input, &lex(&rows))), ["芝步", "機"]);
+    assert_eq!(texts(&decode(&input, &suffix_lexicon(""))), ["芝步", "基"]);
+}
+
+fn suffix_lexicon(extra: &str) -> MemLexicon {
+    let mut rows = suffix_rows();
     for c in "甲乙丙".chars() {
         rows.push_str(&format!("{c}步衣\tㄐㄧㄚˇ ㄅㄨˋ ㄧˉ\t1\n"));
     }
-    assert_eq!(texts(&decode(&input, &lex(&rows))), ["芝步", "基"]);
+    rows.push_str(extra);
+    lex(&rows)
+}
+
+#[test]
+fn isolated_next_character_reopens_the_suffix_boundary() {
+    let lex = suffix_lexicon("");
+    let input = zh_run(&["ㄓˉ", "ㄅㄨˋ", "ㄐㄧˉ", "ㄔㄜˉ"]);
+    let mut decoder = Decoder::default();
+    for n in 1..=input.len() {
+        let incremental = decoder.decode(&input[..n], &lex, &[]);
+        assert_eq!(incremental, decode(&input[..n], &lex));
+        match n {
+            3 => assert_eq!(texts(&incremental), ["芝步", "基"]),
+            4 => assert_eq!(texts(&incremental), ["芝步", "機", "車"]),
+            _ => {}
+        }
+    }
+}
+
+#[test]
+fn weaker_suffix_evidence_only_applies_at_the_end_of_the_run() {
+    // One initial use of 基 rules out the usual 9:1 suffix threshold.
+    let lex = suffix_lexicon("基甲衣\tㄐㄧˉ ㄐㄧㄚˇ ㄧˉ\t1\n車站\tㄔㄜˉ ㄓㄢˋ\t500\n");
+    let input = zh_run(&["ㄓˉ", "ㄅㄨˋ", "ㄐㄧˉ", "ㄔㄜˉ", "ㄓㄢˋ"]);
+    assert_eq!(texts(&decode(&input[..3], &lex)), ["芝步", "基"]);
+    assert_eq!(texts(&decode(&input, &lex)), ["芝步", "機", "車站"]);
+}
+
+#[test]
+fn suffix_inference_respects_a_manual_choice() {
+    let lex = suffix_lexicon("");
+    let input = zh_run(&["ㄓˉ", "ㄅㄨˋ", "ㄐㄧˉ"]);
+    let mut decoder = Decoder::default();
+    let locks = [Lock {
+        raw: 2..3,
+        text: "機".into(),
+    }];
+    assert_eq!(texts(&decoder.decode(&input, &lex, &[])), ["芝步", "基"]);
+    let chosen = decoder.decode(&input, &lex, &locks);
+    assert_eq!(texts(&chosen), ["芝步", "機"]);
+    assert!(chosen[1].locked);
+}
+
+#[test]
+fn directional_context_uses_verb_evidence_across_commits_and_respects_locks() {
+    let base = lex("跑來\tㄆㄠˇ ㄌㄞˊ\t500\n奏\tㄗㄡˋ\t100\n揍\tㄗㄡˋ\t20\n");
+    let rows = zh_run(&["ㄆㄠˇ", "ㄌㄞˊ", "ㄗㄡˋ"]);
+    let one = zh_run(&["ㄗㄡˋ"]);
+    let mut pairs = HashMap::from([(("不要".into(), "揍".into()), 4.0)]);
+    let weak = base.with_bigrams(pairs.clone());
+    assert_eq!(texts(&decode(&rows, &weak)), ["跑來", "奏"]);
+    pairs.insert(("揍".into(), "了".into()), 3.0);
+    pairs.insert(("揍".into(), "他".into()), 3.0);
+    let strong = base.with_bigrams(pairs);
+    assert_eq!(texts(&decode(&rows, &strong)), ["跑來", "揍"]);
+    assert_eq!(texts(&decode(&one, &strong)), ["奏"]);
+    let mut decoder = Decoder::default();
+    decoder.set_lead("他跑來");
+    assert_eq!(texts(&decoder.decode(&one, &strong, &[])), ["揍"]);
+    let locks = [Lock {
+        raw: 0..1,
+        text: "奏".into(),
+    }];
+    assert_eq!(texts(&decoder.decode(&one, &strong, &locks)), ["奏"]);
+    decoder.set_lead("他跑來，");
+    assert_eq!(texts(&decoder.decode(&one, &strong, &[])), ["奏"]);
+}
+
+#[test]
+fn a_frequency_winning_verb_keeps_its_evidence_for_reranking() {
+    let base = lex("接\tㄐㄧㄝˉ\t200\n街\tㄐㄧㄝˉ\t100\n");
+    let lex = base.with_bigrams(HashMap::from([
+        (("幫忙".into(), "接".into()), 3.0),
+        (("接".into(), "走".into()), 3.0),
+        (("接".into(), "我".into()), 2.5),
+    ]));
+    let spans = zh_run(&["ㄐㄧㄝˉ"]);
+    let mut decoder = Decoder::default();
+    decoder.set_lead("跑來");
+    assert_eq!(texts(&decoder.decode(&spans, &lex, &[])), ["接"]);
+    let shown = [(0..1, '接')];
+    let edit = [(0..1, '街')];
+    assert!(crate::grammar::preference(decoder.agreements(), &shown, &edit) < 0.0);
+    decoder.set_lead("跑來。");
+    decoder.decode(&spans, &lex, &[]);
+    assert_eq!(
+        crate::grammar::preference(decoder.agreements(), &shown, &edit),
+        0.0
+    );
+}
+
+#[test]
+fn directional_inference_requires_multiple_independent_links() {
+    let base = lex("宜\tㄧˊ\t100\n移\tㄧˊ\t40\n過來\tㄍㄨㄛˋ ㄌㄞˊ\t500\n");
+    let input = zh_run(&["ㄧˊ", "ㄍㄨㄛˋ", "ㄌㄞˊ"]);
+    let with_links = |n| {
+        base.with_bigrams(
+            ["往前", "往上", "往外"]
+                .into_iter()
+                .take(n)
+                .map(|p| ((p.to_owned(), "移".to_owned()), 5.0))
+                .collect(),
+        )
+    };
+    assert_eq!(texts(&decode(&input, &with_links(1))), ["宜", "過來"]);
+    let supported = with_links(3);
+    assert_eq!(texts(&decode(&input, &supported)), ["移", "過來"]);
+    let manual = Lock {
+        raw: 0..1,
+        text: "宜".into(),
+    };
+    assert_eq!(
+        texts(&Decoder::default().decode(&input, &supported, &[manual])),
+        ["宜", "過來"]
+    );
+}
+
+#[test]
+fn a_fronted_object_uses_the_reversed_pair_only_in_a_disposal_clause() {
+    let base = lex(
+        "把\tㄅㄚˇ\t100\n雨傘\tㄩˇ ㄙㄢˇ\t500\n鞋\tㄒㄧㄝˊ\t100\n攜\tㄒㄧㄝˊ\t40\n回去\tㄏㄨㄟˊ ㄑㄩˋ\t500\n",
+    );
+    let input = zh_run(&["ㄅㄚˇ", "ㄩˇ", "ㄙㄢˇ", "ㄒㄧㄝˊ", "ㄏㄨㄟˊ", "ㄑㄩˋ"]);
+    let pairs = base.with_bigrams(HashMap::from([(("攜".into(), "雨傘".into()), 4.0)]));
+    assert_eq!(texts(&decode(&input, &base)), ["把", "雨傘", "鞋", "回去"]);
+    assert_eq!(texts(&decode(&input, &pairs)), ["把", "雨傘", "攜", "回去"]);
+    assert_eq!(texts(&decode(&input[1..], &pairs)), ["雨傘", "鞋", "回去"]);
+}
+
+#[test]
+fn prior_roles_require_the_same_predicate_and_respect_a_manual_choice() {
+    let base = lex("他\tㄊㄚˉ\t100\n她\tㄊㄚˉ\t60\n問\tㄨㄣˋ\t100\n");
+    let input = zh_run(&["ㄊㄚˉ", "ㄨㄣˋ", "ㄊㄚˉ"]);
+    let mut decoder = Decoder::default();
+    decoder.set_lead("他看到她。");
+    assert_eq!(
+        texts(&decoder.decode(&input, &base, &[])),
+        ["他", "問", "他"]
+    );
+    decoder.set_lead("他問過她。");
+    assert_eq!(
+        texts(&decoder.decode(&input, &base, &[])),
+        ["他", "問", "她"]
+    );
+    decoder.set_lead("她問過他。");
+    assert_eq!(
+        texts(&decoder.decode(&input, &base, &[])),
+        ["她", "問", "他"]
+    );
+    let lock = Lock {
+        raw: 0..1,
+        text: "他".into(),
+    };
+    assert_eq!(
+        texts(&decoder.decode(&input, &base, &[lock])),
+        ["他", "問", "他"]
+    );
 }

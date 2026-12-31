@@ -15,6 +15,7 @@ const WINDOW_MAX_DELTA: f32 = 12.0;
 const INTACT_WORD_SPLIT_PENALTY: f32 = 1.5;
 
 pub(super) struct WindowEdit {
+    pub(super) extra: bool,
     disconnected: bool,
     pub(super) key: f32,
     pub(super) delta: f32,
@@ -94,11 +95,107 @@ fn after_window(s: &CtxState, j: usize) -> Option<&str> {
     }
 }
 
+// Explore a second path before the decoder limits entries per span. The
+// selector sees only legal edges and its choice determines the next vertex.
+// The normal lattice remains available even if the model cannot continue.
+pub(super) fn guided_walk(
+    s: &CtxState,
+    lex: &dyn Lexicon,
+    select: &mut EdgeSelector<'_>,
+    stale: &dyn Fn() -> bool,
+) -> Option<Vec<Segment>> {
+    if s.segments
+        .iter()
+        .any(|g| g.pending || g.kind != SegKind::Zh)
+    {
+        return Some(Vec::new());
+    }
+    let mut walked = Vec::new();
+    let mut prefix = String::new();
+    let picks = s.character_picks();
+    let protected = |g: &Segment| {
+        fixed_word(s, g)
+            || lex.is_user_word(&g.text, &g.syllables)
+            || lex.is_preferred_spelling(&g.text)
+            || picks.iter().any(|p| overlaps(&p.raw, &g.raw))
+    };
+    for run in s.segments.chunk_by(|a, b| protected(a) == protected(b)) {
+        if protected(&run[0]) {
+            for g in run {
+                prefix.push_str(&s.seg_text(g));
+            }
+            continue;
+        }
+        let start = s.spans.partition_point(|sp| sp.start < run[0].raw.start);
+        let end = s
+            .spans
+            .partition_point(|sp| sp.end <= run[run.len() - 1].raw.end);
+        let spans = &s.spans[start..end];
+        let syllables: Vec<_> = run
+            .iter()
+            .flat_map(|g| g.syllables.iter().copied())
+            .collect();
+        if spans.len() != syllables.len()
+            || spans
+                .iter()
+                .zip(&syllables)
+                .any(|(span, syl)| !matches!(span.kind,SpanKind::Zhuyin(y) if y==*syl))
+        {
+            return Some(walked);
+        }
+        let mut k = 0;
+        while k < syllables.len() {
+            if stale() {
+                return None;
+            }
+            let mut edges = Vec::new();
+            for n in 1..=lex.max_word_len().min(syllables.len() - k) {
+                let typed = &syllables[k..k + n];
+                if !lex.has_prefix(typed) {
+                    break;
+                }
+                for entry in lex.candidates(typed) {
+                    if entry.text.chars().count() == n
+                        && entry.text.chars().all(Engine::is_han)
+                        && lex.reads_as_typed(&entry.text, typed)
+                    {
+                        edges.push(entry.text.into_owned());
+                    }
+                }
+            }
+            let index = match edges.len() {
+                0 => return Some(walked),
+                1 => 0,
+                _ => match select(s.context.text(), &prefix, &edges) {
+                    Some(i) if i < edges.len() => i,
+                    _ => return Some(walked),
+                },
+            };
+            let text = edges.swap_remove(index);
+            let end = k + text.chars().count();
+            prefix.push_str(&text);
+            walked.push(Segment {
+                raw: spans[k].start..spans[end - 1].end,
+                text,
+                syllables: syllables[k..end].to_vec(),
+                kind: SegKind::Zh,
+                alternatives: vec![],
+                locked: false,
+                pending: false,
+                auto_corrected: false,
+            });
+            k = end;
+        }
+    }
+    Some(walked)
+}
+
 pub(super) fn window_edits(
     s: &CtxState,
     lex: &dyn Lexicon,
     text: &str,
     parts: &[Cow<'_, str>],
+    walked: &[Segment],
     stale: &dyn Fn() -> bool,
 ) -> Option<Vec<WindowEdit>> {
     let segs = &s.segments;
@@ -149,7 +246,7 @@ pub(super) fn window_edits(
                 return None;
             }
             let next = after_window(s, j);
-            let paths = prefixes.nbest_with_penalty(syllables, WINDOW_NBEST, next, |path| {
+            let mut paths = prefixes.nbest_with_penalty(syllables, WINDOW_NBEST, next, |path| {
                 if isolated_split(&segs[i..=j], path, lex) {
                     INTACT_WORD_SPLIT_PENALTY
                 } else {
@@ -160,6 +257,27 @@ pub(super) fn window_edits(
                 return None;
             }
             let (shown, tail) = rest.split_at(offsets[j + 1] - offsets[i]);
+            // Rejoin at existing boundaries. A model token never supplies
+            // an override directly: cost, locks and word checks still apply.
+            let from = walked.partition_point(|g| g.raw.start < segs[i].raw.start);
+            let to = walked.partition_point(|g| g.raw.end <= segs[j].raw.end);
+            let guided = walked.get(from..to).filter(|path| {
+                path.first()
+                    .is_some_and(|g| g.raw.start == segs[i].raw.start)
+                    && path.last().is_some_and(|g| g.raw.end == segs[j].raw.end)
+                    && path.windows(2).all(|w| w[0].raw.end == w[1].raw.start)
+                    && !text_matches(shown, path.iter().map(|g| g.text.as_str()))
+            });
+            let novel = guided.filter(|path| !paths.iter().any(|(_, p)| p == path));
+            if let Some(path) = novel
+                && let Some(mut cost) = s.decoder.path_cost(path, lex, before, next)
+            {
+                if isolated_split(&segs[i..=j], path, lex) {
+                    cost += INTACT_WORD_SPLIT_PENALTY;
+                }
+                paths.push((cost, path.to_vec()));
+                paths.sort_by(|a, b| a.0.total_cmp(&b.0));
+            }
             let Some(base) = s
                 .decoder
                 .path_cost(&segs[i..=j], lex, before, next)
@@ -200,6 +318,16 @@ pub(super) fn window_edits(
                 next.filter(|w| syllables == 1 && *w != BOUNDARY && w.chars().count() == 1);
             let link = |word: &str, right: &str| lex.bigram(word, right) - lex.backoff(word);
             let association = neighbor.map(|w| (w, link(shown, w)));
+            // Check the individual words even for joint edits. Otherwise a
+            // wider window can drop the same spelling at a lower cost.
+            let repeated: Vec<_> = segs[i..=j]
+                .iter()
+                .filter(|g| {
+                    (2..=3).contains(&g.syllables.len())
+                        && s.recent.text().contains(&g.text)
+                        && lex.reads_as_typed(&g.text, &g.syllables)
+                })
+                .collect();
             let mut ranked: Vec<(f32, Vec<Segment>)> = paths
                 .into_iter()
                 .map(|(cost, path)| {
@@ -212,6 +340,15 @@ pub(super) fn window_edits(
                         preference(&s.agreements, displayed, &chars)
                     });
                     let mut delta = delta - adjustment;
+                    if repeated.iter().any(|old| {
+                        path.iter().any(|new| {
+                            old.raw == new.raw
+                                && old.text != new.text
+                                && !s.recent.text().contains(&new.text)
+                        })
+                    }) {
+                        delta += REPEAT_COST;
+                    }
                     if delta > 0.0
                         && let Some((right, original)) = association
                     {
@@ -223,7 +360,11 @@ pub(super) fn window_edits(
                     (delta, path)
                 })
                 .collect();
-            if neighbor.is_some() || floor.is_some() || !s.agreements.is_empty() {
+            if neighbor.is_some()
+                || floor.is_some()
+                || !s.agreements.is_empty()
+                || !repeated.is_empty()
+            {
                 ranked.sort_by(|a, b| a.0.total_cmp(&b.0));
             }
             for (delta, path) in ranked {
@@ -274,25 +415,32 @@ pub(super) fn window_edits(
                         continue;
                     }
                 }
+                let added = novel == Some(path.as_slice());
                 let shape = || path.iter().map(|g| g.syllables.len());
-                let (lead, seen) = match shapes
-                    .iter_mut()
-                    .find(|(sh, _, _)| sh.iter().copied().eq(shape()))
-                {
-                    Some((_, lead, n)) => {
-                        *n += 1;
-                        (*lead, *n - 1)
-                    }
-                    None => {
-                        shapes.push((shape().collect(), delta, 1));
-                        (delta, 0)
+                let (lead, seen) = if added {
+                    (delta, 0)
+                } else {
+                    match shapes
+                        .iter_mut()
+                        .find(|(sh, _, _)| sh.iter().copied().eq(shape()))
+                    {
+                        Some((_, lead, n)) => {
+                            *n += 1;
+                            (*lead, *n - 1)
+                        }
+                        None => {
+                            shapes.push((shape().collect(), delta, 1));
+                            (delta, 0)
+                        }
                     }
                 };
                 let tied = delta - lead <= NEAR_TIE;
-                if !pronoun && !tied && seen >= WINDOW_PER_SHAPE {
+                let selected = guided == Some(path.as_slice());
+                let extra = added || (!pronoun && !tied && seen >= WINDOW_PER_SHAPE);
+                if extra && !selected {
                     continue;
                 }
-                let repeat = if pronoun || tied { 0 } else { seen };
+                let repeat = if extra || pronoun || tied { 0 } else { seen };
                 // Separate changes around an unchanged word already have their
                 // own windows. Spend the limited suffix budget on local edits first.
                 let disconnected = j >= i + 2
@@ -301,6 +449,7 @@ pub(super) fn window_edits(
                             .any(|g| g.raw == segs[k].raw && g.text == parts[k])
                     });
                 out.push(WindowEdit {
+                    extra,
                     disconnected,
                     key: delta.max(0.0) + repeat as f32 * REPEAT_COST,
                     delta,
@@ -314,8 +463,9 @@ pub(super) fn window_edits(
         return None;
     }
     out.sort_by(|a, b| {
-        a.disconnected
-            .cmp(&b.disconnected)
+        a.extra
+            .cmp(&b.extra)
+            .then_with(|| a.disconnected.cmp(&b.disconnected))
             .then_with(|| a.key.total_cmp(&b.key))
     });
     let mut seen = HashSet::new();
