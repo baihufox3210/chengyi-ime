@@ -238,7 +238,13 @@ fn partner_gain(lex: &dyn Lexicon, shown: &[Segment], path: &[Segment]) -> Optio
 
 // Only score characters that change. Shared text cancels, so rare interior
 // characters do not veto a long compound or accumulate a length bonus.
-fn evidence(lex: &dyn Lexicon, shown: &[Segment], path: &[Segment], len: usize) -> Option<f32> {
+fn evidence(
+    lex: &dyn Lexicon,
+    shown: &[Segment],
+    path: &[Segment],
+    len: usize,
+    next: &str,
+) -> Option<f32> {
     // An intact dictionary stem can take an unseen suffix without
     // splitting the stem. Require its final character to be productive
     // inside longer words, otherwise this might be an ordinary word break.
@@ -248,6 +254,11 @@ fn evidence(lex: &dyn Lexicon, shown: &[Segment], path: &[Segment], len: usize) 
         && stem.raw == old.raw
     {
         let head_counts = lex.compound_counts(stem.text.chars().next()?, len);
+        // An isolated following character may take this syllable as
+        // its own lead. Avoid annexing it to an already complete word.
+        if next != BOUNDARY && next.chars().count() == 1 {
+            return None;
+        }
         let mid_counts = lex.compound_counts(stem.text.chars().last()?, len);
         if !characteristic(head_counts, 0) {
             return None;
@@ -263,7 +274,12 @@ fn evidence(lex: &dyn Lexicon, shown: &[Segment], path: &[Segment], len: usize) 
             && head > 2 * (inner + last)
             && mid_counts[1] >= 5
             && end >= 4 * (first + inside + 1);
-        if (!usual && !exceptional)
+        let terminal = next == BOUNDARY
+            && mid_counts[1] > 2 * (mid_counts[0] + mid_counts[2])
+            && old_counts[2] * 10 < old_counts.iter().sum::<u32>()
+            && end >= 2 * (first + inside + 1)
+            && end > 3 * inside;
+        if (!usual && !exceptional && !terminal)
             || ending.text == tail.text
             || !suffix(lex, &ending.text, len)
             || !lex.reads_as_typed(&ending.text, &ending.syllables)
@@ -396,12 +412,14 @@ fn compare(
             before,
             Some(next),
             LOCAL_PATHS,
-            |path| SEARCH_GAIN - evidence(run.lex, shown, path, syls.len()).unwrap_or_default(),
+            |path| {
+                SEARCH_GAIN - evidence(run.lex, shown, path, syls.len(), next).unwrap_or_default()
+            },
         )
         .into_iter()
         .next()?;
     let path = best.segments;
-    let weight = evidence(run.lex, shown, &path, syls.len())?;
+    let weight = evidence(run.lex, shown, &path, syls.len(), next)?;
     let picks = path
         .into_iter()
         .filter(|g| g.syllables.len() == 1)

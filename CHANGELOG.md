@@ -1,11 +1,12 @@
 # Changelog
 
-## 1.15.0 — 2026-12-31
+## 1.15.1 — 2026-12-31
 
 ### Typing accuracy
 
 - Infer unlisted compounds using character positions and shared partners in the installed dictionary. This works with the optional language model disabled.
 - Reconsider word boundaries when a rare reading fits the surrounding characters. Keep manual choices intact.
+- Keep a following syllable available to the next word when the word boundary is uncertain.
 - Delay sliding across uncertain boundaries so later syllables can correct earlier characters in a long word. The preedit can temporarily exceed its configured length.
 
 ## 1.14.0 — 2026-12-31
