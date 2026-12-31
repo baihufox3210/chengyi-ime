@@ -1011,20 +1011,72 @@ fn unseen_pairs_require_independent_evidence_on_both_sides() {
     assert_eq!(decode(&spans, &stronger)[0].text, "枝");
 }
 
-#[test]
-fn sparse_suffix_can_preserve_an_intact_stem() {
+fn suffix_rows() -> String {
     let mut rows = String::from("芝步\tㄓˉ ㄅㄨˋ\t500\n機\tㄐㄧˉ\t110\n基\tㄐㄧˉ\t100\n");
-    let input = zh_run(&["ㄓˉ", "ㄅㄨˋ", "ㄐㄧˉ"]);
     for c in "甲乙丙丁戊己庚辛壬癸".chars() {
         rows.push_str(&format!(
             "機{c}衣\tㄐㄧˉ ㄐㄧㄚˇ ㄧˉ\t1\n芝{c}衣\tㄓˉ ㄐㄧㄚˇ ㄧˉ\t1\n{c}飛基\tㄐㄧㄚˇ ㄈㄟ ㄐㄧˉ\t1\n"
         ));
     }
+    rows.push_str("車\tㄔㄜˉ\t100\n");
+    rows
+}
+
+#[test]
+fn sparse_suffix_can_preserve_an_intact_stem() {
+    let rows = suffix_rows();
+    let input = zh_run(&["ㄓˉ", "ㄅㄨˋ", "ㄐㄧˉ"]);
     assert_eq!(texts(&decode(&input, &lex(&rows))), ["芝步", "機"]);
+    assert_eq!(texts(&decode(&input, &suffix_lexicon(""))), ["芝步", "基"]);
+}
+
+fn suffix_lexicon(extra: &str) -> MemLexicon {
+    let mut rows = suffix_rows();
     for c in "甲乙丙".chars() {
         rows.push_str(&format!("{c}步衣\tㄐㄧㄚˇ ㄅㄨˋ ㄧˉ\t1\n"));
     }
-    assert_eq!(texts(&decode(&input, &lex(&rows))), ["芝步", "基"]);
+    rows.push_str(extra);
+    lex(&rows)
+}
+
+#[test]
+fn isolated_next_character_reopens_the_suffix_boundary() {
+    let lex = suffix_lexicon("");
+    let input = zh_run(&["ㄓˉ", "ㄅㄨˋ", "ㄐㄧˉ", "ㄔㄜˉ"]);
+    let mut decoder = Decoder::default();
+    for n in 1..=input.len() {
+        let incremental = decoder.decode(&input[..n], &lex, &[]);
+        assert_eq!(incremental, decode(&input[..n], &lex));
+        match n {
+            3 => assert_eq!(texts(&incremental), ["芝步", "基"]),
+            4 => assert_eq!(texts(&incremental), ["芝步", "機", "車"]),
+            _ => {}
+        }
+    }
+}
+
+#[test]
+fn weaker_suffix_evidence_only_applies_at_the_end_of_the_run() {
+    // One initial use of 基 rules out the usual 9:1 suffix threshold.
+    let lex = suffix_lexicon("基甲衣\tㄐㄧˉ ㄐㄧㄚˇ ㄧˉ\t1\n車站\tㄔㄜˉ ㄓㄢˋ\t500\n");
+    let input = zh_run(&["ㄓˉ", "ㄅㄨˋ", "ㄐㄧˉ", "ㄔㄜˉ", "ㄓㄢˋ"]);
+    assert_eq!(texts(&decode(&input[..3], &lex)), ["芝步", "基"]);
+    assert_eq!(texts(&decode(&input, &lex)), ["芝步", "機", "車站"]);
+}
+
+#[test]
+fn suffix_inference_respects_a_manual_choice() {
+    let lex = suffix_lexicon("");
+    let input = zh_run(&["ㄓˉ", "ㄅㄨˋ", "ㄐㄧˉ"]);
+    let mut decoder = Decoder::default();
+    let locks = [Lock {
+        raw: 2..3,
+        text: "機".into(),
+    }];
+    assert_eq!(texts(&decoder.decode(&input, &lex, &[])), ["芝步", "基"]);
+    let chosen = decoder.decode(&input, &lex, &locks);
+    assert_eq!(texts(&chosen), ["芝步", "機"]);
+    assert!(chosen[1].locked);
 }
 
 #[test]
