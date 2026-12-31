@@ -35,7 +35,7 @@ fn complete(
     for (slot, &ch) in key[pos + 1..].iter_mut().zip(right) {
         *slot = lex.primary_reading(ch)?;
     }
-    for entry in lex.lookup(&key[..len]) {
+    for entry in lex.candidates(&key[..len]) {
         let mut chars = entry.text.chars();
         if !left.iter().all(|&c| chars.next() == Some(c)) {
             continue;
@@ -92,7 +92,7 @@ pub(super) fn adjacent_word(
         && !matches!(b, '的' | '了' | '在')
         && let (Some(x), Some(y)) = (lex.primary_reading(a), lex.primary_reading(b))
     {
-        lex.lookup(&[x, y])
+        lex.candidates(&[x, y])
             .into_iter()
             .find(|e| e.text.chars().eq([a, b]))
             .map(|e| e.cost)

@@ -14,17 +14,17 @@ impl Decoder {
         let max_len = lex.max_word_len().min(syls.len());
 
         let mut out: Vec<Candidate> = Vec::new();
-        let mut seen: HashSet<String> = HashSet::new();
+        let mut seen = HashSet::new();
         for len in (1..=max_len).rev() {
             let seg = &syls[..len];
             if !lex.has_prefix(seg) {
                 continue;
             }
             let raw = spans[i].start..spans[i + len - 1].end;
-            for e in lex.lookup(seg) {
+            for e in lex.candidates(seg) {
                 if seen.insert(e.text.clone()) {
                     out.push(Candidate {
-                        text: e.text,
+                        text: e.text.into_owned(),
                         raw: raw.clone(),
                         syllables: len,
                         cost: e.cost,
@@ -62,13 +62,13 @@ impl Decoder {
         let max_len = lex.max_word_len().min(m);
 
         let mut out: Vec<Candidate> = Vec::new();
-        let mut seen: HashSet<String> = HashSet::new();
+        let mut seen = HashSet::new();
         for len in (1..=max_len).rev() {
             let raw = spans[j + 1 - len].start..spans[j].end;
-            for e in lex.lookup(&syls[m - len..]) {
+            for e in lex.candidates(&syls[m - len..]) {
                 if seen.insert(e.text.clone()) {
                     out.push(Candidate {
-                        text: e.text,
+                        text: e.text.into_owned(),
                         raw: raw.clone(),
                         syllables: len,
                         cost: e.cost,

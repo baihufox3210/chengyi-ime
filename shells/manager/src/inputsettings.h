@@ -17,7 +17,7 @@ struct InputSettings {
     bool wrongTones = true;
     bool typoFixing = false;
     int llmIdle = 300;
-    int llmThreads = 4;
+    int llmThreads = 2;
     int gpuLayers = maxGpuLayers;
     int ghostChars = defaultGhostChars;
     int pageSize = maxPageSize;

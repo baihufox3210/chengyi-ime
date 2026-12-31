@@ -266,7 +266,7 @@ fn english_add_trims_and_keeps_existing_frequency() {
     lex.add("Tokio");
     assert!(lex.contains("tokio"));
     lex.add("   ");
-    assert_eq!(lex.words.len(), 2);
+    assert_eq!(lex.ends.len(), 2);
 }
 
 #[test]
@@ -662,4 +662,79 @@ fn from_bytes_rejects_corrupt_input() {
     let mut good = MemLexicon::from_tsv("好\tㄏㄠˇ\t1\n").unwrap().to_bytes();
     good.truncate(good.len() - 1);
     assert!(MemLexicon::from_bytes(&good).is_err(), "截斷的檔案應被拒絕");
+}
+
+#[test]
+fn candidate_buffer_replaces_results_and_reuses_capacity() {
+    let lex = MemLexicon::from_tsv("他\tㄊㄚ\t10\n她\tㄊㄚ\t5\n").unwrap();
+    let hit = [Syllable::parse("ㄊㄚ").unwrap()];
+    let mut buf = LookupBuffer::default();
+    lex.candidates_into(&hit, &mut buf);
+    assert_eq!(buf.entries.len(), 2);
+    let capacity = (buf.entries.capacity(), buf.best.capacity());
+    lex.candidates_into(&[Syllable::parse("ㄇㄚ").unwrap()], &mut buf);
+    assert!(buf.entries.is_empty());
+    assert_eq!((buf.entries.capacity(), buf.best.capacity()), capacity);
+    lex.candidates_into(&hit, &mut buf);
+    assert_eq!(owned_entries(buf.entries), lex.lookup(&hit));
+}
+
+#[test]
+fn mapped_lexicon_owns_backing_and_rejects_truncation() {
+    let lex = MemLexicon::from_tsv("𠮷\tㄐㄧˊ\t8\n吉\tㄐㄧˊ\t4\n你好\tㄋㄧˇ ㄏㄠˇ\t10\n").unwrap();
+    let bytes = Arc::new(lex.to_bytes());
+    for n in 0..bytes.len() {
+        assert!(MemLexicon::from_mapped(Arc::new(bytes[..n].to_vec())).is_err());
+    }
+    let weak = Arc::downgrade(&bytes);
+    let mapped = MemLexicon::from_mapped(bytes).unwrap();
+    assert!(weak.upgrade().is_some());
+    assert_eq!(mapped.to_bytes(), lex.to_bytes());
+    assert_eq!(mapped.lookup(&syls("ㄐㄧˊ")), lex.lookup(&syls("ㄐㄧˊ")));
+    drop(mapped);
+    assert!(weak.upgrade().is_none());
+}
+
+#[test]
+fn english_pool_keeps_boundaries_and_frequency_after_insertions() {
+    let mut lex = EnglishLexicon::from_list("Zoo\t5\nCAFÉ\t7\ncafé\t8\ncafeteria\t8\n").unwrap();
+    for word in ["éclair", "aardvark", "middle", "ZOO", "cafe", "can't"] {
+        lex.add(word);
+    }
+    assert_eq!(lex.freq("Café"), Some(8.0));
+    assert_eq!(lex.freq("zoo"), Some(5.0));
+    assert_eq!(lex.freq("ÉCLAIR"), Some(1.0));
+    assert_eq!(lex.completions("ca", 2), ["cafeteria", "café"]);
+    assert_eq!(
+        lex.completions("ca", 4),
+        ["cafeteria", "café", "cafe", "can't"]
+    );
+    assert!(lex.completions("ca", 0).is_empty());
+    assert_eq!(lex.corrections("cant", 1), ["can't"]);
+    for i in 0..lex.ends.len() {
+        assert_eq!(lex.find(lex.word(i)), Some(i));
+    }
+}
+
+#[test]
+fn repeated_edit_paths_do_not_consume_the_correction_limit() {
+    let lex = EnglishLexicon::from_list("a\t10\naba\t5\naaa\t2\n").unwrap();
+    assert_eq!(lex.corrections("aa", 2), ["a", "aba"]);
+}
+
+#[test]
+fn compact_hash_table_has_room_for_unsuccessful_probes() {
+    for n in 1..=4096 {
+        let size = hash_capacity(n);
+        assert!(size.is_power_of_two());
+        assert!(size * 2 >= n * 3);
+    }
+    assert_eq!(hash_capacity(138_459), 262_144);
+    let list: String = (0..2700).map(|i| format!("item{i}\t{}\n", i + 1)).collect();
+    let lex = EnglishLexicon::from_list(&list).unwrap();
+    assert_eq!(lex.slots.len(), 4096);
+    for i in 0..2700 {
+        assert_eq!(lex.freq(&format!("ITEM{i}")), Some((i + 1) as f32));
+        assert_eq!(lex.freq(&format!("item{i}x")), None);
+    }
 }

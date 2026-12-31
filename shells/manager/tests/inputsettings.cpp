@@ -18,7 +18,7 @@ void write(const QString &path, const QByteArray &text) {
 void testAdvancedSettings(const QString &path) {
     InputSettings settings;
     check(loadInputSettings(path, settings).isEmpty(), "load advanced defaults");
-    check(settings.llmIdle == 300 && settings.llmThreads == 4 && settings.gpuLayers == 999,
+    check(settings.llmIdle == 300 && settings.llmThreads == 2 && settings.gpuLayers == 999,
           "default language model settings");
     check(settings.ghostChars == 8 && settings.pageSize == 9 && settings.history,
           "default suggestion, pagination, and history settings");
@@ -59,6 +59,11 @@ void testAdvancedSettings(const QString &path) {
     QFile file(path);
     check(file.open(QIODevice::ReadOnly), "open the saved advanced config");
     check(file.readAll() == expected, "preserve advanced comments, duplicates, and line endings");
+    file.close();
+    edited.llmThreads = 0;
+    check(saveInputSettings(path, saved, edited, settings).isEmpty(), "save automatic threads");
+    check(loadInputSettings(path, settings).isEmpty() && settings.llmThreads == 0,
+          "reload automatic threads");
 }
 
 }

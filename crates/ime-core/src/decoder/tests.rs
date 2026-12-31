@@ -872,3 +872,46 @@ fn changing_a_suffix_lock_reuses_the_unaffected_prefix() {
         assert!(reused < full, "{reused} vs {full}");
     }
 }
+
+#[test]
+fn packed_span_keeps_utf8_boundaries_after_lookup_is_dropped() {
+    let words = {
+        let entries = [
+            Entry {
+                text: "甲".into(),
+                cost: 1.0,
+            },
+            Entry {
+                text: String::from("𠮷野").into(),
+                cost: 2.0,
+            },
+            Entry {
+                text: "a".into(),
+                cost: 3.0,
+            },
+        ];
+        SpanWords::new(&entries)
+    };
+    assert_eq!(words.word(0), "甲");
+    assert_eq!(words.word(1), "𠮷野");
+    assert_eq!(words.word(2), "a");
+    assert_eq!(words.ends[1].1, 2.0);
+}
+
+#[test]
+fn reused_rows_match_fresh_decodes_after_edits_and_misses() {
+    let base =
+        lex("他\tㄊㄚ\t100\n她\tㄊㄚ\t50\n在\tㄗㄞˋ\t100\n再\tㄗㄞˋ\t50\n他在\tㄊㄚ ㄗㄞˋ\t300\n");
+    let mut decoder = Decoder::default();
+    for input in [
+        &["ㄊㄚ", "ㄗㄞˋ", "ㄊㄚ", "ㄗㄞˋ"][..],
+        &["ㄊㄚ", "ㄇㄚ", "ㄗㄞˋ"],
+        &["ㄊㄚ"],
+        &["ㄗㄞˋ", "ㄊㄚ", "ㄗㄞˋ"],
+        &["ㄇㄚ", "ㄇㄚ", "ㄊㄚ"],
+        &["ㄊㄚ", "ㄗㄞˋ"],
+    ] {
+        let spans = zh_run(input);
+        assert_eq!(decoder.decode(&spans, &base, &[]), decode(&spans, &base));
+    }
+}

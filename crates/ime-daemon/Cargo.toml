@@ -18,7 +18,8 @@ ime-plugin.workspace = true
 
 [target.'cfg(all(target_os = "linux", target_env = "gnu"))'.dependencies]
 libc.workspace = true
+llama-cpp-sys-2 = { version = "0.1.161", optional = true }
 
 [features]
-llama = ["ime-predictor/llama"]
+llama = ["ime-predictor/llama", "dep:llama-cpp-sys-2"]
 vulkan = ["llama", "ime-predictor/vulkan"]

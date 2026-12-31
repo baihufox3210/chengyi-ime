@@ -1,4 +1,6 @@
-use crate::lexicon::{Completion, Entry, Lexicon, is_han};
+use crate::lexicon::{
+    Completion, Entry, Lexicon, LookupBuffer, LookupEntry, is_han, owned_entries,
+};
 use crate::segment::{Span, SpanKind};
 use crate::syllable::Syllable;
 use rustc_hash::{FxHashMap, FxHashSet};
@@ -287,7 +289,7 @@ impl RecentLexicon<'_> {
         self.recent.spellings.get(&key).map(|cs| &cs[..syls.len()])
     }
 
-    fn keep_spelling(&self, entries: &mut [Entry]) {
+    fn keep_spelling(&self, entries: &mut [LookupEntry<'_>]) {
         for i in 0..entries.len() {
             let Some(standard) = self.recent.standard_of(&entries[i].text) else {
                 continue;
@@ -302,7 +304,7 @@ impl RecentLexicon<'_> {
         }
     }
 
-    fn prefer_used_pronouns(&self, entries: &mut [Entry]) {
+    fn prefer_used_pronouns(&self, entries: &mut [LookupEntry<'_>]) {
         for i in 0..entries.len() {
             for word in self.recent.sibling_words(&entries[i].text) {
                 if let Some(j) = entries.iter().position(|e| e.text == word) {
@@ -314,7 +316,7 @@ impl RecentLexicon<'_> {
         }
     }
 
-    fn prefer_referent_pronoun(&self, entries: &mut [Entry], syls: &[Syllable]) -> bool {
+    fn prefer_referent_pronoun(&self, entries: &mut [LookupEntry<'_>], syls: &[Syllable]) -> bool {
         let Some(pronoun) = self.pronoun else {
             return false;
         };
@@ -361,12 +363,17 @@ impl RecentLexicon<'_> {
 
 impl Lexicon for RecentLexicon<'_> {
     fn lookup(&self, syls: &[Syllable]) -> Vec<Entry> {
-        let mut entries = self.base.lookup(syls);
+        owned_entries(self.candidates(syls))
+    }
+
+    fn candidates_into<'a>(&'a self, syls: &[Syllable], buf: &mut LookupBuffer<'a>) {
+        self.base.candidates_into(syls, buf);
+        let entries = &mut buf.entries;
         if self.recent.chars.is_empty() {
-            if self.prefer_referent_pronoun(&mut entries, syls) {
+            if self.prefer_referent_pronoun(entries, syls) {
                 entries.sort_by(|a, b| a.cost.total_cmp(&b.cost).then_with(|| a.text.cmp(&b.text)));
             }
-            return entries;
+            return;
         }
         if let Some(chars) = self.repeated(syls)
             && !entries
@@ -381,13 +388,16 @@ impl Lexicon for RecentLexicon<'_> {
                 if let Some(found) = entries.iter_mut().find(|e| e.text == text) {
                     found.cost = found.cost.min(cost);
                 } else {
-                    entries.push(Entry { text, cost });
+                    entries.push(Entry {
+                        text: text.into(),
+                        cost,
+                    });
                 }
             }
         }
-        self.keep_spelling(&mut entries);
-        self.prefer_used_pronouns(&mut entries);
-        self.prefer_referent_pronoun(&mut entries, syls);
+        self.keep_spelling(entries);
+        self.prefer_used_pronouns(entries);
+        self.prefer_referent_pronoun(entries, syls);
         for (use_topic, preferred, rival) in [
             (self.recent.reservation_context, "訂位", "定位"),
             (self.recent.mail_context, "寄", "記"),
@@ -401,7 +411,6 @@ impl Lexicon for RecentLexicon<'_> {
             }
         }
         entries.sort_by(|a, b| a.cost.total_cmp(&b.cost).then_with(|| a.text.cmp(&b.text)));
-        entries
     }
 
     fn max_word_len(&self) -> usize {

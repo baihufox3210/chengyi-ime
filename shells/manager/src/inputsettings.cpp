@@ -73,7 +73,8 @@ InputSettings parseSettings(const QByteArray &source) {
         } else if (key == "llm_idle") {
             readNumber(value, settings.llmIdle, 0, InputSettings::maxLlmIdle);
         } else if (key == "llm_threads") {
-            readNumber(value, settings.llmThreads, 1, InputSettings::maxLlmThreads);
+            if (value == "auto") settings.llmThreads = 0;
+            else readNumber(value, settings.llmThreads, 1, InputSettings::maxLlmThreads);
         } else if (key == "gpu_layers") {
             readNumber(value, settings.gpuLayers, 0, InputSettings::maxGpuLayers);
         } else if (key == "ghost_chars") {
@@ -129,7 +130,7 @@ QString saveInputSettings(const QString &path, const InputSettings &before,
     if (!isRightContext(edited.rightContext) ||
         !inRange(edited.preeditChars, 0, InputSettings::maxPreeditChars) ||
         !inRange(edited.llmIdle, 0, InputSettings::maxLlmIdle) ||
-        !inRange(edited.llmThreads, 1, InputSettings::maxLlmThreads) ||
+        !inRange(edited.llmThreads, 0, InputSettings::maxLlmThreads) ||
         !inRange(edited.gpuLayers, 0, InputSettings::maxGpuLayers) ||
         !inRange(edited.ghostChars, 0, InputSettings::maxGhostChars) ||
         !inRange(edited.pageSize, 1, InputSettings::maxPageSize)) {
@@ -156,7 +157,7 @@ QString saveInputSettings(const QString &path, const InputSettings &before,
         replaceSetting(source, "llm_idle", QByteArray::number(edited.llmIdle));
     }
     if (edited.llmThreads != before.llmThreads) {
-        replaceSetting(source, "llm_threads", QByteArray::number(edited.llmThreads));
+        replaceSetting(source, "llm_threads", edited.llmThreads == 0 ? QByteArray("auto") : QByteArray::number(edited.llmThreads));
     }
     if (edited.gpuLayers != before.gpuLayers) {
         replaceSetting(source, "gpu_layers", QByteArray::number(edited.gpuLayers));

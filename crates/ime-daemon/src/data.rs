@@ -17,7 +17,10 @@ pub(super) fn load_text(
         .map_err(|e| io::Error::new(e.kind(), format!("讀取 {} 失敗：{e}", path.display())))
 }
 
-pub(super) fn load_lexicon(explicit: Option<&Path>) -> io::Result<(MemLexicon, bool)> {
+pub(super) fn load_lexicon(
+    explicit: Option<&Path>,
+    maps: &mut Vec<std::sync::Weak<MappedFile>>,
+) -> io::Result<(MemLexicon, bool)> {
     let Some(path) = explicit
         .map(Path::to_path_buf)
         .or_else(|| paths::find_data_any(&["lexicon.bin", "lexicon.tsv"]))
@@ -27,9 +30,13 @@ pub(super) fn load_lexicon(explicit: Option<&Path>) -> io::Result<(MemLexicon, b
         return Ok((lex, true));
     };
     if path.extension().is_some_and(|e| e == "bin") {
-        let bytes = std::fs::read(&path)
+        let file = MappedFile::open(&path)
             .map_err(|e| io::Error::new(e.kind(), format!("讀取 {} 失敗：{e}", path.display())))?;
-        let lex = MemLexicon::from_bytes(&bytes).map_err(|e| invalid("中文詞庫編譯檔", e))?;
+        let file = Arc::new(file);
+        let lex =
+            MemLexicon::from_mapped(file.clone()).map_err(|e| invalid("中文詞庫編譯檔", e))?;
+        file.release_pages();
+        maps.push(Arc::downgrade(&file));
         Ok((lex, false))
     } else {
         let text = std::fs::read_to_string(&path)
@@ -40,6 +47,7 @@ pub(super) fn load_lexicon(explicit: Option<&Path>) -> io::Result<(MemLexicon, b
 }
 
 pub(super) fn with_corpus_bigrams(
+    maps: &mut Vec<std::sync::Weak<MappedFile>>,
     lex: MemLexicon,
     explicit: Option<&Path>,
 ) -> io::Result<MemLexicon> {
@@ -55,6 +63,7 @@ pub(super) fn with_corpus_bigrams(
     let file = Arc::new(file);
     let table = PairTable::load(file.clone()).map_err(|e| invalid("語料詞組搭配", e))?;
     file.release_pages();
+    maps.push(Arc::downgrade(&file));
     Ok(lex.with_corpus_bigrams(table))
 }
 

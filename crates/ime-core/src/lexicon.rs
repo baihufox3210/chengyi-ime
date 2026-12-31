@@ -36,12 +36,31 @@ const CONTEXT_WORD_CHARS: usize = 4;
 const COMPLETION_CONTEXT_WEIGHT: f32 = 0.6;
 const FREQ_ERR: &str = "頻率必須是大於 0 的有限數字";
 const BIN_MAGIC: &[u8; 8] = b"CYLEXBIN";
-const BIN_VERSION: u32 = 1;
+const BIN_VERSION: u32 = 2;
 
 #[derive(Debug, Clone, PartialEq)]
-pub struct Entry {
-    pub text: String,
+pub struct Entry<T = String> {
+    pub text: T,
     pub cost: f32,
+}
+
+pub type LookupEntry<'a> = Entry<std::borrow::Cow<'a, str>>;
+
+/// Temporary storage for a sequence of lookups against the same dictionary.
+#[derive(Default)]
+pub struct LookupBuffer<'a> {
+    pub entries: Vec<LookupEntry<'a>>,
+    best: FxHashMap<&'a str, f32>,
+}
+
+pub(crate) fn owned_entries(entries: Vec<LookupEntry<'_>>) -> Vec<Entry> {
+    entries
+        .into_iter()
+        .map(|e| Entry {
+            text: e.text.into_owned(),
+            cost: e.cost,
+        })
+        .collect()
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -199,6 +218,24 @@ fn parse_row(line_no: usize, line: &str) -> Result<(&str, Vec<Syllable>, f64), L
 
 pub trait Lexicon: Send + Sync {
     fn lookup(&self, syls: &[Syllable]) -> Vec<Entry>;
+
+    /// Let the decoder rank dictionary slices before copying the surviving words.
+    fn candidates(&self, syls: &[Syllable]) -> Vec<LookupEntry<'_>> {
+        let mut buf = LookupBuffer::default();
+        self.candidates_into(syls, &mut buf);
+        buf.entries
+    }
+
+    /// Replace the previous results, retaining storage where possible.
+    fn candidates_into<'a>(&'a self, syls: &[Syllable], buf: &mut LookupBuffer<'a>) {
+        buf.entries.clear();
+        buf.entries
+            .extend(self.lookup(syls).into_iter().map(|e| Entry {
+                text: e.text.into(),
+                cost: e.cost,
+            }));
+    }
+
     fn max_word_len(&self) -> usize;
 
     fn has_prefix(&self, _syls: &[Syllable]) -> bool {
@@ -345,18 +382,27 @@ impl MemLexicon {
     }
 
     pub fn from_bytes(bytes: &[u8]) -> Result<Self, String> {
+        Self::read_binary(bytes, None)
+    }
+
+    /// Retain the file mapping for aligned V2 index sections.
+    pub fn from_mapped(data: Arc<dyn AsRef<[u8]> + Send + Sync>) -> Result<Self, String> {
+        Self::read_binary((*data).as_ref(), Some(&data))
+    }
+
+    fn read_binary(bytes: &[u8], backing: Option<&pairs::Bytes>) -> Result<Self, String> {
         let mut r = Reader::new(bytes);
         if r.take(BIN_MAGIC.len())? != BIN_MAGIC {
             return Err("不是詞庫編譯檔".to_string());
         }
         let version = r.u32()?;
-        if version != BIN_VERSION {
+        if version != 1 && version != BIN_VERSION {
             return Err(format!(
                 "詞庫編譯檔版本是 {version}，但這個程式需要 {BIN_VERSION}，請重新編譯"
             ));
         }
-        let index = Index::read(&mut r)?;
-        let complements = Index::read(&mut r)?;
+        let index = Index::read(&mut r, version, backing)?;
+        let complements = Index::read(&mut r, version, backing)?;
         let common: HashSet<Syllable> = r.vec_u32()?.into_iter().map(Syllable::unpack).collect();
         let variant_count = r.len(16)?;
         let mut variants: FxHashMap<Box<str>, Box<str>> = FxHashMap::default();
@@ -624,7 +670,7 @@ impl MemLexicon {
         &self,
         entries: impl Iterator<Item = (&'a str, f32)>,
         penalty: f32,
-        best: &mut HashMap<&'a str, f32>,
+        best: &mut FxHashMap<&'a str, f32>,
     ) {
         for (text, entry_cost) in entries {
             let boost = self.boost.get(text).copied().unwrap_or(0.0);
@@ -687,14 +733,19 @@ impl Lexicon for MemLexicon {
     }
 
     fn lookup(&self, syls: &[Syllable]) -> Vec<Entry> {
+        owned_entries(self.candidates(syls))
+    }
+
+    fn candidates_into<'a>(&'a self, syls: &[Syllable], buf: &mut LookupBuffer<'a>) {
+        let LookupBuffer { entries: out, best } = buf;
+        out.clear();
         let typed = index::pack(syls);
-        let mut best: HashMap<&str, f32> = HashMap::new();
         for index in self.candidate_indexes() {
             for g in index.sounding(&typed) {
                 let Some(penalty) = self.tone_penalty(syls, index.key(g)) else {
                     continue;
                 };
-                self.accumulate(index.entries(g), penalty, &mut best);
+                self.accumulate(index.entries(g), penalty, best);
             }
         }
         if let [typed] = syls
@@ -712,20 +763,16 @@ impl Lexicon for MemLexicon {
                     let particles = index
                         .entries(g)
                         .filter(|(text, _)| PARTICLES.contains(text));
-                    self.accumulate(particles, PARTICLE_TONE_PENALTY, &mut best);
+                    self.accumulate(particles, PARTICLE_TONE_PENALTY, best);
                 }
             }
         }
 
-        let mut out: Vec<Entry> = best
-            .into_iter()
-            .map(|(text, cost)| Entry {
-                text: text.to_owned(),
-                cost,
-            })
-            .collect();
-        out.sort_by(|a, b| a.cost.total_cmp(&b.cost).then_with(|| a.text.cmp(&b.text)));
-        out
+        out.extend(best.drain().map(|(text, cost)| Entry {
+            text: text.into(),
+            cost,
+        }));
+        out.sort_unstable_by(|a, b| a.cost.total_cmp(&b.cost).then_with(|| a.text.cmp(&b.text)));
     }
 
     fn max_word_len(&self) -> usize {
@@ -760,7 +807,7 @@ impl Lexicon for MemLexicon {
                 let Some(penalty) = self.tone_penalty(typed, key) else {
                     continue;
                 };
-                let mut costs: HashMap<&str, f32> = HashMap::new();
+                let mut costs: FxHashMap<&str, f32> = FxHashMap::default();
                 self.accumulate(index.entries(g), penalty, &mut costs);
                 for (text, cost) in costs {
                     if text.chars().count() == key.len()
@@ -825,12 +872,21 @@ impl Lexicon for MemLexicon {
     }
 }
 
+// Linear probing requires an empty slot. Limit occupancy to two thirds.
+fn hash_capacity(words: usize) -> usize {
+    (words + words.div_ceil(2)).next_power_of_two()
+}
+
 const COMMON_RANK: usize = 2000;
 const EDIT_ALPHABET: &str = "abcdefghijklmnopqrstuvwxyz'";
 
 #[derive(Debug, Default)]
 pub struct EnglishLexicon {
-    words: Vec<(Box<str>, f32)>,
+    // Sorted UTF-8 spellings share a buffer. Word IDs are in lexical order.
+    text: String,
+    ends: Vec<usize>,
+    frequencies: Vec<f32>,
+    id_mask: u32,
     slots: Vec<u32>,
     common: f32,
 }
@@ -844,8 +900,12 @@ impl EnglishLexicon {
                 .next()
                 .map(str::trim)
                 .filter(|w| !w.is_empty())
-                .ok_or_else(|| bad(line_no, "詞不可為空"))?
-                .to_lowercase();
+                .ok_or_else(|| bad(line_no, "詞不可為空"))?;
+            let word = if word.is_ascii() && !word.bytes().any(|b| b.is_ascii_uppercase()) {
+                std::borrow::Cow::Borrowed(word)
+            } else {
+                std::borrow::Cow::Owned(word.to_lowercase())
+            };
             let freq = match cols.next() {
                 None => 1.0,
                 Some(f) => parse_freq(f.trim()).ok_or_else(|| bad(line_no, FREQ_ERR))? as f32,
@@ -853,7 +913,7 @@ impl EnglishLexicon {
             if cols.next().is_some() {
                 return Err(bad(line_no, "欄位過多"));
             }
-            words.push((word.into_boxed_str(), freq));
+            words.push((word, freq));
         }
         words.sort_unstable_by(|a, b| a.0.cmp(&b.0));
         words.dedup_by(|later, earlier| {
@@ -863,61 +923,93 @@ impl EnglishLexicon {
             earlier.1 = earlier.1.max(later.1);
             true
         });
-        words.shrink_to_fit();
         let mut lex = EnglishLexicon {
-            words,
+            text: String::with_capacity(words.iter().map(|(word, _)| word.len()).sum()),
+            ends: Vec::with_capacity(words.len()),
+            frequencies: Vec::with_capacity(words.len()),
             ..Default::default()
         };
+        for (word, freq) in words {
+            lex.text.push_str(&word);
+            lex.ends.push(lex.text.len());
+            lex.frequencies.push(freq);
+        }
         lex.reindex();
         Ok(lex)
     }
 
+    fn start(&self, id: usize) -> usize {
+        if id == 0 { 0 } else { self.ends[id - 1] }
+    }
+
+    fn word(&self, id: usize) -> &str {
+        &self.text[self.start(id)..self.ends[id]]
+    }
+
     fn reindex(&mut self) {
-        // Exact lookups dominate mixed input and spelling corrections. Index
-        // the sorted spellings by one-based ID without duplicating their bytes.
+        let count = self.ends.len();
         self.slots.clear();
-        if u32::try_from(self.words.len()).is_ok() && !self.words.is_empty() {
-            self.slots
-                .resize((self.words.len() * 2).next_power_of_two(), 0);
-            let mask = self.slots.len() - 1;
-            for (i, (word, _)) in self.words.iter().enumerate() {
-                let mut slot = Self::hash(word) & mask;
+        if let Ok(n) = u32::try_from(count)
+            && n > 0
+        {
+            let size = hash_capacity(count);
+            self.slots.resize(size, 0);
+            self.id_mask = u32::MAX >> n.leading_zeros();
+            for i in 0..count {
+                let hash = Self::hash(self.word(i));
+                let mut slot = hash as usize & (size - 1);
                 while self.slots[slot] != 0 {
-                    slot = (slot + 1) & mask;
+                    slot = (slot + 1) & (size - 1);
                 }
-                self.slots[slot] = i as u32 + 1;
+                self.slots[slot] = ((hash >> 32) as u32 & !self.id_mask) | (i as u32 + 1);
             }
         }
-        self.common = if self.words.len() <= COMMON_RANK {
+        self.common = if count <= COMMON_RANK {
             0.0
         } else {
-            let mut f: Vec<f32> = self.words.iter().map(|(_, freq)| *freq).collect();
+            let mut f = self.frequencies.clone();
             let (_, nth, _) = f.select_nth_unstable_by(COMMON_RANK - 1, |a, b| b.total_cmp(a));
             *nth
         };
     }
 
     fn position(&self, w: &str) -> Result<usize, usize> {
-        self.words
-            .binary_search_by(|(word, _)| word.as_ref().cmp(w))
+        let mut lo = 0;
+        let mut hi = self.ends.len();
+        while lo < hi {
+            let mid = lo + (hi - lo) / 2;
+            match self.word(mid).cmp(w) {
+                std::cmp::Ordering::Less => lo = mid + 1,
+                std::cmp::Ordering::Greater => hi = mid,
+                std::cmp::Ordering::Equal => return Ok(mid),
+            }
+        }
+        Err(lo)
     }
 
-    fn hash(word: &str) -> usize {
+    fn hash(word: &str) -> u64 {
         use std::hash::BuildHasher;
-        rustc_hash::FxBuildHasher.hash_one(word) as usize
+        rustc_hash::FxBuildHasher.hash_one(word)
     }
 
-    fn find(&self, w: &str) -> Option<&(Box<str>, f32)> {
+    fn find(&self, w: &str) -> Option<usize> {
         if self.slots.is_empty() {
-            return self.position(w).ok().map(|i| &self.words[i]);
+            return self.position(w).ok();
         }
         let mask = self.slots.len() - 1;
-        let mut slot = Self::hash(w) & mask;
+        let h = Self::hash(w);
+        let tag = (h >> 32) as u32 & !self.id_mask;
+        let mut slot = h as usize & mask;
         loop {
-            let id = self.slots[slot].checked_sub(1)?;
-            let entry = &self.words[id as usize];
-            if entry.0.as_ref() == w {
-                return Some(entry);
+            let v = self.slots[slot];
+            if v == 0 {
+                return None;
+            }
+            if v & !self.id_mask == tag {
+                let id = ((v & self.id_mask) - 1) as usize;
+                if self.word(id) == w {
+                    return Some(id);
+                }
             }
             slot = (slot + 1) & mask;
         }
@@ -929,7 +1021,7 @@ impl EnglishLexicon {
         } else {
             self.find(w)
         };
-        found.map(|(_, freq)| *freq)
+        found.map(|i| self.frequencies[i])
     }
 
     pub fn contains(&self, w: &str) -> bool {
@@ -944,29 +1036,33 @@ impl EnglishLexicon {
         self.freq(w).map(|f| f >= self.common)
     }
 
-    fn by_freq(mut hits: Vec<&(Box<str>, f32)>, n: usize) -> Vec<String> {
-        hits.sort_unstable_by(|a, b| b.1.total_cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
-        hits.dedup();
-        hits.into_iter()
-            .take(n)
-            .map(|(w, _)| w.to_string())
-            .collect()
+    fn by_freq(&self, mut hits: Vec<usize>, n: usize) -> Vec<String> {
+        let rank = |&a: &usize, &b: &usize| {
+            self.frequencies[b]
+                .total_cmp(&self.frequencies[a])
+                .then_with(|| a.cmp(&b))
+        };
+        if hits.len() > n {
+            hits.select_nth_unstable_by(n, rank);
+            hits.truncate(n);
+        }
+        hits.sort_unstable_by(rank);
+        hits.into_iter().map(|i| self.word(i).to_owned()).collect()
     }
 
     pub fn completions(&self, prefix: &str, n: usize) -> Vec<String> {
-        let prefix = prefix.to_lowercase();
-        if prefix.is_empty() {
+        if prefix.is_empty() || n == 0 {
             return Vec::new();
         }
+        let prefix = prefix.to_lowercase();
         let from = match self.position(&prefix) {
             Ok(i) => i + 1,
             Err(i) => i,
         };
-        let hits = self.words[from..]
-            .iter()
-            .take_while(|(w, _)| w.starts_with(&prefix))
+        let hits = (from..self.ends.len())
+            .take_while(|&i| self.word(i).starts_with(&prefix))
             .collect();
-        Self::by_freq(hits, n)
+        self.by_freq(hits, n)
     }
 
     pub fn corrections(&self, word: &str, n: usize) -> Vec<String> {
@@ -999,7 +1095,10 @@ impl EnglishLexicon {
                 keep(format!("{l}{c}{r}"));
             }
         }
-        Self::by_freq(hits, n)
+        // Different single edits may produce the same word.
+        hits.sort_unstable();
+        hits.dedup();
+        self.by_freq(hits, n)
     }
 
     pub fn add(&mut self, w: &str) {
@@ -1009,7 +1108,13 @@ impl EnglishLexicon {
         }
         let w = w.to_lowercase();
         if let Err(i) = self.position(&w) {
-            self.words.insert(i, (w.into_boxed_str(), 1.0));
+            let start = self.start(i);
+            self.text.insert_str(start, &w);
+            for end in &mut self.ends[i..] {
+                *end += w.len();
+            }
+            self.ends.insert(i, start + w.len());
+            self.frequencies.insert(i, 1.0);
             self.reindex();
         }
     }

@@ -3,6 +3,8 @@ use history::{HistoryMsg, ask_history, history_worker};
 #[cfg(test)]
 use history::{normalize_word, to_event};
 
+#[cfg(all(feature = "llama", target_os = "linux", target_env = "gnu"))]
+mod adaptive;
 mod config;
 
 use ime_core::abbrev::AbbrevTable;
@@ -67,10 +69,10 @@ const USAGE: &str = "\
   --english FILE      英文字表（預設在資料目錄找 english.txt，找不到用內建範例）
   --model FILE        GGUF 語言模型（需 llama 功能；也可用 IME_LLAMA_MODEL，
                       預設在資料目錄找 models/model.gguf）
-  --llm-threads N     語言模型使用的執行緒數（預設 4）
+  --llm-threads N|auto  模型執行緒數（預設 2，auto 動態調節）
   --gpu-layers N      放到顯卡的模型層數（需 vulkan 功能，預設全部，0 為只用 CPU）
-  --llm-idle SECS     閒置多少秒後卸載語言模型以釋放記憶體，打字時自動重新載入
-                      （預設 300，0 為不卸載）
+  --llm-idle SECS     閒置多少秒後卸載模型並在 Linux 回收詞庫映射頁面
+                      （預設 300，0 停用兩者；停用模型時仍可回收詞庫頁面）
   --endpoint PATH     IPC 位址
   --check             檢查指定（或預設）IPC 位址的背景服務是否就緒
   --no-llm            停用語言模型
@@ -132,12 +134,14 @@ fn parse_args(args: impl IntoIterator<Item = String>) -> Result<Option<Args>, St
             "--check" => a.check = true,
             "--llm-threads" => {
                 let v = value()?;
-                a.llm_threads = Some(
+                a.llm_threads = Some(if v == "auto" {
+                    0
+                } else {
                     v.parse()
                         .ok()
                         .filter(|n: &i32| *n > 0)
-                        .ok_or_else(|| format!("--llm-threads 需要正整數：{v}"))?,
-                );
+                        .ok_or_else(|| format!("--llm-threads 需要正整數或 auto：{v}"))?
+                });
             }
             "--gpu-layers" => {
                 let v = value()?;
@@ -241,7 +245,55 @@ struct Route {
     external: CtxId,
 }
 
+// The predictor can be idle while the user is typing. Track keys across
+// all connections independently of model jobs and administrative requests.
+struct PageIdle {
+    delay: Duration,
+    last_key: Mutex<Option<Instant>>,
+    files: Vec<std::sync::Weak<MappedFile>>,
+}
+
+impl PageIdle {
+    fn new(delay: Duration, files: Vec<std::sync::Weak<MappedFile>>) -> Option<Self> {
+        // V1 lexicons and TSV imports may have dropped the original mapping.
+        if !cfg!(target_os = "linux")
+            || delay.is_zero()
+            || files.iter().all(|f| f.strong_count() == 0)
+        {
+            return None;
+        }
+        Some(Self {
+            delay,
+            last_key: Mutex::new(None),
+            files,
+        })
+    }
+
+    fn wait(&self, now: Instant) -> Duration {
+        let Some(last) = *lock(&self.last_key) else {
+            return self.delay;
+        };
+        self.delay
+            .saturating_sub(now.saturating_duration_since(last))
+    }
+
+    // Called under the engine lock to serialize with key handling. Recheck
+    // the deadline after acquiring it, then disarm until another key.
+    fn release_if_due(&self, now: Instant) -> bool {
+        let mut last = lock(&self.last_key);
+        if !last.is_some_and(|t| now.saturating_duration_since(t) >= self.delay) {
+            return false;
+        }
+        *last = None;
+        for file in self.files.iter().filter_map(std::sync::Weak::upgrade) {
+            file.release_pages();
+        }
+        true
+    }
+}
+
 struct Shared {
+    page_idle: Option<PageIdle>,
     engine: Mutex<Engine>,
     routes: Mutex<HashMap<CtxId, Route>>,
     next_ctx: AtomicU64,
@@ -578,7 +630,15 @@ fn serve(shared: &Arc<Shared>, stream: transport::Stream) -> io::Result<()> {
             );
             let (mut resp, effects) = {
                 let mut engine = lock(&shared.engine);
+                let key = matches!(msg, ShellMsg::Key { .. });
+                #[cfg(all(feature = "llama", target_os = "linux", target_env = "gnu"))]
+                if key {
+                    adaptive::key();
+                }
                 let resp = engine.handle(msg);
+                if key && let Some(idle) = &shared.page_idle {
+                    *lock(&idle.last_key) = Some(Instant::now());
+                }
                 (resp, engine.take_deferred_effects())
             };
             if visible {
@@ -651,8 +711,10 @@ fn run(args: Args) -> io::Result<()> {
         load_text(args.english.as_deref(), "english.txt", SAMPLE_EN)?;
     let english =
         Arc::new(EnglishLexicon::from_list(&english_src).map_err(|e| invalid("英文字表", e))?);
-    let (lexicon, sample_lexicon) = load_lexicon(args.lexicon.as_deref())?;
-    let lexicon = with_corpus_bigrams(lexicon, args.bigram.as_deref())?;
+    let mut maps = Vec::new();
+    drop(english_src);
+    let (lexicon, sample_lexicon) = load_lexicon(args.lexicon.as_deref(), &mut maps)?;
+    let lexicon = with_corpus_bigrams(&mut maps, lexicon, args.bigram.as_deref())?;
     let lexicon = with_corpus_unigrams(lexicon, args.unigram.as_deref())?;
     let plugin_roots = paths::system_data_dirs();
     let plugins_stamp = ime_plugin::Plugins::stamp(&plugin_roots);
@@ -746,6 +808,7 @@ fn run(args: Args) -> io::Result<()> {
         (Some(tx), Some(rx))
     };
     let shared = Arc::new(Shared {
+        page_idle: PageIdle::new(idle, maps),
         engine: Mutex::new(engine),
         routes: Mutex::new(HashMap::new()),
         next_ctx: AtomicU64::new(1),
@@ -762,7 +825,22 @@ fn run(args: Args) -> io::Result<()> {
         thread::Builder::new()
             .name("llm-results".into())
             .spawn(move || {
-                while let Ok(res) = worker.results().recv() {
+                // Reuse the results thread even when running with --no-llm.
+                let results = worker.results();
+                while let Some(idle) = &shared.page_idle {
+                    let wait = idle.wait(Instant::now());
+                    if wait.is_zero() {
+                        let _engine = lock(&shared.engine);
+                        idle.release_if_due(Instant::now());
+                        continue;
+                    }
+                    match results.recv_timeout(wait) {
+                        Ok(res) => apply_result(&shared, res),
+                        Err(RecvTimeoutError::Timeout) => continue,
+                        Err(RecvTimeoutError::Disconnected) => return,
+                    }
+                }
+                while let Ok(res) = results.recv() {
                     apply_result(&shared, res);
                 }
             })?;

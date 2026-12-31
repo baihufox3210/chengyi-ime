@@ -112,7 +112,15 @@ fn mean(v: &[f64]) -> f64 {
 }
 
 fn load(model: &str) -> LlamaModel {
-    LlamaModel::load(&LlamaConfig::new(model)).unwrap_or_else(|e| panic!("載入模型失敗：{e}"))
+    let mut config = LlamaConfig::new(model);
+    if let Ok(value) = std::env::var("IME_BENCH_THREADS") {
+        config.n_threads = value
+            .parse()
+            .ok()
+            .filter(|n| (1..=64).contains(n))
+            .expect("IME_BENCH_THREADS 需介於 1–64");
+    }
+    LlamaModel::load(&config).unwrap_or_else(|e| panic!("載入模型失敗：{e}"))
 }
 
 fn main() {

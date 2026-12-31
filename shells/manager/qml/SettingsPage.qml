@@ -192,8 +192,8 @@ Item {
                         text: "下列設定儲存後，需重啟輸入法背景服務才會套用。"
                     }
                     NumberRow {
-                        title: "閒置卸載時間"
-                        description: "0–%1 秒，0 為不卸載".arg(root.backend.maxLlmIdle)
+                        title: "閒置回收時間"
+                        description: "0–%1 秒後卸載模型，Linux 也會回收詞庫頁面。設為 0 停用兩者。".arg(root.backend.maxLlmIdle)
                         stored: root.backend.llmIdle
                         maximum: root.backend.maxLlmIdle
                         onRequested: value => root.writer.save({ llmIdle: value })
@@ -201,9 +201,9 @@ Item {
                     Divider {}
                     NumberRow {
                         title: "CPU 執行緒數"
-                        description: "1–%1".arg(root.backend.maxLlmThreads)
+                        description: "0 自動調節，1–%1 固定".arg(root.backend.maxLlmThreads)
                         stored: root.backend.llmThreads
-                        minimum: 1
+                        minimum: 0
                         maximum: root.backend.maxLlmThreads
                         onRequested: value => root.writer.save({ llmThreads: value })
                     }

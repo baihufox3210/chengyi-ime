@@ -120,9 +120,13 @@ fn load_lexicon() -> CliResult<MemLexicon> {
     };
     let path = Path::new(&path);
     if path.extension().is_some_and(|e| e == "bin") {
-        let bytes = std::fs::read(path)
+        let file = MappedFile::open(path)
             .map_err(|e| format!("讀取 IME_LEXICON={} 失敗：{e}", path.display()))?;
-        Ok(MemLexicon::from_bytes(&bytes).map_err(|e| format!("中文詞庫編譯檔錯誤：{e}"))?)
+        let file = Arc::new(file);
+        let lex = MemLexicon::from_mapped(file.clone())
+            .map_err(|e| format!("中文詞庫編譯檔錯誤：{e}"))?;
+        file.release_pages();
+        Ok(lex)
     } else {
         let text = std::fs::read_to_string(path)
             .map_err(|e| format!("讀取 IME_LEXICON={} 失敗：{e}", path.display()))?;

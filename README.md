@@ -168,7 +168,7 @@ page_size = 9
 ghost_chars = 8
 history = on
 llm_idle = 300
-llm_threads = 4
+llm_threads = 2
 gpu_layers = 999
 ```
 
@@ -184,8 +184,8 @@ The following changes also apply on the next focus.
 
 Restart the daemon with `systemctl --user restart chengyi-ime-daemon` after changing model resources. Explicit command-line options override the corresponding settings.
 
-- `llm_idle` unloads the model after 0–86400 idle seconds. Set it to 0 to keep the model loaded.
-- `llm_threads` sets the number of CPU threads (1–64).
+- `llm_idle` sets the idle interval in seconds (0–86400, default 300). The model unloads after predictor inactivity. On Linux, the daemon also releases resident dictionary pages after the same interval without key events across all clients, including with `--no-llm`. The mappings remain valid and pages return on demand. Set it to 0 to disable both actions.
+- `llm_threads` sets the number of model CPU threads (1–64, default 2). The daemon favors responsive typing. A higher value can speed up individual predictions on machines with spare cores. Set `llm_threads = auto` (0 in the settings UI) to enable dynamic scheduling on Linux GNU CPU builds. During typing the daemon uses up to two threads. Normally it allows three threads after 50 ms and four after 150 ms, capped by available parallelism. Consistent long pauses allow earlier increases. When consecutive pauses differ by more than 20%, the daemon delays increases to 180 and 450 ms until three consecutive comparisons agree or the input history expires. Near a predicted keystroke the daemon temporarily returns to two threads. The change takes effect at the next decode. GPU offload and other platforms fall back to two threads in auto mode.
 - `gpu_layers` sets how many layers to offload in Vulkan builds (0–999). Use 0 for CPU only or 999 for all layers.
 
 To move a word up or down without touching the lexicon, give it a multiplier in `~/.config/chengyi-ime/weights.tsv`:
@@ -213,9 +213,9 @@ Change them with `systemctl --user edit chengyi-ime-daemon`.
 | `--unigram FILE` | Frequency corrections (older tables only) |
 | `--english FILE` | English word list |
 | `--model FILE` | GGUF model (or `IME_LLAMA_MODEL`; set `IME_LLAMA_LOG` to see llama.cpp's log) |
-| `--llm-threads N` | Model threads |
+| `--llm-threads N` | Model threads, or use `--llm-threads auto` for dynamic scheduling |
 | `--gpu-layers N` | Layers on the GPU in Vulkan builds (all by default, `0` = CPU) |
-| `--llm-idle SECS` | Unload the model after this many idle seconds (default `300`, `0` = never) |
+| `--llm-idle SECS` | Idle interval for model unloading and Linux dictionary page release (default `300`, `0` disables both) |
 | `--endpoint PATH` | IPC address |
 | `--no-llm` | No language model |
 | `--no-history` | No input history |

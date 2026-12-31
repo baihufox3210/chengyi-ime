@@ -193,7 +193,11 @@ const MAIN: i32 = 0;
 const SCRATCH: i32 = 1;
 const MAX_BRANCHES: usize = 7;
 const RECURRENT_CPU_BRANCHES: usize = 5;
-const MIN_REDUCED_BRANCH_PARAMS: u64 = 200_000_000;
+// Each recurrent sequence reserves state even if no candidate uses it.
+// Keep the larger CPU and GPU policies independent of the small IME model.
+const SMALL_RECURRENT_PARAMS: u64 = 200_000_000;
+const SMALL_RECURRENT_BRANCHES: usize = 3;
+const SMALL_RECURRENT_BATCH: usize = 16;
 const MAX_OUTPUTS: usize = 64;
 const SMALL_BATCH: usize = 8;
 
@@ -205,6 +209,8 @@ pub struct LlamaModel {
     last_lse: Option<f32>,
     n_ctx: usize,
     branches: usize,
+    cpu_batch: usize,
+    max_outputs: usize,
     on_gpu: bool,
     device: String,
     token_cache: HashMap<String, Arc<[LlamaToken]>>,
@@ -233,25 +239,30 @@ impl LlamaModel {
         let model = Box::new(Model::load_from_file(backend, &cfg.model_path, &params)?);
 
         // Recurrent state is allocated for every sequence, even if idle.
+        let recurrent_cpu = gpu.is_none() && (model.is_recurrent() || model.is_hybrid());
+        let compact = recurrent_cpu && model.n_params() < SMALL_RECURRENT_PARAMS;
+        let default_branches = if compact {
+            SMALL_RECURRENT_BRANCHES
+        } else if recurrent_cpu {
+            RECURRENT_CPU_BRANCHES
+        } else {
+            MAX_BRANCHES
+        };
         let branches = branches
             .filter(|n| (1..=MAX_BRANCHES).contains(n))
-            .unwrap_or_else(|| {
-                if gpu.is_none()
-                    && model.n_params() >= MIN_REDUCED_BRANCH_PARAMS
-                    && (model.is_recurrent() || model.is_hybrid())
-                {
-                    RECURRENT_CPU_BRANCHES
-                } else {
-                    MAX_BRANCHES
-                }
-            });
+            .unwrap_or(default_branches);
+        let cpu_batch = if compact {
+            SMALL_RECURRENT_BATCH
+        } else {
+            CPU_BATCH
+        };
         let n_ctx = cfg.n_ctx.max(MIN_CTX);
         let threads = cfg.n_threads.max(1);
         let ctx_params = LlamaContextParams::default()
             .with_n_ctx(NonZeroU32::new(n_ctx))
             .with_n_batch(n_ctx)
             .with_n_ubatch(if gpu.is_none() {
-                CPU_BATCH as u32
+                cpu_batch as u32
             } else {
                 GPU_BATCH.min(n_ctx)
             })
@@ -270,6 +281,13 @@ impl LlamaModel {
             last_lse: None,
             n_ctx: n_ctx as usize,
             branches,
+            cpu_batch,
+            // Bound dense logits independently of llama.cpp's internal microbatch.
+            max_outputs: if compact {
+                SMALL_RECURRENT_BATCH
+            } else {
+                MAX_OUTPUTS
+            },
             on_gpu: gpu.is_some(),
             device: gpu.unwrap_or_else(|| "CPU".into()),
             token_cache: HashMap::new(),
@@ -439,7 +457,7 @@ impl LlamaModel {
             if stop() {
                 return None;
             }
-            let share = (MAX_OUTPUTS / groups.len()).max(1);
+            let share = (self.max_outputs / groups.len()).max(1);
             let runs: Vec<usize> = groups
                 .iter()
                 .map(|g| {
@@ -658,7 +676,7 @@ impl LlamaModel {
             let flat_take = if self.on_gpu {
                 fitting(rest, budget.min(MAX_OUTPUTS))
             } else if short_edit {
-                fitting(rest, budget.min(CPU_BATCH))
+                fitting(rest, budget.min(self.cpu_batch))
             } else {
                 0
             };

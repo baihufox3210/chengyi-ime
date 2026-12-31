@@ -16,6 +16,8 @@ Examples: `data/zh/lexicon.sample.tsv`, `data/en/words.sample.txt`.
 - `bigram.tsv` rows are `previous<TAB>next<TAB>bonus`, with `。` for the start or end of a sentence. A row with an empty next word, `previous<TAB><TAB>cost`, is the back-off cost for every word after `previous`.
 - `ime-cli compile-bigram bigram.tsv bigram.bin` writes a compact binary (5 bytes per pair, lossless up to 4 decimals) that the daemon memory-maps instead of parsing.
 - `ime-cli compile-lexicon lexicon.tsv lexicon.bin` writes the fully built lexicon (post-merge, with the character priors already computed) so the daemon loads it directly and skips parsing, sorting and prior computation at startup. Recompile whenever `lexicon.tsv` changes; the daemon prefers `lexicon.bin` when both are present.
+  The CLI and daemon can read V1 and V2. Upgrade readers before publishing V2. Use the compiler's atomic replacement when updating a live dictionary. Overwriting or truncating a mapped inode can crash readers.
+  V2 stores cumulative offsets for each reading group and word in two 8-byte tables. Each index has four columns (syllable codes, groups, word records and UTF-8 text) followed by padding to a 4-byte boundary. Aligned little-endian readers map these columns directly. Other readers decode into owned storage. Large indexes also build a small directory by first toneless syllable. Linux drops the validation pages after loading and faults them back in on demand.
 
 ## Grammar rules
 
@@ -85,7 +87,7 @@ Each source also writes `<name>.heldout.txt` (about 1 in 50 articles or text sam
 | Technical docs (1,098) | 76.1% | 83.5% |
 | Common Voice + chat (4,536) | 84.3% | 84.3% |
 
-With the model, Common Voice + chat goes 87.3% to 86.7%, news 81.7%, docs 86.1%. The word pairs grow from 7.5 to 12 million (63 MB `bigram.bin`, memory-mapped); keeping only pairs with a bonus of at least 2 or 3 loses 3 and 6 points on Wikipedia. The news set (`--news`) is a dataset without a stated license; use it for local runs only.
+With the model, Common Voice + chat goes 87.3% to 86.7%, news 81.7%, docs 86.1%. The word pairs grow from 7.5 to 12 million (56 MB V2 `bigram.bin`, memory-mapped); keeping only pairs with a bonus of at least 2 or 3 loses 3 and 6 points on Wikipedia. The news set (`--news`) is a dataset without a stated license; use it for local runs only.
 
 <details>
 <summary><b>How the tables are computed</b></summary>
@@ -111,7 +113,9 @@ P\* is chewing_v4's listed probability or the corpus count after absolute discou
 
 It is the output of the command above, with one difference: the machine that built it could not reach Codeberg, so its chewing_v4 pairs come from the filtered copy `bigram/chewing-v4.tsv` in the 0c-ime-data release `bigram-20261019` (pairs whose words are both in 0c's lexicon, SHA-256 `67fc25d6…`), not the full `bigram_p50.arpa`. A local run gives slightly different tables.
 
-`bigram.tsv` has about 7.5 million rows (150 MB). The package turns it into a 40 MB `bigram.bin`, which loads in about 0.3 s; the pages it reads are file cache the kernel can reclaim. Parsing the text instead takes about 400 MB while loading and keeps about 55 MB more resident.
+Run `ime-cli compile-bigram bigram.tsv bigram.bin` to rebuild a table. The current reader accepts both SNTPAIR V1 and V2. Upgrade the reader before installing a V2 file. Both formats support memory mapping.
+
+V2 keeps the full ID width in the header and splits each source row into consecutive groups of 16,384 target IDs. Each 4-byte entry stores the low 14 ID bits and an 18-bit score delta. The compiler keeps the 5-byte V1 format if the score range exceeds 18 bits or if the extra group offsets would cancel the space savings. Scores retain the same four decimal places. On the 12,077,652-pair package table this reduces the file from 63,659,416 to 56,012,452 bytes.
 
 News text is still missing. Add a news corpus with `--corpus` if you have one; [`data/zh/corpus/`](../data/zh/corpus/README.md) holds only a generated placeholder.
 

@@ -466,3 +466,22 @@ fn real_model_latency() {
     let pred = t.elapsed();
     println!("score 冷 {cold:?}，熱 {warm:?}；predict {pred:?} → {g:?}");
 }
+
+#[test]
+#[ignore = "需要 IME_LLAMA_MODEL 指向 GGUF 模型檔"]
+fn long_shared_paths_cross_multiple_output_batches() {
+    let mut model = real_model_with_branches(Some(3));
+    let prefix = "請大家明天下午準時到會議室參加討論，".repeat(4);
+    let candidates: Vec<_> = ["謝謝", "再見", "辛苦了", "請帶筆", "謝謝"]
+        .iter()
+        .map(|suffix| format!("{prefix}{suffix}"))
+        .collect();
+    let ctx = "各位同事，";
+    let scores = model.score(ctx, &candidates).unwrap();
+    assert_eq!(scores.len(), candidates.len());
+    assert!((scores[0] - scores[4]).abs() < 0.001);
+    for (word, score) in candidates.iter().zip(scores) {
+        let single = model.score(ctx, std::slice::from_ref(word)).unwrap()[0];
+        assert!((single - score).abs() < 0.25);
+    }
+}

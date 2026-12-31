@@ -12,6 +12,10 @@ impl<'a> Reader<'a> {
         Reader { bytes, pos: 0 }
     }
 
+    pub(super) fn position(&self) -> usize {
+        self.pos
+    }
+
     pub(super) fn take(&mut self, n: usize) -> Result<&'a [u8], String> {
         let end = self.pos.checked_add(n).ok_or_else(|| err("長度溢位"))?;
         let slice = self
@@ -92,12 +96,8 @@ impl Writer {
         self.bytes.extend_from_slice(bytes);
     }
 
-    pub(super) fn u8(&mut self, v: u8) {
-        self.bytes.push(v);
-    }
-
-    pub(super) fn u16(&mut self, v: u16) {
-        self.bytes.extend_from_slice(&v.to_le_bytes());
+    pub(super) fn align4(&mut self) {
+        self.bytes.resize(self.bytes.len().next_multiple_of(4), 0);
     }
 
     pub(super) fn u32(&mut self, v: u32) {
@@ -106,10 +106,6 @@ impl Writer {
 
     pub(super) fn u64(&mut self, v: u64) {
         self.bytes.extend_from_slice(&v.to_le_bytes());
-    }
-
-    pub(super) fn f32(&mut self, v: f32) {
-        self.u32(v.to_bits());
     }
 
     pub(super) fn f64(&mut self, v: f64) {

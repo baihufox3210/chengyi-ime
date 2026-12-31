@@ -1,4 +1,5 @@
 use super::*;
+use std::sync::atomic::AtomicBool;
 
 pub trait ModelSource: Send {
     fn load(&mut self) -> Option<Box<dyn LanguageModel>>;
@@ -89,8 +90,7 @@ struct PendingJob {
 struct Queue {
     pending: HashMap<CtxId, PendingJob>,
     order: Vec<CtxId>,
-    latest: HashMap<CtxId, u64>,
-    running: Option<CtxId>,
+    running: Option<(CtxId, u64, bool)>,
     reload: bool,
     closed: bool,
 }
@@ -98,6 +98,9 @@ struct Queue {
 #[derive(Default)]
 struct Shared {
     queue: Mutex<Queue>,
+    // One consumer resets this under the queue lock at dispatch. Producers
+    // only invalidate the running job. No job data travels through this flag.
+    cancelled: AtomicBool,
     ghost_chars: AtomicUsize,
     ready: Condvar,
 }
@@ -193,8 +196,7 @@ impl PredictorWorker {
                             }
                         }
                         Some(Next::Job(input, queued_at)) => {
-                            let (ctx, generation) = input.id();
-                            let stale = || !worker.is_current(ctx, generation);
+                            let stale = || worker.cancelled.load(Ordering::Relaxed);
                             let send = |res| tx.send(res).is_ok();
                             let priming = input.is_priming();
                             if timing_enabled() && !priming {
@@ -207,7 +209,7 @@ impl PredictorWorker {
                                     worker.ghost_chars.load(Ordering::Relaxed);
                                 predictor.work(&job, &stale, &send);
                             }
-                            worker.finish(ctx, generation);
+                            worker.finish();
                             if !priming {
                                 idle_at = idle_after();
                             }
@@ -328,9 +330,11 @@ impl Shared {
         let (ctx, generation) = job.id();
         // Completing a pending syllable can use the fast debounce. Repeated
         // completions and updates during inference keep the usual delay.
-        let replacing_completed_work =
-            q.running == Some(ctx) || q.pending.get(&ctx).is_some_and(|p| p.input.is_completed());
-        q.latest.insert(ctx, generation);
+        let replacing_completed_work = matches!(q.running, Some((id, _, false)) if id == ctx)
+            || q.pending.get(&ctx).is_some_and(|p| p.input.is_completed());
+        if matches!(q.running, Some((id, g, _)) if id == ctx && g != generation) {
+            self.cancelled.store(true, Ordering::Relaxed);
+        }
         let pending = PendingJob {
             input: job,
             queued_at: Instant::now(),
@@ -347,7 +351,9 @@ impl Shared {
         let mut q = self.lock();
         q.pending.remove(&ctx);
         q.order.retain(|c| *c != ctx);
-        q.latest.remove(&ctx);
+        if matches!(q.running, Some((id, _, _)) if id == ctx) {
+            self.cancelled.store(true, Ordering::Relaxed);
+        }
         drop(q);
         self.ready.notify_one();
     }
@@ -357,16 +363,8 @@ impl Shared {
         self.ready.notify_one();
     }
 
-    fn finish(&self, ctx: CtxId, generation: u64) {
-        let mut q = self.lock();
-        q.running = None;
-        if q.latest.get(&ctx) == Some(&generation) && !q.pending.contains_key(&ctx) {
-            q.latest.remove(&ctx);
-        }
-    }
-
-    fn is_current(&self, ctx: CtxId, generation: u64) -> bool {
-        self.lock().latest.get(&ctx) == Some(&generation)
+    fn finish(&self) {
+        self.lock().running = None;
     }
 
     fn lock(&self) -> std::sync::MutexGuard<'_, Queue> {
@@ -416,9 +414,8 @@ impl Shared {
             if let Some(pos) = due {
                 let ctx = q.order.remove(pos);
                 if let Some(pending) = q.pending.remove(&ctx) {
-                    if !pending.input.is_priming() {
-                        q.running = Some(ctx);
-                    }
+                    q.running = Some((ctx, pending.input.id().1, pending.input.is_priming()));
+                    self.cancelled.store(false, Ordering::Relaxed);
                     return Some(Next::Job(pending.input, pending.queued_at));
                 }
                 continue;
@@ -445,7 +442,11 @@ impl Shared {
 
 impl Drop for PredictorWorker {
     fn drop(&mut self) {
-        self.shared.lock().closed = true;
+        {
+            let mut queue = self.shared.lock();
+            queue.closed = true;
+            self.shared.cancelled.store(true, Ordering::Relaxed);
+        }
         self.shared.ready.notify_all();
         if let Some(h) = self.handle.take() {
             h.join().ok();

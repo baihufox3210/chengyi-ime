@@ -1,3 +1,4 @@
+use super::pairs::Bytes;
 use super::serial::{Reader, Writer};
 use crate::syllable::Syllable;
 use std::cmp::Ordering;
@@ -29,27 +30,82 @@ fn starts_with_toneless(key: &[u32], base: &[u32]) -> bool {
             .all(|(x, y)| x & TONE_MASK == y & TONE_MASK)
 }
 
-#[derive(Debug, Clone, Copy)]
-struct Group {
-    key: u32,
-    len: u8,
-    slot: u32,
+// All V2 numeric columns are little-endian and four-byte aligned. The
+// mapping owns the bytes; no reference escapes the lifetime of the column.
+enum Column<T> {
+    Owned(Vec<T>),
+    Mapped(Bytes, Range<usize>),
 }
 
-#[derive(Debug, Clone, Copy)]
-struct Slot {
-    off: u32,
-    len: u16,
-    cost: f32,
+impl<T> Default for Column<T> {
+    fn default() -> Self {
+        Self::Owned(Vec::new())
+    }
 }
 
-#[derive(Debug, Default)]
+impl<T> Column<T> {
+    fn building(&mut self) -> &mut Vec<T> {
+        match self {
+            Self::Owned(v) => v,
+            Self::Mapped(..) => unreachable!("mapped index is immutable"),
+        }
+    }
+}
+
+impl<T: bytemuck::Pod> std::ops::Deref for Column<T> {
+    type Target = [T];
+    fn deref(&self) -> &[T] {
+        match self {
+            Self::Owned(v) => v,
+            Self::Mapped(data, range) => bytemuck::cast_slice(&(**data).as_ref()[range.clone()]),
+        }
+    }
+}
+
+impl<T: bytemuck::Pod> Column<T> {
+    fn read(
+        r: &mut Reader,
+        backing: Option<&Bytes>,
+        decode: impl Fn(&[u8]) -> T,
+    ) -> Result<Self, String> {
+        let width = size_of::<T>();
+        let count = r.len(width)?;
+        let start = r.position();
+        let bytes = r.take(count * width)?;
+        if cfg!(target_endian = "little")
+            && let Some(data) = backing
+            && bytemuck::try_cast_slice::<u8, T>(bytes).is_ok()
+        {
+            return Ok(Self::Mapped(data.clone(), start..r.position()));
+        }
+        Ok(Self::Owned(bytes.chunks_exact(width).map(decode).collect()))
+    }
+}
+
+struct FirstSyllable {
+    groups: Range<usize>,
+    single_end: usize,
+}
+
+#[derive(Default)]
 pub(super) struct Index {
-    keys: Vec<u32>,
-    groups: Vec<Group>,
-    slots: Vec<Slot>,
-    text: String,
+    keys: Column<u32>,
+    // Cumulative ends: [key, slot] and [text byte, f32 cost bits].
+    groups: Column<[u32; 2]>,
+    slots: Column<[u32; 2]>,
+    text: Column<u8>,
     max_len: usize,
+    // First toneless syllable -> contiguous group range in large dictionaries.
+    first: rustc_hash::FxHashMap<u32, FirstSyllable>,
+}
+
+impl std::fmt::Debug for Index {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Index")
+            .field("groups", &self.group_count())
+            .field("slots", &self.len())
+            .finish()
+    }
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -172,202 +228,291 @@ impl Rows {
     }
 }
 
+fn start(rows: &[[u32; 2]], i: usize, field: usize) -> usize {
+    if i == 0 {
+        0
+    } else {
+        rows[i - 1][field] as usize
+    }
+}
+
+struct Keys<'a> {
+    codes: &'a [u32],
+    groups: &'a [[u32; 2]],
+}
+
+impl<'a> Keys<'a> {
+    fn key(&self, i: usize) -> &'a [u32] {
+        &self.codes[start(self.groups, i, 0)..self.groups[i][0] as usize]
+    }
+
+    fn partition(&self, mut lo: usize, mut hi: usize, matches: impl Fn(&[u32]) -> bool) -> usize {
+        while lo < hi {
+            let mid = lo + (hi - lo) / 2;
+            if matches(self.key(mid)) {
+                lo = mid + 1;
+            } else {
+                hi = mid;
+            }
+        }
+        lo
+    }
+}
+
 impl Index {
     fn push_group(&mut self, key: &[u32], entries: &[(&str, f32)]) {
         self.max_len = self.max_len.max(key.len());
-        self.groups.push(Group {
-            key: self.keys.len() as u32,
-            len: key.len() as u8,
-            slot: self.slots.len() as u32,
-        });
-        self.keys.extend_from_slice(key);
+        self.keys.building().extend_from_slice(key);
         for &(text, cost) in entries {
-            self.slots.push(Slot {
-                off: self.text.len() as u32,
-                len: text.len() as u16,
-                cost,
-            });
-            self.text.push_str(text);
+            self.text.building().extend_from_slice(text.as_bytes());
+            self.slots
+                .building()
+                .push([self.text.len() as u32, cost.to_bits()]);
         }
+        self.groups
+            .building()
+            .push([self.keys.len() as u32, self.slots.len() as u32]);
     }
 
     fn shrink(&mut self) {
-        self.keys.shrink_to_fit();
-        self.groups.shrink_to_fit();
-        self.slots.shrink_to_fit();
-        self.text.shrink_to_fit();
+        self.keys.building().shrink_to_fit();
+        self.groups.building().shrink_to_fit();
+        self.slots.building().shrink_to_fit();
+        self.text.building().shrink_to_fit();
+        self.index_first();
+    }
+
+    fn index_first(&mut self) {
+        if self.groups.len() < 1024 {
+            return;
+        }
+        let keys = self.keys();
+        let mut first = rustc_hash::FxHashMap::default();
+        let mut i = 0;
+        while i < keys.groups.len() {
+            let code = keys.key(i)[0] >> 8;
+            let end = keys.partition(i + 1, keys.groups.len(), |key| key[0] >> 8 == code);
+            let single_end = keys.partition(i, end, |key| key.len() == 1);
+            first.insert(
+                code,
+                FirstSyllable {
+                    groups: i..end,
+                    single_end,
+                },
+            );
+            i = end;
+        }
+        self.first = first;
+    }
+
+    fn search(&self, base: &[u32]) -> (Keys<'_>, Range<usize>) {
+        let keys = self.keys();
+        let mut range = if self.first.is_empty() || base.is_empty() {
+            0..keys.groups.len()
+        } else {
+            self.first
+                .get(&(base[0] >> 8))
+                .map(|f| f.groups.clone())
+                .unwrap_or_default()
+        };
+        if self.first.is_empty() || base.len() > 1 {
+            range.start = keys.partition(range.start, range.end, |key| {
+                cmp_toneless(key, base) == Ordering::Less
+            });
+        }
+        (keys, range)
     }
 
     pub(super) fn max_len(&self) -> usize {
         self.max_len
     }
-
     pub(super) fn len(&self) -> usize {
         self.slots.len()
     }
-
     pub(super) fn is_empty(&self) -> bool {
         self.groups.is_empty()
     }
-
     pub(super) fn group_count(&self) -> usize {
         self.groups.len()
     }
 
+    fn keys(&self) -> Keys<'_> {
+        Keys {
+            codes: &self.keys,
+            groups: &self.groups,
+        }
+    }
     pub(super) fn key(&self, i: usize) -> &[u32] {
-        let g = &self.groups[i];
-        &self.keys[g.key as usize..g.key as usize + g.len as usize]
+        self.keys().key(i)
     }
 
     pub(super) fn entries(&self, i: usize) -> impl Iterator<Item = (&str, f32)> {
-        let end = self
-            .groups
-            .get(i + 1)
-            .map_or(self.slots.len(), |g| g.slot as usize);
-        self.slots[self.groups[i].slot as usize..end]
-            .iter()
-            .map(|s| {
-                (
-                    &self.text[s.off as usize..s.off as usize + s.len as usize],
-                    s.cost,
-                )
-            })
+        let groups = &*self.groups;
+        let slots = &*self.slots;
+        let text = &*self.text;
+        let first = start(groups, i, 1);
+        let end = groups[i][1] as usize;
+        let offset = start(slots, first, 0);
+        // Validate the UTF-8 slice once for the whole reading, even for many homophones.
+        let words = std::str::from_utf8(&text[offset..slots[end - 1][0] as usize])
+            .expect("validated group");
+        (first..end).map(move |j| {
+            let [until, bits] = slots[j];
+            (
+                &words[start(slots, j, 0) - offset..until as usize - offset],
+                f32::from_bits(bits),
+            )
+        })
     }
 
     pub(super) fn sounding(&self, base: &[u32]) -> Range<usize> {
-        if self.groups.is_empty() {
-            return 0..0;
+        if let [code] = base
+            && !self.first.is_empty()
+        {
+            return self
+                .first
+                .get(&(code >> 8))
+                .map_or(0..0, |f| f.groups.start..f.single_end);
         }
-        let lo = self.lower_bound(base);
-        let hi = lo
-            + self.groups[lo..]
-                .partition_point(|g| cmp_toneless(self.group_key(g), base) == Ordering::Equal);
-        lo..hi
+        let (keys, range) = self.search(base);
+        range.start..keys.partition(range.start, range.end, |key| {
+            cmp_toneless(key, base) == Ordering::Equal
+        })
     }
-
-    fn group_key(&self, g: &Group) -> &[u32] {
-        &self.keys[g.key as usize..g.key as usize + g.len as usize]
-    }
-
-    fn lower_bound(&self, base: &[u32]) -> usize {
-        self.groups
-            .partition_point(|g| cmp_toneless(self.group_key(g), base) == Ordering::Less)
-    }
-
     pub(super) fn get(&self, key: &[u32]) -> Option<usize> {
-        let range = self.sounding(key);
-        range.clone().find(|&i| self.key(i) == key)
+        self.sounding(key).find(|&i| self.key(i) == key)
     }
-
     pub(super) fn longer(&self, base: &[u32]) -> impl Iterator<Item = usize> {
-        let lo = self.lower_bound(base);
-        let hi = lo
-            + self.groups[lo..].partition_point(|g| starts_with_toneless(self.group_key(g), base));
-        (lo..hi).filter(move |&i| self.groups[i].len as usize > base.len())
+        let (keys, range) = self.search(base);
+        let hi = keys.partition(range.start, range.end, |key| {
+            starts_with_toneless(key, base)
+        });
+        (range.start..hi).filter(move |&i| keys.key(i).len() > base.len())
     }
-
     pub(super) fn has_prefix(&self, base: &[u32]) -> bool {
-        if self.groups.is_empty() {
-            return false;
+        if let [code] = base
+            && !self.first.is_empty()
+        {
+            return self.first.contains_key(&(code >> 8));
         }
-        self.groups
-            .get(self.lower_bound(base))
-            .is_some_and(|g| starts_with_toneless(self.group_key(g), base))
+        let (keys, range) = self.search(base);
+        !range.is_empty() && starts_with_toneless(keys.key(range.start), base)
     }
 
     pub(super) fn write(&self, w: &mut Writer) {
         w.slice_u32(&self.keys);
-        w.len(self.groups.len());
-        for g in &self.groups {
-            w.u32(g.key);
-            w.u8(g.len);
-            w.u32(g.slot);
+        for column in [&self.groups, &self.slots] {
+            w.len(column.len());
+            for &[a, b] in column.iter() {
+                w.u32(a);
+                w.u32(b);
+            }
         }
-        w.len(self.slots.len());
-        for s in &self.slots {
-            w.u32(s.off);
-            w.u16(s.len);
-            w.f32(s.cost);
-        }
-        w.string(&self.text);
-        w.u64(self.max_len as u64);
+        w.len(self.text.len());
+        w.raw(&self.text);
+        w.align4();
     }
 
-    pub(super) fn read(r: &mut Reader) -> Result<Index, String> {
-        let keys = r.vec_u32()?;
-        let group_count = r.len(9)?;
-        let groups = (0..group_count)
-            .map(|_| {
-                Ok(Group {
-                    key: r.u32()?,
-                    len: r.u8()?,
-                    slot: r.u32()?,
-                })
-            })
-            .collect::<Result<Vec<_>, String>>()?;
-        let slot_count = r.len(10)?;
-        let slots = (0..slot_count)
-            .map(|_| {
-                Ok(Slot {
-                    off: r.u32()?,
-                    len: r.u16()?,
-                    cost: r.f32()?,
-                })
-            })
-            .collect::<Result<Vec<_>, String>>()?;
-        let text = r.string()?;
-        let max_len =
-            usize::try_from(r.u64()?).map_err(|_| "詞庫編譯檔的長度欄過大".to_string())?;
-        let index = Index {
-            keys,
-            groups,
-            slots,
-            text,
-            max_len,
+    pub(super) fn read(
+        r: &mut Reader,
+        version: u32,
+        backing: Option<&Bytes>,
+    ) -> Result<Self, String> {
+        if version == 1 {
+            return Self::read_v1(r);
+        }
+        let pair = |b: &[u8]| {
+            [
+                u32::from_le_bytes(b[..4].try_into().unwrap()),
+                u32::from_le_bytes(b[4..].try_into().unwrap()),
+            ]
         };
+        let mut index = Self {
+            keys: Column::read(r, backing, |b| u32::from_le_bytes(b.try_into().unwrap()))?,
+            groups: Column::read(r, backing, pair)?,
+            slots: Column::read(r, backing, pair)?,
+            text: Column::read(r, backing, |b| b[0])?,
+            max_len: 0,
+            first: Default::default(),
+        };
+        r.take((4 - r.position() % 4) % 4)?;
         index.validate()?;
         Ok(index)
     }
 
-    fn validate(&self) -> Result<(), String> {
-        let bad = |what: &str| format!("詞庫編譯檔索引損壞：{what}");
-        let mut next_slot = 0usize;
-        let mut longest = 0usize;
-        for (i, g) in self.groups.iter().enumerate() {
-            let key_end = (g.key as usize)
-                .checked_add(g.len as usize)
-                .ok_or_else(|| bad("鍵範圍"))?;
-            if key_end > self.keys.len() {
-                return Err(bad("鍵範圍超出"));
+    fn read_v1(r: &mut Reader) -> Result<Self, String> {
+        let keys = r.vec_u32()?;
+        let n = r.len(9)?;
+        let mut groups: Vec<[u32; 2]> = Vec::with_capacity(n);
+        let mut key = 0u32;
+        for _ in 0..n {
+            if r.u32()? != key {
+                return Err("詞庫鍵位移錯誤".into());
             }
-            let slot = g.slot as usize;
-            let slot_end = self
-                .groups
-                .get(i + 1)
-                .map_or(self.slots.len(), |n| n.slot as usize);
-            if slot != next_slot || slot_end <= slot || slot_end > self.slots.len() {
-                return Err(bad("slot 區間"));
+            key = key.checked_add(r.u8()? as u32).ok_or("詞庫鍵溢位")?;
+            let slot = r.u32()?;
+            if let Some([_, end]) = groups.last_mut() {
+                *end = slot;
+            } else if slot != 0 {
+                return Err("詞庫起點錯誤".into());
             }
-            next_slot = slot_end;
-            longest = longest.max(g.len as usize);
+            groups.push([key, 0]);
         }
-        if next_slot != self.slots.len() {
-            return Err(bad("slot 未被涵蓋"));
+        let n = r.len(10)?;
+        if let Some([_, end]) = groups.last_mut() {
+            *end = u32::try_from(n).map_err(|_| "詞庫過大")?;
         }
-        if longest != self.max_len {
-            return Err(bad("max_len"));
-        }
-        for s in &self.slots {
-            let end = (s.off as usize)
-                .checked_add(s.len as usize)
-                .ok_or_else(|| bad("文字範圍"))?;
-            if end > self.text.len()
-                || !self.text.is_char_boundary(s.off as usize)
-                || !self.text.is_char_boundary(end)
-            {
-                return Err(bad("文字範圍超出"));
+        let mut slots = Vec::with_capacity(n);
+        let mut off = 0u32;
+        for _ in 0..n {
+            if r.u32()? != off {
+                return Err("詞庫文字位移錯誤".into());
             }
+            off = off.checked_add(r.u16()? as u32).ok_or("詞庫文字溢位")?;
+            slots.push([off, r.f32()?.to_bits()]);
         }
+        let text = r.string()?.into_bytes();
+        let mut index = Self {
+            keys: Column::Owned(keys),
+            groups: Column::Owned(groups),
+            slots: Column::Owned(slots),
+            text: Column::Owned(text),
+            max_len: 0,
+            first: Default::default(),
+        };
+        index.validate()?;
+        if r.u64()? != index.max_len as u64 {
+            return Err("詞庫最長讀音錯誤".into());
+        }
+        Ok(index)
+    }
+
+    fn validate(&mut self) -> Result<(), String> {
+        let mut key = 0;
+        let mut slot = 0;
+        for &[k, s] in self.groups.iter() {
+            if k <= key || k - key > 255 || s <= slot {
+                return Err("詞庫索引區間錯誤".into());
+            }
+            self.max_len = self.max_len.max((k - key) as usize);
+            key = k;
+            slot = s;
+        }
+        if key as usize != self.keys.len() || slot as usize != self.slots.len() {
+            return Err("詞庫索引長度錯誤".into());
+        }
+        let text = std::str::from_utf8(&self.text).map_err(|_| "詞庫文字不是 UTF-8")?;
+        let mut off = 0;
+        for &[end, _] in self.slots.iter() {
+            if end < off || end - off > u16::MAX as u32 || !text.is_char_boundary(end as usize) {
+                return Err("詞庫文字區間錯誤".into());
+            }
+            off = end;
+        }
+        if off as usize != text.len() {
+            return Err("詞庫文字長度錯誤".into());
+        }
+        self.index_first();
         Ok(())
     }
 }
@@ -380,7 +525,7 @@ mod tests {
         let mut w = Writer::new();
         i.write(&mut w);
         let b = w.into_bytes();
-        Index::read(&mut Reader::new(&b))
+        Index::read(&mut Reader::new(&b), 2, None)
     }
 
     #[test]
@@ -408,19 +553,69 @@ mod tests {
     #[test]
     fn corrupt_indexes_are_rejected() {
         let mut a = sample();
-        a.groups[0].key = 99;
+        a.groups.building()[0][0] = 99;
         assert!(roundtrip(&a).is_err());
         let mut b = sample();
-        b.groups[1].slot = 9;
+        b.groups.building()[1][1] = 9;
         assert!(roundtrip(&b).is_err());
         let mut c = sample();
-        c.slots[0].len = 200;
+        c.slots.building()[0][0] = 200;
         assert!(roundtrip(&c).is_err());
         let mut d = sample();
-        d.slots[0].len = 1; // splits a 3-byte char
+        d.slots.building()[0][0] = 1; // splits a 3-byte char
         assert!(roundtrip(&d).is_err());
         let mut e = sample();
-        e.groups[1].slot = 0; // non-increasing
+        e.groups.building()[1][1] = 0; // non-increasing
         assert!(roundtrip(&e).is_err());
+    }
+
+    #[test]
+    fn first_syllable_directory_matches_full_search() {
+        let mut i = Index::default();
+        for n in 1..=600 {
+            i.push_group(&[n << 8 | 1], &[("甲", 1.0)]);
+            i.push_group(&[n << 8 | 2, 0x301], &[("乙丙", 2.0)]);
+        }
+        let indexed = roundtrip(&i).unwrap();
+        assert!(!indexed.first.is_empty());
+        for base in [
+            &[][..],
+            &[0],
+            &[0x101],
+            &[0x102, 0x302],
+            &[600 << 8],
+            &[601 << 8],
+        ] {
+            assert_eq!(i.has_prefix(base), indexed.has_prefix(base));
+            assert_eq!(
+                i.sounding(base).collect::<Vec<_>>(),
+                indexed.sounding(base).collect::<Vec<_>>()
+            );
+            assert!(i.longer(base).eq(indexed.longer(base)));
+        }
+    }
+
+    #[test]
+    fn legacy_index_converts_to_cumulative_offsets() {
+        let mut w = Writer::new();
+        w.slice_u32(&[0x100, 0x200]);
+        w.len(2);
+        for i in 0..2 {
+            w.u32(i);
+            w.raw(&[1]);
+            w.u32(i);
+        }
+        w.len(2);
+        for i in 0..2 {
+            w.u32(i * 3);
+            w.raw(&3u16.to_le_bytes());
+            w.u32(1.5f32.to_bits());
+        }
+        w.string("你好");
+        w.u64(1);
+        let b = w.into_bytes();
+        let index = Index::read(&mut Reader::new(&b), 1, None).unwrap();
+        assert_eq!(index.entries(1).next(), Some(("好", 1.5)));
+        assert_eq!(index.key(0), &[0x100]);
     }
 }

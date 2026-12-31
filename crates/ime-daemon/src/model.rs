@@ -329,7 +329,7 @@ pub fn load_llama(
     use ime_predictor::llama::{LlamaConfig, LlamaModel};
     let mut cfg = LlamaConfig::new(path);
     if let Some(n) = opts.threads {
-        cfg.n_threads = n;
+        cfg.n_threads = if n == 0 { 2 } else { n };
     }
     if cfg!(feature = "vulkan")
         && let Some(n) = opts.gpu_layers
@@ -351,6 +351,8 @@ pub fn load_llama(
     match loaded {
         Ok(m) => {
             let device = m.device().to_string();
+            #[cfg(all(target_os = "linux", target_env = "gnu"))]
+            crate::adaptive::configure(opts.threads == Some(0) && device == "CPU");
             Ok((Box::new(m), device))
         }
         Err(e) => Err(e.to_string()),

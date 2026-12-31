@@ -161,6 +161,7 @@ fn shared() -> (Arc<Shared>, PredictorWorker) {
         PredictorConfig::default(),
     ));
     let shared = Arc::new(Shared {
+        page_idle: None,
         engine: Mutex::new(engine),
         routes: Mutex::new(HashMap::new()),
         next_ctx: AtomicU64::new(1),
@@ -938,6 +939,7 @@ fn settings_are_reapplied_when_the_config_file_changes() {
     assert!(!settings.typo_fixing);
     let (worker_shared, _worker) = shared();
     let shared = Shared {
+        page_idle: None,
         engine: Mutex::new(Engine::new(
             Box::new(Dachen),
             Arc::new(watch.tuned()),
@@ -1045,6 +1047,7 @@ fn admin_requests_reach_the_worker_over_a_connection() {
     let (tx, rx) = mpsc::channel();
     let h = spawn_history(&shared, move || recorder_at(path), rx);
     let shared = Arc::new(Shared {
+        page_idle: None,
         engine: Mutex::new(Engine::new(
             Box::new(Dachen),
             Arc::new(MemLexicon::from_tsv(SAMPLE_LEX).unwrap()),
@@ -1115,6 +1118,7 @@ fn plugin_words_reload_when_a_plugin_is_added_on_disk() {
         ConfigWatch::new(dir.0.join("config"), pristine, base, roots, stamp);
     let (worker_shared, _worker) = shared();
     let shared = Shared {
+        page_idle: None,
         engine: Mutex::new(Engine::new(
             Box::new(Dachen),
             Arc::new(watch.tuned()),
@@ -1234,6 +1238,7 @@ fn transient_config_read_errors_keep_settings_and_watermark() {
     let (watch, _, _) = ConfigWatch::new(path, lexicon.clone(), lexicon, Vec::new(), None);
     let (worker_shared, _worker) = shared();
     let shared = Shared {
+        page_idle: None,
         engine: Mutex::new(Engine::new(
             Box::new(Dachen),
             Arc::new(watch.tuned()),
@@ -1276,4 +1281,63 @@ fn reload_check_is_throttled_across_callers() {
     assert!(!watch.check_due(t0 + Duration::from_millis(999), min));
     assert!(watch.check_due(t0 + min, min));
     assert!(!watch.check_due(t0 + min + Duration::from_millis(1), min));
+}
+
+#[test]
+fn page_release_tracks_latest_key_and_disarms_until_next_key() {
+    let delay = Duration::from_secs(5);
+    let now = Instant::now();
+    let idle = PageIdle {
+        delay,
+        last_key: Mutex::new(None),
+        files: vec![],
+    };
+    assert!(!idle.release_if_due(now));
+    *lock(&idle.last_key) = Some(now);
+    assert_eq!(
+        idle.wait(now + Duration::from_secs(3)),
+        Duration::from_secs(2)
+    );
+    // A second connection handles a key while the timer waits for the engine.
+    *lock(&idle.last_key) = Some(now + Duration::from_secs(4));
+    assert!(!idle.release_if_due(now + delay));
+    assert_eq!(idle.wait(now + Duration::from_secs(9)), Duration::ZERO);
+    assert!(idle.release_if_due(now + Duration::from_secs(9)));
+    assert!(!idle.release_if_due(now + Duration::from_secs(20)));
+    assert_eq!(idle.wait(now + Duration::from_secs(20)), delay);
+    *lock(&idle.last_key) = Some(now + Duration::from_secs(21));
+    assert!(idle.release_if_due(now + Duration::from_secs(26)));
+}
+
+#[test]
+fn page_timer_skips_disabled_and_unused_mappings() {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("Cargo.toml");
+    let file = Arc::new(MappedFile::open(&path).unwrap());
+    let weak = Arc::downgrade(&file);
+    assert!(PageIdle::new(Duration::ZERO, vec![weak.clone()]).is_none());
+    assert_eq!(
+        PageIdle::new(Duration::from_secs(1), vec![weak.clone()]).is_some(),
+        cfg!(target_os = "linux")
+    );
+    drop(file);
+    assert!(PageIdle::new(Duration::from_secs(1), vec![weak]).is_none());
+}
+
+#[test]
+fn automatic_threads_allow_fixed_override() {
+    let (mut settings, errors) = config::parse("llm_threads = auto");
+    assert!(errors.is_empty());
+    assert_eq!(settings.llm_threads, 0);
+    assert_eq!(
+        args(&["--llm-threads", "auto"])
+            .unwrap()
+            .unwrap()
+            .llm_threads,
+        Some(0)
+    );
+    args(&["--llm-threads", "2"])
+        .unwrap()
+        .unwrap()
+        .apply_model_overrides(&mut settings);
+    assert_eq!(settings.llm_threads, 2);
 }

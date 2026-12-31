@@ -14,7 +14,7 @@ Last reviewed: 2026-12-15.
 | Self-built statistics (`scripts/build_stats.sh --ptt`) | LGPL-2.1-or-later lexicon, with MIT, CC-BY-4.0 and Apache-2.0 inputs, see below | Data files `lexicon.tsv` and `bigram.bin` (converted from `bigram.tsv`), downloaded at build time from the release `data-stats-66d527b` | Keep the libchewing-data notice; credit McBopomofo, libchewing-data chewing_v4 and the Gossiping-Chinese-Corpus |
 | [Faker](https://github.com/joke2k/faker) `zh_TW` name lists | MIT | Part of `data/zh/names.tsv`, whose names end up in `lexicon.bin` and `bigram.bin` | Include the MIT notice below |
 | [llama.cpp](https://github.com/ggml-org/llama.cpp) | MIT | Statically linked into the daemon (`llama` feature) | Include the MIT notice |
-| Rust crates (151) | Permissive, see below | Statically linked into every binary | Include each crate's notice |
+| Rust crates (77) | Permissive, see below | Statically linked into every binary | Include each crate's notice |
 | Qt 6 | LGPL-3.0 or commercial | Dynamically linked by `chengyi-ime-manager` | Link dynamically; allow relinking |
 | fcitx5 | LGPL-2.1-or-later | Loaded as a plugin host by `shells/fcitx5` | None beyond normal use |
 
@@ -110,34 +110,50 @@ Used only by `shells/manager`. The manager links Qt dynamically, which is what t
 
 ## Rust crates
 
-All 151 crates.io packages in `Cargo.lock` carry permissive licenses. Where a crate offers a choice, chengyi-ime takes the MIT option.
+All 77 crates.io packages in `Cargo.lock` carry permissive licenses. Where a crate offers a choice, chengyi-ime takes the MIT option.
 
 | License expression | Crates |
 |---|---|
-| `MIT OR Apache-2.0` | 95 |
-| `Apache-2.0 OR MIT` | 28 |
-| `MIT` | 16 |
-| `Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT` | 4 |
+| `MIT OR Apache-2.0` | 47 |
+| `Apache-2.0 OR MIT` | 6 |
+| `MIT` | 6 |
 | `Unlicense OR MIT` | 3 |
+| `BSD-3-Clause` | 2 |
+| `MIT/Apache-2.0` | 2 |
 | `MIT OR Apache-2.0 OR LGPL-2.1-or-later` | 2 |
-| `MIT/Apache-2.0` | 1 |
-| `BSD-3-Clause` | 1 |
+| `Unlicense/MIT` | 2 |
+| `Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT` | 2 |
+| `Zlib OR Apache-2.0 OR MIT` | 1 |
+| `Apache-2.0/MIT` | 1 |
+| `Apache-2.0` | 1 |
+| `ISC` | 1 |
 | `(MIT OR Apache-2.0) AND Unicode-3.0` | 1 |
 
-Two entries are not plain dual licenses:
-
-- `subtle` is BSD-3-Clause. Binary redistribution must reproduce its copyright notice and disclaimer.
+- `bindgen` and `subtle` use BSD-3-Clause.
+- `clang-sys` uses Apache-2.0 and `libloading` uses ISC.
 - `unicode-ident` also includes data under Unicode-3.0, which asks for its notice to be kept.
 
 Regenerate the table after changing dependencies:
 
 ```sh
-cargo metadata --format-version 1 --locked | python3 -I -c "
+cargo metadata --format-version 1 --locked --all-features | python3 -I -c "
 import json, sys, collections
 m = json.load(sys.stdin)
 c = collections.Counter(p['license'] or 'NONE' for p in m['packages'] if p['source'])
 for k, v in c.most_common(): print(v, k)"
 ```
+
+### bytemuck 1.25.2
+
+MIT License
+
+Copyright (c) 2019 Daniel "Lokathor" Gee.
+
+Permission is hereby granted, free of charge, to any person obtaining a copy of this software and associated documentation files (the "Software"), to deal in the Software without restriction, including without limitation the rights to use, copy, modify, merge, publish, distribute, sublicense, and/or sell copies of the Software, and to permit persons to whom the Software is furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice (including the next paragraph) shall be included in all copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 
 ## Verification status
 

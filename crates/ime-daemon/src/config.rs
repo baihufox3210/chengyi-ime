@@ -7,6 +7,7 @@ pub struct Settings {
     pub typo_fixing: bool,
     pub preedit_chars: usize,
     pub llm_idle: u64,
+    /// Zero represents the explicit "auto" mode.
     pub llm_threads: i32,
     pub gpu_layers: u32,
     pub ghost_chars: usize,
@@ -25,7 +26,7 @@ impl Default for Settings {
             typo_fixing: false,
             preedit_chars: PREEDIT_CHARS_DEFAULT,
             llm_idle: 300,
-            llm_threads: 4,
+            llm_threads: 2,
             gpu_layers: GPU_LAYERS_ALL,
             ghost_chars: 8,
             page_size: 9,
@@ -85,10 +86,11 @@ pub fn parse(src: &str) -> (Settings, Vec<String>) {
                     "第 {at} 行的模型閒置秒數必須是 0 到 86400 的整數：{value}"
                 )),
             },
+            "llm_threads" if value == "auto" => settings.llm_threads = 0,
             "llm_threads" => match value.parse::<i32>() {
                 Ok(n) if (1..=64).contains(&n) => settings.llm_threads = n,
                 _ => problems.push(format!(
-                    "第 {at} 行的模型執行緒數必須是 1 到 64 的整數：{value}"
+                    "第 {at} 行的模型執行緒數必須是 auto 或 1 到 64 的整數：{value}"
                 )),
             },
             "gpu_layers" => match value.parse::<u32>() {
@@ -241,7 +243,7 @@ mod tests {
         let (defaults, errors) = parse("");
         assert!(errors.is_empty());
         assert_eq!(defaults.llm_idle, 300);
-        assert_eq!(defaults.llm_threads, 4);
+        assert_eq!(defaults.llm_threads, 2);
         assert_eq!(defaults.gpu_layers, 999);
         assert_eq!(defaults.ghost_chars, 8);
         assert_eq!(defaults.page_size, 9);
