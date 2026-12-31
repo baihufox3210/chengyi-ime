@@ -1,5 +1,6 @@
 use super::*;
-use std::io::{BufRead, BufReader, BufWriter};
+use sha2::Digest;
+use std::io::{BufRead, BufReader, BufWriter, Seek, SeekFrom};
 
 fn random<const N: usize>() -> io::Result<[u8; N]> {
     let mut b = [0u8; N];
@@ -76,28 +77,19 @@ fn lock(path: &Path) -> io::Result<File> {
     Ok(f)
 }
 
-fn read_lines(path: &Path, limit: u64) -> io::Result<Vec<String>> {
-    let mut f = match private_options().read(true).open(path) {
-        Ok(f) => f,
-        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
-        Err(e) => return Err(e),
-    };
-    let mut bytes = Vec::new();
-    Read::take(&mut f, limit + 1).read_to_end(&mut bytes)?;
-    if bytes.len() as u64 > limit {
-        return Err(invalid(format!(
-            "紀錄檔超過 {limit} bytes：{}",
-            path.display()
-        )));
+fn initialize_and_lock(path: &Path) -> io::Result<File> {
+    if let Some(dir) = path.parent() {
+        create_private_dir(dir)?;
     }
-    Ok(bytes
-        .split(|&b| b == b'\n')
-        .filter(|l| !l.is_empty())
-        .map(|l| String::from_utf8_lossy(l).into_owned())
-        .collect())
+    let lock = lock(path)?;
+    restrict(&private_options().create(true).append(true).open(path)?)?;
+    Ok(lock)
 }
 
-fn write_atomic(path: &Path, lines: &[String]) -> io::Result<u64> {
+fn write_atomic(
+    path: &Path,
+    write: impl FnOnce(&mut BufWriter<File>) -> io::Result<()>,
+) -> io::Result<()> {
     let tmp = sibling(
         path,
         &format!(".{:032x}.tmp", u128::from_le_bytes(random()?)),
@@ -105,12 +97,7 @@ fn write_atomic(path: &Path, lines: &[String]) -> io::Result<u64> {
     let result = (|| {
         let f = private_options().write(true).create_new(true).open(&tmp)?;
         let mut out = BufWriter::new(f);
-        let mut len = 0;
-        for l in lines {
-            out.write_all(l.as_bytes())?;
-            out.write_all(b"\n")?;
-            len += l.len() as u64 + 1;
-        }
+        write(&mut out)?;
         out.flush()?;
         out.get_ref().sync_all()?;
         drop(out);
@@ -119,7 +106,7 @@ fn write_atomic(path: &Path, lines: &[String]) -> io::Result<u64> {
         if let Some(dir) = path.parent().filter(|d| !d.as_os_str().is_empty()) {
             File::open(dir)?.sync_all()?;
         }
-        Ok(len)
+        Ok(())
     })();
     if result.is_err() {
         fs::remove_file(&tmp).ok();
@@ -237,28 +224,67 @@ impl FileCipher {
 struct Scan {
     cipher: FileCipher,
     header: String,
-    events: Vec<(u64, HistoryEvent)>,
     integrity: Integrity,
     next_seq: u64,
 }
 
-fn scan(master: &Key, path: &Path, lines: &[String]) -> io::Result<Option<Scan>> {
-    let Some((first, records)) = lines.split_first() else {
-        return Ok(None);
+fn scan(
+    master: &Key,
+    path: &Path,
+    limit: u64,
+    mut visit: impl FnMut(u64, HistoryEvent) -> io::Result<()>,
+) -> io::Result<Option<Scan>> {
+    let file = match private_options().read(true).open(path) {
+        Ok(file) => file,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(e),
     };
-    let cipher = FileCipher::parse_header(master, first, path)?;
+    let oversized = || invalid(format!("紀錄檔超過 {limit} bytes：{}", path.display()));
+    if file.metadata()?.len() > limit {
+        return Err(oversized());
+    }
+    let mut input = BufReader::new(file.take(limit + 1));
+    let mut bytes = Vec::new();
+    let mut total = 0u64;
+    let mut next = |bytes: &mut Vec<u8>| -> io::Result<bool> {
+        loop {
+            bytes.clear();
+            let len = input.read_until(b'\n', bytes)?;
+            total += len as u64;
+            if total > limit {
+                return Err(oversized());
+            }
+            if bytes.last() == Some(&b'\n') {
+                bytes.pop();
+            }
+            if len == 0 || !bytes.is_empty() {
+                return Ok(len != 0);
+            }
+        }
+    };
+    if !next(&mut bytes)? {
+        return Ok(None);
+    }
+    let header = String::from_utf8_lossy(&bytes).into_owned();
+    let cipher = FileCipher::parse_header(master, &header, path)?;
     let mut integrity = Integrity::default();
+    // Every sequence below the initial contiguous prefix has already been
+    // seen. Remember individual sequence numbers only after the first gap.
+    let mut contiguous = 0u64;
     let mut seen = HashSet::new();
-    let mut events = Vec::new();
     let mut expected = 0u64;
-    for line in records {
-        let Some((seq, ts, ev)) = cipher.open_record(line) else {
+    while next(&mut bytes)? {
+        let Some((seq, ts, ev)) = cipher.open_record(&String::from_utf8_lossy(&bytes)) else {
             integrity.corrupted += 1;
             continue;
         };
-        if !seen.insert(seq) {
+        let extends_prefix = seq == contiguous && integrity.missing == 0 && seq < u64::MAX;
+        if seq < contiguous || (!extends_prefix && !seen.insert(seq)) {
             integrity.out_of_order += 1;
             continue;
+        }
+        if extends_prefix {
+            contiguous += 1;
         }
         if seq < expected {
             integrity.out_of_order += 1;
@@ -267,16 +293,19 @@ fn scan(master: &Key, path: &Path, lines: &[String]) -> io::Result<Option<Scan>>
             expected = seq.saturating_add(1);
         }
         integrity.records += 1;
-        events.push((ts, ev));
+        visit(ts, ev)?;
     }
     Ok(Some(Scan {
         cipher,
-        header: first.clone(),
-        events,
+        header,
         integrity,
         next_seq: expected,
     }))
 }
+
+pub type HistorySnapshot = (String, Vec<(u64, HistoryEvent)>);
+
+type WriteEvent<'a> = dyn FnMut(u64, &HistoryEvent) -> io::Result<()> + 'a;
 
 pub struct FileStore {
     path: PathBuf,
@@ -290,23 +319,47 @@ pub struct FileStore {
 
 impl FileStore {
     pub fn open(path: PathBuf, key: &Key) -> io::Result<Self> {
-        if let Some(dir) = path.parent() {
-            create_private_dir(dir)?;
-        }
-        let master = Zeroizing::new(*key);
-        let _lock = lock(&path)?;
-        restrict(&private_options().create(true).append(true).open(&path)?)?;
+        let _lock = initialize_and_lock(&path)?;
+        let (store, _) = Self::open_locked(path, key, |_, _| Ok(()))?;
+        Ok(store)
+    }
 
-        let lines = read_lines(&path, MAX_FILE_BYTES)?;
-        if let Some(first) = lines.first()
-            && !first.starts_with(HEADER_TAG)
-        {
-            return Err(invalid(format!(
-                "無法辨識的紀錄檔格式，未做任何修改：{}",
-                path.display()
-            )));
+    /// Check, prune and populate the recorder under the same lock. Report
+    /// the original integrity even if pruning repaired the file.
+    pub fn open_recorder(
+        path: PathBuf,
+        key: &Key,
+        policy: PrivacyPolicy,
+    ) -> io::Result<(Recorder, Integrity)> {
+        let _lock = initialize_and_lock(&path)?;
+        let t = now();
+        let keep = retention_filter(policy.retention_days, t);
+        let mut counts = Counts::default();
+        let mut expired = false;
+        let (mut store, integrity) = Self::open_locked(path, key, |ts, ev| {
+            if keep(ts, &ev) {
+                counts.add(&ev, recency(t, ts));
+            } else {
+                expired = true;
+            }
+            Ok(())
+        })?;
+        if expired || !integrity.is_intact() {
+            store.rewrite_filtered(keep)?;
         }
-        if lines.is_empty() {
+        let mut recorder = Recorder::new(policy, Box::new(store));
+        recorder.counts = Some(counts);
+        Ok((recorder, integrity))
+    }
+
+    fn open_locked(
+        path: PathBuf,
+        key: &Key,
+        visit: impl FnMut(u64, HistoryEvent) -> io::Result<()>,
+    ) -> io::Result<(Self, Integrity)> {
+        let master = Zeroizing::new(*key);
+
+        let Some(scan) = scan(&master, &path, MAX_FILE_BYTES, visit)? else {
             let mut store = FileStore {
                 cipher: FileCipher::fresh(&master)?,
                 path,
@@ -317,12 +370,11 @@ impl FileStore {
                 limit: MAX_FILE_BYTES,
             };
             store.rewrite(Vec::new())?;
-            return Ok(store);
-        }
+            return Ok((store, Integrity::default()));
+        };
 
-        let scan = scan(&master, &path, &lines)?.expect("檔頭已確認存在");
         let known_len = fs::metadata(&path)?.len();
-        Ok(FileStore {
+        let store = FileStore {
             path,
             master,
             cipher: scan.cipher,
@@ -330,7 +382,8 @@ impl FileStore {
             known_len,
             known_header: scan.header,
             limit: MAX_FILE_BYTES,
-        })
+        };
+        Ok((store, scan.integrity))
     }
 
     pub fn path(&self) -> &Path {
@@ -341,49 +394,119 @@ impl FileStore {
         self.limit = bytes.clamp(MIN_FILE_BYTES, MAX_FILE_BYTES);
     }
 
-    fn compact(&mut self) -> io::Result<()> {
-        let Some(scan) = self.scan()? else {
-            return Ok(());
-        };
-        let records = scan.events.len().max(1) as u64;
-        let per_record = (self.known_len / records).max(1);
+    /// Return a non-plaintext file identity and the events from the same scan.
+    /// Appending preserves this identity. Rewriting creates a new header.
+    pub fn events_with_id(&self) -> io::Result<HistorySnapshot> {
+        let mut events = Vec::new();
+        let scan = self
+            .scan(|ts, ev| {
+                events.push((ts, ev));
+                Ok(())
+            })?
+            .ok_or_else(|| invalid("紀錄檔缺少檔頭"))?;
+        Ok((
+            format!("{:x}", Sha256::digest(scan.header.as_bytes())),
+            events,
+        ))
+    }
+
+    fn compact_with(&mut self, ev: &HistoryEvent, len: u64) -> io::Result<()> {
+        // Count on the first pass, then keep the newest records and manual
+        // entries without holding the old or new log in memory.
+        let records = self.scan(|_, _| Ok(()))?.map_or(0, |s| s.integrity.records);
+        let per_record = (len / records.max(1) as u64).max(1);
         let keep = usize::try_from(self.limit / 2 / per_record).unwrap_or(usize::MAX);
-        let skip = scan.events.len().saturating_sub(keep);
-        self.rewrite(
-            scan.events
-                .into_iter()
-                .enumerate()
-                .filter(|(i, (_, ev))| *i >= skip || ev.is_manual())
-                .map(|(_, e)| e)
-                .collect(),
-        )
+        let skip = records.saturating_sub(keep);
+        let ts = now();
+        self.rewrite_with(|old, write| {
+            let mut index = 0;
+            old.scan(|ts, ev| {
+                index += 1;
+                if index > skip || ev.is_manual() {
+                    write(ts, &ev)?;
+                }
+                Ok(())
+            })?;
+            write(ts, ev)
+        })
     }
 
     pub(crate) fn rewrite(&mut self, events: Vec<(u64, HistoryEvent)>) -> io::Result<()> {
+        self.rewrite_with(|_, write| {
+            for (ts, ev) in events {
+                write(ts, &ev)?;
+            }
+            Ok(())
+        })
+    }
+
+    fn rewrite_filtered(
+        &mut self,
+        mut keep: impl FnMut(u64, &HistoryEvent) -> bool,
+    ) -> io::Result<()> {
+        self.rewrite_with(|old, write| {
+            old.scan(|ts, ev| {
+                if keep(ts, &ev) {
+                    write(ts, &ev)?;
+                }
+                Ok(())
+            })?;
+            Ok(())
+        })
+    }
+
+    fn rewrite_with(
+        &mut self,
+        events: impl FnOnce(&Self, &mut WriteEvent<'_>) -> io::Result<()>,
+    ) -> io::Result<()> {
         let cipher = FileCipher::fresh(&self.master)?;
-        let mut lines = Vec::with_capacity(events.len() + 1);
-        lines.push(cipher.header_line()?);
-        for (seq, (ts, ev)) in (0u64..).zip(&events) {
-            lines.push(cipher.seal_record(seq, *ts, ev)?);
-        }
-        self.known_len = write_atomic(&self.path, &lines)?;
-        self.known_header = lines.into_iter().next().expect("檔頭已寫入");
-        self.next_seq = events.len() as u64;
+        let header = cipher.header_line()?;
+        let mut len = header.len() as u64 + 1;
+        let mut seq = 0;
+        write_atomic(&self.path, |out| {
+            writeln!(out, "{header}")?;
+            events(self, &mut |ts, ev| {
+                let line = cipher.seal_record(seq, ts, ev)?;
+                len += line.len() as u64 + 1;
+                // Removing a word may split a sentence into several larger
+                // records. Keep the old file if the replacement is too large.
+                if len > self.limit {
+                    return Err(io::Error::new(
+                        io::ErrorKind::FileTooLarge,
+                        format!("重寫後的紀錄檔超過 {} bytes，保留原檔", self.limit),
+                    ));
+                }
+                writeln!(out, "{line}")?;
+                seq += 1;
+                Ok(())
+            })
+        })?;
+        self.known_len = len;
+        self.known_header = header;
+        self.next_seq = seq;
         self.cipher = cipher;
         Ok(())
     }
 
-    fn scan(&self) -> io::Result<Option<Scan>> {
-        scan(
-            &self.master,
-            &self.path,
-            &read_lines(&self.path, self.limit)?,
-        )
+    fn scan(
+        &self,
+        visit: impl FnMut(u64, HistoryEvent) -> io::Result<()>,
+    ) -> io::Result<Option<Scan>> {
+        scan(&self.master, &self.path, self.limit, visit)
     }
+}
+
+fn retention_filter(retention_days: u32, t: u64) -> impl Fn(u64, &HistoryEvent) -> bool {
+    let cutoff = t.saturating_sub(u64::from(retention_days) * SECS_PER_DAY);
+    move |ts, ev| ts >= cutoff || ev.is_manual()
 }
 
 impl HistoryStore for FileStore {
     fn append(&mut self, ev: &HistoryEvent) -> io::Result<()> {
+        self.append_for_counts(ev).map(|_| ())
+    }
+
+    fn append_for_counts(&mut self, ev: &HistoryEvent) -> io::Result<bool> {
         let _lock = lock(&self.path)?;
         let mut f = private_options()
             .create(true)
@@ -401,7 +524,7 @@ impl HistoryStore for FileStore {
             false
         };
         if !same_file {
-            match self.scan()? {
+            match self.scan(|_, _| Ok(()))? {
                 Some(scan) => {
                     self.cipher = scan.cipher;
                     self.next_seq = scan.next_seq;
@@ -416,20 +539,43 @@ impl HistoryStore for FileStore {
                 }
             }
         }
+        // The scanner accepts a complete last record without a final newline.
+        if len != 0 {
+            f.seek(SeekFrom::End(-1))?;
+            let mut last = [0];
+            f.read_exact(&mut last)?;
+            if last[0] != b'\n' {
+                out.push('\n');
+            }
+        }
         out.push_str(&self.cipher.seal_record(self.next_seq, now(), ev)?);
         out.push('\n');
+        // Compact before appending so even a large record cannot push the
+        // file past the scan limit and prevent subsequent compaction.
+        if len + out.len() as u64 > self.limit / 4 * 3 {
+            drop(f);
+            self.compact_with(ev, len)?;
+            return Ok(false);
+        }
         f.write_all(out.as_bytes())?;
         f.sync_data()?;
         self.next_seq += 1;
         self.known_len = f.metadata()?.len();
-        if self.known_len > self.limit / 4 * 3 {
-            self.compact()?;
-        }
-        Ok(())
+        Ok(same_file)
     }
 
     fn events(&self) -> io::Result<Vec<(u64, HistoryEvent)>> {
-        Ok(self.scan()?.map(|s| s.events).unwrap_or_default())
+        let mut events = Vec::new();
+        self.visit_events(&mut |ts, ev| events.push((ts, ev)))?;
+        Ok(events)
+    }
+
+    fn visit_events(&self, visit: &mut dyn FnMut(u64, HistoryEvent)) -> io::Result<()> {
+        self.scan(|ts, ev| {
+            visit(ts, ev);
+            Ok(())
+        })?;
+        Ok(())
     }
 
     fn wipe(&mut self) -> io::Result<()> {
@@ -439,21 +585,26 @@ impl HistoryStore for FileStore {
 
     fn prune(&mut self, retention_days: u32) -> io::Result<()> {
         let _lock = lock(&self.path)?;
-        let cutoff = now().saturating_sub(u64::from(retention_days) * SECS_PER_DAY);
-        let Some(mut scan) = self.scan()? else {
+        let keep = retention_filter(retention_days, now());
+        let mut expired = false;
+        let Some(scan) = self.scan(|ts, ev| {
+            expired |= !keep(ts, &ev);
+            Ok(())
+        })?
+        else {
             return self.rewrite(Vec::new());
         };
-        let count = scan.events.len();
-        scan.events
-            .retain(|(ts, ev)| *ts >= cutoff || ev.is_manual());
-        if scan.events.len() == count && scan.integrity.is_intact() {
+        if !expired && scan.integrity.is_intact() {
             return Ok(());
         }
-        self.rewrite(scan.events)
+        self.rewrite_filtered(keep)
     }
 
     fn verify(&self) -> io::Result<Integrity> {
-        Ok(self.scan()?.map(|s| s.integrity).unwrap_or_default())
+        Ok(self
+            .scan(|_, _| Ok(()))?
+            .map(|s| s.integrity)
+            .unwrap_or_default())
     }
 
     fn transform(
@@ -461,13 +612,14 @@ impl HistoryStore for FileStore {
         f: &mut dyn FnMut(HistoryEvent) -> Vec<HistoryEvent>,
     ) -> io::Result<()> {
         let _lock = lock(&self.path)?;
-        let kept = self
-            .scan()?
-            .map(|s| s.events)
-            .unwrap_or_default()
-            .into_iter()
-            .flat_map(|(ts, ev)| f(ev).into_iter().map(move |e| (ts, e)))
-            .collect();
-        self.rewrite(kept)
+        self.rewrite_with(|old, write| {
+            old.scan(|ts, ev| {
+                for transformed in f(ev) {
+                    write(ts, &transformed)?;
+                }
+                Ok(())
+            })?;
+            Ok(())
+        })
     }
 }

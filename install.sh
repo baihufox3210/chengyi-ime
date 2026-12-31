@@ -1,0 +1,60 @@
+#!/usr/bin/env bash
+# Chengyi IME installer for Arch Linux.
+#   curl -fsSL https://raw.githubusercontent.com/baihufox3210/chengyi-ime/master/install.sh | bash
+# Downloads the latest release package, verifies its checksum, installs it,
+# enables the daemon and restarts fcitx5 with the patched Classic UI -- no
+# re-login needed. Run as your normal user; sudo is used only for pacman.
+#   --build   build the package from this git checkout instead of downloading
+set -euo pipefail
+
+repo=https://github.com/baihufox3210/chengyi-ime
+work=$(mktemp -d)
+trap 'rm -rf "$work"' EXIT
+
+if [[ ${1:-} == --build ]]; then
+  cd "$(dirname "$(readlink -f "$0")")/dist/arch"
+  makepkg -sfC --noconfirm
+  pkg=$(makepkg --packagelist)
+  [[ -f $pkg ]] || { echo "找不到建置的套件" >&2; exit 1; }
+else
+  cd "$work"
+  asset=chengyi-ime-x86_64.pkg.tar.zst
+  curl -q -fsSL --proto '=https' -o "$asset" "$repo/releases/latest/download/$asset"
+  if [[ ! -v CHENGYI_PACKAGE_SHA256 ]]; then
+    curl -q -fsSL --proto '=https' -o SHA256SUMS "$repo/releases/latest/download/SHA256SUMS"
+    CHENGYI_PACKAGE_SHA256=$(awk -v name="$asset" 'NF == 2 && $2 == name {print $1}' SHA256SUMS)
+  fi
+  [[ $CHENGYI_PACKAGE_SHA256 =~ ^[[:xdigit:]]{64}$ ]] || { echo "SHA-256 格式錯誤" >&2; exit 1; }
+  printf '%s  %s\n' "$CHENGYI_PACKAGE_SHA256" "$asset" | sha256sum -c -
+  pkg=$PWD/$asset
+fi
+sudo pacman -U --noconfirm "$pkg"
+
+# Keep compatibility with release packages that predate the session helper.
+if [[ -x /usr/lib/chengyi-ime/reload-session ]]; then
+  systemctl --user daemon-reload
+  systemctl --user enable chengyi-ime-daemon
+  /usr/lib/chengyi-ime/reload-session
+  echo "完成：已安裝並套用。到 fcitx5-configtool 加入「澄意注音」即可使用。"
+  exit 0
+fi
+
+# Same variables as /usr/lib/environment.d/50-chengyi-ime.conf, applied now.
+export FCITX_ADDON_DIRS=/usr/lib/chengyi-ime/fcitx5:/usr/lib/fcitx5
+export CHENGYI_SYMBOL_GRID=1
+systemctl --user import-environment FCITX_ADDON_DIRS CHENGYI_SYMBOL_GRID 2>/dev/null || true
+dbus-update-activation-environment --systemd FCITX_ADDON_DIRS CHENGYI_SYMBOL_GRID 2>/dev/null || true
+
+systemctl --user daemon-reload
+systemctl --user enable chengyi-ime-daemon 2>/dev/null || true
+systemctl --user restart chengyi-ime-daemon
+fcitx5 -r -d >/dev/null 2>&1 || nohup fcitx5 -d >/dev/null 2>&1 &
+sleep 2
+
+pid=$(pgrep -xo fcitx5 || true)
+if [[ -n $pid ]] && grep -q /usr/lib/chengyi-ime/fcitx5/libclassicui.so "/proc/$pid/maps"; then
+  echo "完成：已安裝並套用。到 fcitx5-configtool 加入「澄意注音」即可使用。"
+else
+  echo "警告：fcitx5 尚未載入修改版介面，請登出再登入一次。" >&2
+  exit 1
+fi

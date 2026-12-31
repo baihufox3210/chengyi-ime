@@ -71,8 +71,12 @@ fn missing_model_file_is_an_error() {
 }
 
 fn real_model() -> LlamaModel {
+    real_model_with_branches(None)
+}
+
+fn real_model_with_branches(branches: Option<usize>) -> LlamaModel {
     let path = std::env::var_os("IME_LLAMA_MODEL").expect("請設定 IME_LLAMA_MODEL");
-    LlamaModel::load(&LlamaConfig::new(path)).unwrap()
+    LlamaModel::load_with_branches(&LlamaConfig::new(path), branches).unwrap()
 }
 
 fn close(a: &[f32], b: &[f32]) -> bool {
@@ -117,8 +121,44 @@ fn cached_scores_match_fresh_scores() {
 
 #[test]
 #[ignore = "需要 IME_LLAMA_MODEL 指向 GGUF 模型檔"]
+fn joint_word_checks_reuse_tokens_but_score_their_own_batch() {
+    let mut m = real_model();
+    let context = "昨天下了一整天的雨，";
+    let right = "適合出去走走。";
+    let initial = strings(&[
+        "今天天汽很好",
+        "今天天氣真好",
+        "今天天氣很好",
+        "今天添氣很好",
+    ]);
+    let checks = strings(&["今天天氣很好", "今天天汽真好", "今天天氣真好"]);
+    m.score_candidates(context, &initial, right, &|| false)
+        .unwrap();
+    let winner = format!("{context}{}{right}", checks[0]);
+    let winner_tokens = Arc::clone(&m.token_cache[&winner]);
+    let before = m.token_cache.len();
+
+    let got = m
+        .score_candidates(context, &checks, right, &|| false)
+        .unwrap();
+    assert_eq!(m.token_cache.len(), before + 1);
+    assert!(Arc::ptr_eq(&m.token_cache[&winner], &winner_tokens));
+    assert!(
+        m.score_candidates(context, &checks, right, &|| true)
+            .is_none()
+    );
+
+    m.token_cache.clear();
+    let uncached = m
+        .score_candidates(context, &checks, right, &|| false)
+        .unwrap();
+    assert_eq!(got, uncached);
+}
+
+#[test]
+#[ignore = "需要 IME_LLAMA_MODEL 指向 GGUF 模型檔"]
 fn grouped_batches_keep_the_original_candidate_scores() {
-    let mut cands = strings(&[
+    let cands = strings(&[
         "要準時出席活動",
         "請大家自備餐具",
         "會議在會議室舉行",
@@ -131,20 +171,37 @@ fn grouped_batches_keep_the_original_candidate_scores() {
         "要準時抵達機場",
         "請大家留意時間",
     ]);
-    let mut m = real_model();
     let context = "";
-    let grouped = m.score(context, &cands).unwrap();
-    for (candidate, &got) in cands.iter().zip(&grouped) {
-        let expected = m.score(context, std::slice::from_ref(candidate)).unwrap()[0];
-        assert!(
-            (got - expected).abs() < 0.25,
-            "{candidate}: {got} vs {expected}"
-        );
+    let mut wide = real_model_with_branches(Some(MAX_BRANCHES));
+    let expected = wide.score(context, &cands).unwrap();
+    assert_eq!(expected.len(), cands.len());
+    let best = |scores: &[f32]| {
+        scores
+            .iter()
+            .enumerate()
+            .max_by(|(_, a), (_, b)| a.total_cmp(b))
+            .map(|(i, _)| i)
+    };
+    let mut rotated = cands.clone();
+    rotated.rotate_left(5);
+    for width in [3, 5] {
+        let mut narrow = real_model_with_branches(Some(width));
+        let grouped = narrow.score(context, &cands).unwrap();
+        assert_eq!(grouped.len(), cands.len());
+        assert_eq!(best(&grouped), best(&expected));
+        for ((candidate, &got), &wide_score) in cands.iter().zip(&grouped).zip(&expected) {
+            let alone = narrow
+                .score(context, std::slice::from_ref(candidate))
+                .unwrap()[0];
+            assert!(
+                (got - alone).abs() < 0.25 && (wide_score - alone).abs() < 0.25,
+                "{candidate}: {width} branches {got}, seven {wide_score}, alone {alone}"
+            );
+        }
+        let mut reordered = narrow.score(context, &rotated).unwrap();
+        reordered.rotate_right(5);
+        assert!(close(&grouped, &reordered), "{grouped:?} vs {reordered:?}");
     }
-    cands.rotate_left(5);
-    let mut reordered = m.score(context, &cands).unwrap();
-    reordered.rotate_right(5);
-    assert!(close(&grouped, &reordered), "{grouped:?} vs {reordered:?}");
 }
 
 #[test]
@@ -223,6 +280,96 @@ fn shared_prefixes_score_like_separate_candidates() {
 
 #[test]
 #[ignore = "需要 IME_LLAMA_MODEL 指向 GGUF 模型檔"]
+fn batched_right_context_matches_tree_scores() {
+    let path = std::env::var_os("IME_LLAMA_MODEL").expect("請設定 IME_LLAMA_MODEL");
+    let mut cfg = LlamaConfig::new(path);
+    cfg.n_gpu_layers = 0;
+    let mut model = LlamaModel::load(&cfg).unwrap();
+    let context = "我們晚上";
+    for (right, candidates) in [
+        (
+            "延後的通知。",
+            strings(&["會議", "會意", "會", "繪", "會議"]),
+        ),
+        (
+            "再一起過來。",
+            strings(&[
+                "你吃過飯了嗎",
+                "你吃過飯了嘛",
+                "妳吃過飯了嗎",
+                "你吃過飯",
+                "去",
+                "",
+            ]),
+        ),
+        (
+            " from school.",
+            strings(&[
+                " went home",
+                " went homes",
+                " want to go home",
+                " walked",
+                " went home",
+            ]),
+        ),
+    ] {
+        let joined: Vec<_> = candidates.iter().map(|c| format!("{c}{right}")).collect();
+        let expected = model.score(context, &joined).unwrap();
+        let got = model
+            .score_with_right_until(context, &candidates, right, &|| false)
+            .unwrap();
+        // Larger decode batches can select different quantized kernels.
+        // Apply the same tolerance used for grouped versus separate scores.
+        assert!(
+            got.iter().zip(&expected).all(|(a, b)| (a - b).abs() < 0.25),
+            "{got:?} vs {expected:?}"
+        );
+        let ranks = |scores: &[f32]| {
+            let mut order: Vec<_> = (0..scores.len()).collect();
+            order.sort_by(|&a, &b| scores[b].total_cmp(&scores[a]));
+            order
+        };
+        assert_eq!(ranks(&got), ranks(&expected), "{got:?} vs {expected:?}");
+
+        let checks = std::cell::Cell::new(0);
+        let cancelled = model.score_with_right_until(context, &candidates, right, &|| {
+            checks.set(checks.get() + 1);
+            checks.get() >= 3
+        });
+        assert!(cancelled.is_none());
+        let recovered = model.score(context, &joined).unwrap();
+        assert!(
+            close(&recovered, &expected),
+            "{recovered:?} vs {expected:?}"
+        );
+    }
+}
+
+#[test]
+#[ignore = "需要 IME_LLAMA_MODEL 指向 GGUF 模型檔"]
+fn right_context_batches_preserve_candidate_indices_across_splits() {
+    let mut model = real_model();
+    let candidates = strings(&[
+        "會議", "會", "會意", "繪", "回憶", "匯", "會議", "惠", "匯入", "會合",
+    ]);
+    let right = "延後到下週三舉行";
+    let scores = model
+        .score_with_right_until("通知", &candidates, right, &|| false)
+        .unwrap();
+    assert_eq!(scores.len(), candidates.len());
+    for (candidate, got) in candidates.iter().zip(scores) {
+        let expected = model
+            .score("通知", &[format!("{candidate}{right}")])
+            .unwrap()[0];
+        assert!(
+            (got - expected).abs() < 0.25,
+            "{candidate}: {got} vs {expected}"
+        );
+    }
+}
+
+#[test]
+#[ignore = "需要 IME_LLAMA_MODEL 指向 GGUF 模型檔"]
 fn real_model_predicts_short_continuations() {
     let mut m = real_model();
     let g = m.predict("今天天氣很好，我們一起去", 6, 0.0, &|| false);
@@ -285,6 +432,7 @@ fn real_model_changes_english_word_choice_only_with_confidence() {
             ctx: 1,
             generation: 1,
             context: String::new(),
+            right_context: String::new(),
             candidates: strings(cands),
             costs: vec![],
             splits: vec![],
@@ -317,4 +465,146 @@ fn real_model_latency() {
     let g = m.predict(&format!("{ctx}請大家準時參加"), 8, 0.0, &|| false);
     let pred = t.elapsed();
     println!("score 冷 {cold:?}，熱 {warm:?}；predict {pred:?} → {g:?}");
+}
+
+#[test]
+#[ignore = "需要 IME_LLAMA_MODEL 指向 GGUF 模型檔"]
+fn long_shared_paths_cross_multiple_output_batches() {
+    let mut model = real_model_with_branches(Some(3));
+    let prefix = "請大家明天下午準時到會議室參加討論，".repeat(4);
+    let candidates: Vec<_> = ["謝謝", "再見", "辛苦了", "請帶筆", "謝謝"]
+        .iter()
+        .map(|suffix| format!("{prefix}{suffix}"))
+        .collect();
+    let ctx = "各位同事，";
+    let scores = model.score(ctx, &candidates).unwrap();
+    assert_eq!(scores.len(), candidates.len());
+    assert!((scores[0] - scores[4]).abs() < 0.001);
+    for (word, score) in candidates.iter().zip(scores) {
+        let single = model.score(ctx, std::slice::from_ref(word)).unwrap()[0];
+        assert!((single - score).abs() < 0.25);
+    }
+}
+
+#[test]
+fn tree_batch_counts_leaves_and_reserves_fork_paths() {
+    let a = [LlamaToken(1), LlamaToken(2), LlamaToken(3), LlamaToken(4)];
+    let b = [LlamaToken(1), LlamaToken(5), LlamaToken(6)];
+    let tails: &[&[LlamaToken]] = &[&a[..2], &a[..3], &a, &a, &b];
+    let order = [0, 1, 2, 3, 4];
+    assert_eq!(tree_batch_len(&order, tails, 1, 5), 4);
+    assert_eq!(tree_batch_len(&order, tails, 2, 4), 4);
+    assert_eq!(tree_batch_len(&order, tails, 2, 5), 5);
+    assert_eq!(tree_batch_len(&order, tails, 2, 2), 2);
+}
+
+#[test]
+#[ignore = "需要 IME_LLAMA_MODEL 指向 GGUF 模型檔"]
+fn many_shared_endings_match_individual_scores() {
+    let mut model = real_model_with_branches(Some(1));
+    let candidates = strings(&[
+        "開會時間改到星期三",
+        "開會時間改到星期五",
+        "開會時間改到星期三",
+        "開會時間",
+        "開會時間改到星期四",
+    ]);
+    let scores = model.score("通知大家，", &candidates).unwrap();
+    let individual: Vec<_> = candidates
+        .iter()
+        .map(|c| model.score("通知大家，", std::slice::from_ref(c)).unwrap()[0])
+        .collect();
+    assert!(close(&scores, &individual), "{scores:?} {individual:?}");
+}
+
+#[test]
+#[ignore = "需要 IME_LLAMA_MODEL 指向 GGUF 模型檔"]
+fn selection_prunes_only_losing_paths_and_preserves_full_scores() {
+    let mut model = real_model_with_branches(Some(1));
+    let mut candidates = strings(&[
+        "明天一起去公園",
+        "後天一起去學校",
+        "晚上一起吃火鍋",
+        "早上記得帶雨傘",
+    ]);
+    let context = "請大家";
+    for _ in 0..candidates.len() {
+        candidates.rotate_left(1);
+        let full = model.score(context, &candidates).unwrap();
+        let selected = model
+            .score_for_pick(
+                context,
+                &candidates,
+                &|i, upper, base| {
+                    assert_ne!(i, 0);
+                    assert!((base - full[0]).abs() < 0.05);
+                    upper - if i == 1 { 10000.0 } else { 0.0 } < base
+                },
+                &|| false,
+            )
+            .unwrap();
+        assert_eq!(selected[1], f32::NEG_INFINITY);
+        for (i, &score) in selected.iter().enumerate() {
+            if score.is_finite() {
+                assert!((score - full[i]).abs() < 0.05);
+            } else {
+                assert!(i == 1 || full[i] < full[0]);
+            }
+        }
+        assert!(close(&full, &model.score(context, &candidates).unwrap()));
+    }
+}
+
+#[test]
+fn cross_batch_bound_keeps_ties_and_never_replaces_the_score() {
+    let control = TreeControl {
+        stop: &|| false,
+        bound: Some((-3.0, &|_, upper, base| upper < base)),
+        preview: &mut [-3.25, -3.5, f32::INFINITY],
+        later: &[],
+    };
+    let mut score = -1.0;
+    assert!(control.keep(0, &mut score));
+    assert_eq!(score, -1.0);
+    assert!(!control.keep(1, &mut score));
+    assert_eq!(score, f32::NEG_INFINITY);
+    let mut ordinary = -4.0;
+    assert!(!control.keep(2, &mut ordinary));
+}
+
+#[test]
+#[ignore = "需要 IME_LLAMA_MODEL 指向 GGUF 模型檔"]
+fn shared_prefix_tightens_the_first_check_of_the_next_batch() {
+    let mut model = real_model_with_branches(Some(1));
+    let context = "請通知大家，";
+    let candidates = strings(&[
+        "下次開會時間改到星期三上午九點",
+        "下次開會時間改到星期五下午兩點",
+    ]);
+    let full = model.score(context, &candidates).unwrap();
+    let joint = model
+        .cached_tokens(&format!("{context}{}", candidates[1]))
+        .unwrap();
+    let first = log_prob(&model.last_logits, joint[model.cached.len()]).unwrap();
+    let seen = std::cell::Cell::new(None);
+    let selected = model
+        .score_for_pick(
+            context,
+            &candidates,
+            &|i, upper, _| {
+                assert_eq!(i, 1);
+                if seen.get().is_none() {
+                    seen.set(Some(upper));
+                }
+                false
+            },
+            &|| false,
+        )
+        .unwrap();
+    let upper = seen.get().unwrap();
+    assert!(
+        full[1] <= upper && upper < first,
+        "{full:?} {upper} {first}"
+    );
+    assert!(close(&selected, &full));
 }

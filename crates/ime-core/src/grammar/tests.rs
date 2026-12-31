@@ -1,0 +1,442 @@
+use super::*;
+use crate::decoder::{DecodeConfig, Decoder};
+use crate::lexicon::MemLexicon;
+use crate::syllable::Tone;
+
+const WORDS: &str = "\
+幫\tㄅㄤ\t500
+我\tㄨㄛˇ\t9000
+他\tㄊㄚ\t9000
+他家\tㄊㄚ ㄐㄧㄚ\t300
+撥\tㄅㄛ\t900
+剝\tㄅㄛ\t60
+一下\tㄧ ㄒㄧㄚˋ\t900
+蒜頭\tㄙㄨㄢˋ ㄊㄡˊ\t50
+電話\tㄉㄧㄢˋ ㄏㄨㄚˋ\t800
+在\tㄗㄞˋ\t9000
+載\tㄗㄞˋ\t90
+去\tㄑㄩˋ\t3000
+吃飯\tㄔ ㄈㄢˋ\t500
+誰\tㄕㄟˊ\t900
+是\tㄕˋ\t9000
+差\tㄔㄚ\t900
+插\tㄔㄚ\t100
+的\tㄉㄜ˙\t9000
+到\tㄉㄠˋ\t5000
+倒\tㄉㄠˋ\t200
+要\tㄧㄠˋ\t5000
+加油站\tㄐㄧㄚ ㄧㄡˊ ㄓㄢˋ\t100
+油\tㄧㄡˊ\t200
+加\tㄐㄧㄚ\t900
+綠豆湯\tㄌㄩˋ ㄉㄡˋ ㄊㄤ\t30
+主\tㄓㄨˇ\t900
+煮\tㄓㄨˇ\t100
+了\tㄌㄜ˙\t9000
+";
+
+fn syllable(reading: &str) -> Syllable {
+    let parsed = Syllable::parse(reading).unwrap();
+    parsed.with_tone(parsed.tone.unwrap_or(Tone::T1))
+}
+
+fn run(reading: &str) -> Vec<Span> {
+    let spans = reading.split_whitespace().enumerate().map(|(i, s)| Span {
+        start: i,
+        end: i + 1,
+        kind: SpanKind::Zhuyin(syllable(s)),
+    });
+    spans.collect()
+}
+
+fn decode(reading: &str, grammar: bool, locks: &[Lock]) -> String {
+    let lex = MemLexicon::from_tsv(WORDS).unwrap();
+    let config = DecodeConfig {
+        segment_penalty: 1.0,
+        grammar,
+        ..DecodeConfig::default()
+    };
+    let mut decoder = Decoder::new(config);
+    let segments = decoder.decode(&run(reading), &lex, locks);
+    segments.into_iter().map(|g| g.text).collect()
+}
+
+fn lock(raw: Range<usize>, text: &str) -> Lock {
+    Lock {
+        raw,
+        text: text.into(),
+    }
+}
+
+#[test]
+fn builtin_rules_parse() {
+    let grammar = Grammar::builtin();
+    assert!(grammar.rules.len() > 500);
+    assert!(!grammar.endings.is_empty());
+}
+
+#[test]
+fn malformed_rules_are_rejected() {
+    for text in [
+        "載 我",
+        "-1 載 我",
+        "8",
+        "8 ~2 載",
+        "8 載? 我",
+        "8 載 ~x 我",
+        "8 載 @沒有的詞類",
+        "8 載 *綠豆湯",
+        "8 載 ^我",
+        "8 載 $我 去",
+        "跨界 8 載 我",
+        "8 ^先~x 再",
+        "8 再 $+x一次",
+        "8 再 $+2",
+        "8 再 $+0一次",
+        "8 再 $一次+",
+        "8 再 $一次++兩次",
+        "樣板 甲",
+        "動詞 甲 煮",
+    ] {
+        assert!(Grammar::parse(text).is_err(), "{text}");
+    }
+}
+
+#[test]
+fn objects_choose_their_verb_across_other_words() {
+    let garlic = "ㄅㄤ ㄨㄛˇ ㄅㄛ ㄧ ㄒㄧㄚˋ ㄙㄨㄢˋ ㄊㄡˊ";
+    assert_eq!(decode(garlic, false, &[]), "幫我撥一下蒜頭");
+    assert_eq!(decode(garlic, true, &[]), "幫我剝一下蒜頭");
+    let phone = "ㄅㄤ ㄨㄛˇ ㄅㄛ ㄧ ㄒㄧㄚˋ ㄉㄧㄢˋ ㄏㄨㄚˋ";
+    assert_eq!(decode(phone, true, &[]), "幫我撥一下電話");
+}
+
+#[test]
+fn noun_endings_stand_for_every_noun_they_head() {
+    let soup = "ㄊㄚ ㄓㄨˇ ㄌㄜ˙ ㄌㄩˋ ㄉㄡˋ ㄊㄤ";
+    assert_eq!(decode(soup, false, &[]), "他主了綠豆湯");
+    assert_eq!(decode(soup, true, &[]), "他煮了綠豆湯");
+}
+
+#[test]
+fn only_a_verb_fits_a_verb_slot() {
+    let who = "ㄕˋ ㄕㄟˊ ㄔㄚ ㄉㄜ˙";
+    assert_eq!(decode(who, false, &[]), "是誰差的");
+    assert_eq!(decode(who, true, &[]), "是誰插的");
+}
+
+#[test]
+fn a_function_word_is_kept_without_the_pattern() {
+    assert_eq!(
+        decode("ㄗㄞˋ ㄊㄚ ㄐㄧㄚ ㄔ ㄈㄢˋ", true, &[]),
+        "在他家吃飯"
+    );
+    assert_eq!(decode("ㄗㄞˋ ㄊㄚ ㄑㄩˋ", true, &[]), "載他去");
+}
+
+#[test]
+fn part_of_a_longer_word_is_not_an_object() {
+    let station = "ㄧㄠˋ ㄉㄠˋ ㄐㄧㄚ ㄧㄡˊ ㄓㄢˋ";
+    assert_eq!(decode(station, true, &[]), "要到加油站");
+}
+
+#[test]
+fn chosen_text_wins_over_a_pattern() {
+    let garlic = "ㄅㄤ ㄨㄛˇ ㄅㄛ ㄧ ㄒㄧㄚˋ ㄙㄨㄢˋ ㄊㄡˊ";
+    assert_eq!(decode(garlic, true, &[lock(2..3, "撥")]), "幫我撥一下蒜頭");
+    assert_eq!(
+        decode(garlic, true, &[lock(5..7, "蒜頭")]),
+        "幫我剝一下蒜頭"
+    );
+}
+
+#[test]
+fn preference_weighs_what_both_readings_satisfy() {
+    let agreement = |text: &str, weight| Agreement {
+        picks: vec![lock(0..1, text)],
+        words: std::iter::once(0..1).collect(),
+        weight,
+    };
+    let shown = [(0..1, '帶')];
+    let edited = [(0..1, '戴')];
+    let both = [agreement("戴", 8.0), agreement("帶", 6.0)];
+    assert_eq!(preference(&both, &shown, &edited), 2.0);
+    assert_eq!(preference(&both, &edited, &shown), -2.0);
+    assert_eq!(preference(&both, &shown, &shown), 0.0);
+    let allied = [agreement("戴", 8.0), agreement("戴", 8.0)];
+    assert_eq!(preference(&allied, &shown, &edited), 8.0 + ALLIED_WEIGHT);
+}
+
+#[test]
+fn standalone_rules_need_no_text_on_either_side() {
+    let words = "喝\tㄏㄜ\t900\n呵\tㄏㄜ\t300\n想\tㄒㄧㄤˇ\t900\n水\tㄕㄨㄟˇ\t900\n";
+    let lex = MemLexicon::from_tsv(words).unwrap();
+    let typed = |i: usize, text: &str| Span {
+        start: i,
+        end: i + 1,
+        kind: SpanKind::English(text.into()),
+    };
+    let he = |i: usize| Span {
+        start: i,
+        end: i + 1,
+        kind: SpanKind::Zhuyin(syllable("ㄏㄜ")),
+    };
+    let show = |lead: &str, spans: &[Span]| -> String {
+        let mut decoder = Decoder::new(DecodeConfig::default());
+        decoder.set_lead(lead);
+        let segments = decoder.decode(spans, &lex, &[]);
+        segments.into_iter().map(|g| g.text).collect()
+    };
+    assert_eq!(show("", &[he(0)]), "呵");
+    assert_eq!(show("你好。", &[he(0)]), "呵");
+    assert_eq!(show("你好\n", &[he(0)]), "呵");
+    assert_eq!(show("", &[he(0), typed(1, "，")]), "呵，");
+    assert_eq!(show("", &[typed(0, "，"), he(1)]), "，呵");
+    assert_eq!(show("我想", &[he(0)]), "喝");
+    assert_eq!(show("", &[typed(0, "Tom"), he(1)]), "Tom喝");
+    assert_eq!(show("", &[he(0), typed(1, "cola")]), "喝cola");
+    assert_eq!(show("", &run("ㄏㄜ ㄕㄨㄟˇ")), "喝水");
+    assert_eq!(show("", &run("ㄒㄧㄤˇ ㄏㄜ")), "想喝");
+}
+
+#[test]
+fn exclusions_use_the_immediately_preceding_committed_text() {
+    let lex =
+        MemLexicon::from_tsv("衣\tㄧ\t1300\n一\tㄧ\t1000\n依\tㄧ\t100\n功能\tㄍㄨㄥ ㄋㄥˊ\t500\n")
+            .unwrap();
+    let mut decoder = Decoder::new(DecodeConfig::default());
+    let spans = run("ㄧ ㄍㄨㄥ ㄋㄥˊ");
+    for (lead, expected) in [
+        ("我們", "依功能"),
+        ("單", "一功能"),
+        ("這是唯", "一功能"),
+        ("單。", "依功能"),
+    ] {
+        decoder.set_lead(lead);
+        let shown: String = decoder
+            .decode(&spans, &lex, &[])
+            .into_iter()
+            .map(|g| g.text)
+            .collect();
+        assert_eq!(shown, expected, "{lead}");
+    }
+}
+
+fn at_cursor(
+    decoder: &mut Decoder,
+    lex: &dyn Lexicon,
+    left: &str,
+    reading: &str,
+    right: &str,
+    locks: &[Lock],
+) -> String {
+    decoder.set_lead(left);
+    decoder
+        .decode_without_alternatives(
+            &run(reading),
+            lex,
+            crate::decoder::Constraints { locks, picks: &[] },
+            right,
+        )
+        .into_iter()
+        .map(|g| g.text)
+        .collect()
+}
+
+#[test]
+fn zai_across_composition_boundaries() {
+    let lex = MemLexicon::from_tsv(&format!(
+        "{WORDS}再\tㄗㄞˋ\t300\n討論\tㄊㄠˇ ㄌㄨㄣˋ\t900\n"
+    ))
+    .unwrap();
+    let mut decoder = Decoder::new(DecodeConfig::default());
+    let mut input = |left: &str, reading: &str, right: &str, locks: &[Lock]| {
+        at_cursor(&mut decoder, &lex, left, reading, right, locks)
+    };
+    assert_eq!(input("明天", "ㄗㄞˋ ㄊㄠˇ ㄌㄨㄣˋ", "", &[]), "再討論");
+    assert_eq!(input("明天", "ㄗㄞˋ", "討論", &[]), "再");
+    assert_eq!(input("還", "ㄗㄞˋ", "討論", &[]), "在");
+    assert_eq!(input("明天", "ㄗㄞˋ", "家", &[]), "在");
+    assert_eq!(input("請", "ㄗㄞˋ", "一次", &[]), "再");
+    assert_eq!(input("他", "ㄗㄞˋ", "一次會議中", &[]), "在");
+    assert_eq!(input("請", "ㄗㄞˋ", "，一次", &[]), "在");
+    for (lead, right, expected) in [
+        ("我先安裝在電腦上", "測試", "再"),
+        ("陳先生", "整理", "在"),
+        ("他先前", "測試", "在"),
+        ("我", "確認一下子就不見", "在"),
+        ("可以", "我嗎", "載"),
+        ("順路", "我回家", "載"),
+        ("他", "我家", "在"),
+        ("請問發票可以存", "具嗎", "載"),
+        ("正在下", "檔案", "載"),
+        ("你", "說一次", "再"),
+        ("我正", "說一次", "在"),
+    ] {
+        assert_eq!(
+            input(lead, "ㄗㄞˋ", right, &[]),
+            expected,
+            "{lead}[]{right}"
+        );
+    }
+    assert_eq!(input("明天。", "ㄗㄞˋ", "討論", &[]), "在");
+    assert_eq!(input("明天", "ㄗㄞˋ", "討論", &[lock(0..1, "在")]), "在");
+}
+
+#[test]
+fn complement_and_adverb_rules_survive_either_boundary() {
+    let lex = MemLexicon::from_tsv(&format!(
+        "{WORDS}得\tㄉㄜ˙\t200\n地\tㄉㄜ˙\t200\n跑\tㄆㄠˇ\t300\n很\tㄏㄣˇ\t300\n"
+    ))
+    .unwrap();
+    let mut decoder = Decoder::new(DecodeConfig::default());
+    for (lead, reading, right, expected) in [
+        ("他跑", "ㄉㄜ˙", "很快", "得"),
+        ("他跑", "ㄉㄜ˙ ㄏㄣˇ", "", "得很"),
+        ("他", "ㄆㄠˇ ㄉㄜ˙", "很快", "跑得"),
+        ("他跑", "ㄉㄜ˙", "那條路", "的"),
+        ("慢慢", "ㄉㄜ˙", "走", "地"),
+        ("他回答", "ㄉㄜ˙", "問題", "的"),
+    ] {
+        let actual = at_cursor(&mut decoder, &lex, lead, reading, right, &[]);
+        assert_eq!(actual, expected, "{lead}[]{right}");
+    }
+}
+
+#[test]
+fn dictionary_word_over_the_cursor_only_changes_typed_text() {
+    let lex = MemLexicon::from_tsv(
+        "意\tㄧˋ\t3000\n議\tㄧˋ\t900\n建\tㄐㄧㄢˋ\t900\n建議\tㄐㄧㄢˋ ㄧˋ\t5000\n員\tㄩㄢˊ\t900\n議員\tㄧˋ ㄩㄢˊ\t5000\n"
+    ).unwrap();
+    let mut decoder = Decoder::new(DecodeConfig::default());
+    for (lead, right, expected) in [
+        ("建", "", "議"),
+        ("", "員", "議"),
+        ("建。", "", "意"),
+        ("", "，員", "意"),
+    ] {
+        let actual = at_cursor(&mut decoder, &lex, lead, "ㄧˋ", right, &[]);
+        assert_eq!(actual, expected, "{lead}[]{right}");
+    }
+    decoder.set_lead("建");
+    let locked = decoder.decode(&run("ㄧˋ"), &lex, &[lock(0..1, "意")]);
+    assert_eq!(locked[0].text, "意");
+}
+
+#[test]
+fn a_verb_with_an_object_beats_a_word_across_the_boundary() {
+    let lex = MemLexicon::from_tsv(&format!(
+        "{WORDS}得\tㄉㄜ˙\t3000\n得到\tㄉㄜ˙ ㄉㄠˋ\t9000\n垃圾\tㄌㄚ ㄐㄧ\t900\n"
+    ))
+    .unwrap();
+    let mut decoder = Decoder::new(DecodeConfig::default());
+    decoder.set_lead("記得");
+    let words = decoder.decode(&run("ㄉㄠˋ ㄌㄚ ㄐㄧ"), &lex, &[]);
+    assert_eq!(
+        words.iter().map(|s| s.text.as_str()).collect::<String>(),
+        "倒垃圾"
+    );
+}
+
+#[test]
+fn context_gaps_respect_word_and_clause_boundaries() {
+    let grammar = Grammar::parse("@不可拆 = 先生 先前 領先\n9 ^先~3 再 $+2一次").unwrap();
+    let lex = MemLexicon::from_tsv("再\tㄗㄞˋ\t1000\n").unwrap();
+    let items = [(syllable("ㄗㄞˋ"), 0, 1)];
+    let mut cache = WordCache::default();
+    for (lead, right, matches) in [
+        ("先備份檔", "測試一次", true),
+        ("先", "一次", false),
+        ("先備份檔案", "試一次", false),
+        ("先備份", "重新試一次", false),
+        ("陳先生", "試一次", false),
+        ("他先前", "試一次", false),
+        ("領先", "試一次", false),
+        ("先，請", "試一次", false),
+        ("先存", "試。一次", false),
+        ("先A", "試一次", false),
+        ("先", "A一次", false),
+    ] {
+        let mut reading = grammar.read(&items, &[items[0].0], &lex, lead, false, &mut cache);
+        assert_eq!(
+            !reading.agreements(&[(0..1, '再')], &[], right).is_empty(),
+            matches,
+            "{lead}[]{right}"
+        );
+    }
+}
+
+#[test]
+fn crossing_a_boundary_preserves_stronger_words_and_verb_spellings() {
+    let lex = MemLexicon::from_tsv(concat!(
+        "做\tㄗㄨㄛˋ\t900\n座\tㄗㄨㄛˋ\t100\n標\tㄅㄧㄠ\t800\n準\tㄓㄨㄣˇ\t800\n",
+        "座標\tㄗㄨㄛˋ ㄅㄧㄠ\t1200\n標準\tㄅㄧㄠ ㄓㄨㄣˇ\t9000\n",
+        "紀\tㄐㄧˋ\t2000\n記\tㄐㄧˋ\t500\n錄\tㄌㄨˋ\t800\n紀錄\tㄐㄧˋ ㄌㄨˋ\t9000\n",
+        "林\tㄌㄧㄣˊ\t800\n到\tㄉㄠˋ\t900\n道\tㄉㄠˋ\t800\n林道\tㄌㄧㄣˊ ㄉㄠˋ\t9000\n",
+    ))
+    .unwrap();
+    let mut decoder = Decoder::new(DecodeConfig::default());
+    for (lead, reading, right, expected) in [
+        ("從士林", "ㄉㄠˋ", "饒河", "到"),
+        ("山林", "ㄉㄠˋ", "", "道"),
+        ("先把動作", "ㄗㄨㄛˋ", "標準", "做"),
+        ("地圖", "ㄗㄨㄛˋ", "標", "座"),
+        ("", "ㄐㄧˋ", "錄一", "記"),
+        ("這部", "ㄐㄧˋ", "錄片", "紀"),
+    ] {
+        let actual = at_cursor(&mut decoder, &lex, lead, reading, right, &[]);
+        assert_eq!(actual, expected, "{lead}[]{right}");
+    }
+}
+
+#[test]
+fn right_context_matches_whole_sequences_and_alternate_word_lengths() {
+    let grammar = Grammar::parse("@人 = 我 我們 你\n9 載 $@人+回|去").unwrap();
+    let rule = &grammar.rules[0];
+    for (text, ok) in [
+        ("我們回家", true),
+        ("我去", true),
+        ("你家", false),
+        ("你，去", false),
+        ("我A回", false),
+        ("我們", false),
+    ] {
+        assert_eq!(
+            grammar.matches_right(text, &rule.right, rule.right_gap),
+            ok,
+            "{text}"
+        );
+    }
+}
+
+#[test]
+fn three_character_word_supplies_only_the_missing_character() {
+    let lex = MemLexicon::from_tsv(concat!(
+        "會\tㄏㄨㄟˋ\t900\n議\tㄧˋ\t900\n室\tㄕˋ\t100\n是\tㄕˋ\t5000\n",
+        "會議室\tㄏㄨㄟˋ ㄧˋ ㄕˋ\t1000\n",
+    ))
+    .unwrap();
+    let mut decoder = Decoder::default();
+    for (left, expected) in [("會議", "室"), ("會。議", "是"), ("會A議", "是")] {
+        assert_eq!(
+            at_cursor(&mut decoder, &lex, left, "ㄕˋ", "", &[]),
+            expected
+        );
+    }
+}
+
+#[test]
+fn only_fixed_characters_can_change_tone_at_a_boundary() {
+    let lex = MemLexicon::from_tsv(concat!(
+        "空\tㄎㄨㄥ\t5000\n空\tㄎㄨㄥˋ\t100\n白\tㄅㄞˊ\t900\n",
+        "鍵\tㄐㄧㄢˋ\t100\n件\tㄐㄧㄢˋ\t5000\n剪\tㄐㄧㄢˇ\t5000\n",
+        "空白鍵\tㄎㄨㄥˋ ㄅㄞˊ ㄐㄧㄢˋ\t1000\n",
+    ))
+    .unwrap();
+    let mut decoder = Decoder::default();
+    for (reading, expected) in [("ㄐㄧㄢˋ", "鍵"), ("ㄐㄧㄢˇ", "剪")] {
+        assert_eq!(
+            at_cursor(&mut decoder, &lex, "空白", reading, "", &[]),
+            expected
+        );
+    }
+}

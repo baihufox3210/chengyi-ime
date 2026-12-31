@@ -59,6 +59,10 @@ fn main() {
                     },
                     1,
                 );
+                if !c.is_connected() {
+                    eprintln!("按鍵請求逾時或連線中斷");
+                    std::process::exit(1);
+                }
                 key_ms.push(last.elapsed().as_secs_f64() * 1e3);
             }
             let mut text = preedit(&c.take_actions()).unwrap_or_default();
@@ -99,8 +103,9 @@ fn main() {
         let Some(key_p95) = p95(&mut key_ms) else {
             continue;
         };
+        let key_p99 = key_ms[(key_ms.len() * 99).div_ceil(100) - 1];
         println!(
-            "{sentence:?}: 按鍵往返中位 {:.2} ms，p95 {key_p95:.2} ms；{shown} → {fixed}；非同步更新 {}/{} 次，首次 p95 {} ms，最後 p95 {} ms",
+            "{sentence:?}: 按鍵往返中位 {:.2} ms，p95 {key_p95:.2} ms，p99 {key_p99:.2} ms；{shown} → {fixed}；非同步更新 {}/{} 次，首次 p95 {} ms，最後 p95 {} ms",
             key_ms[key_ms.len() / 2],
             first_fix.len(),
             rounds,

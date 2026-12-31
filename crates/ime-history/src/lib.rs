@@ -8,6 +8,7 @@ use std::collections::{HashMap, HashSet};
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 use zeroize::Zeroizing;
 
@@ -21,12 +22,12 @@ pub const KEY_NAME: &str = "history";
 pub const KEY_LEN: usize = 32;
 pub type Key = [u8; KEY_LEN];
 
-const HEADER_TAG: &str = "senti-ime-history";
+const HEADER_TAG: &str = "chengyi-ime-history";
 const FORMAT_VERSION: &str = "v1";
-const KDF_INFO: &[u8] = b"senti-ime/history/v1/key";
-const AAD_HEADER: &[u8] = b"senti-ime/history/v1/header";
-const AAD_RECORD: &[u8] = b"senti-ime/history/v1/record";
-const KEY_CHECK: &[u8] = b"senti-ime";
+const KDF_INFO: &[u8] = b"chengyi-ime/history/v1/key";
+const AAD_HEADER: &[u8] = b"chengyi-ime/history/v1/header";
+const AAD_RECORD: &[u8] = b"chengyi-ime/history/v1/record";
+const KEY_CHECK: &[u8] = b"chengyi-ime";
 const FILE_ID_LEN: usize = 16;
 const NONCE_LEN: usize = 24;
 const PAD_BLOCK: usize = 64;
@@ -219,7 +220,18 @@ impl PrivacyPolicy {
 
 pub trait HistoryStore: Send {
     fn append(&mut self, ev: &HistoryEvent) -> io::Result<()>;
+    /// Return whether existing in-memory counts can be updated incrementally.
+    fn append_for_counts(&mut self, ev: &HistoryEvent) -> io::Result<bool> {
+        self.append(ev)?;
+        Ok(true)
+    }
     fn events(&self) -> io::Result<Vec<(u64, HistoryEvent)>>;
+    fn visit_events(&self, visit: &mut dyn FnMut(u64, HistoryEvent)) -> io::Result<()> {
+        for (ts, ev) in self.events()? {
+            visit(ts, ev);
+        }
+        Ok(())
+    }
     fn wipe(&mut self) -> io::Result<()>;
     fn prune(&mut self, retention_days: u32) -> io::Result<()>;
     fn verify(&self) -> io::Result<Integrity>;
@@ -258,7 +270,8 @@ struct Counts {
     learned: HashMap<(String, String), u32>,
     manual: HashSet<(String, String)>,
     reverted: HashMap<(String, String), u32>,
-    sentences: Vec<String>,
+    sentence_texts: HashSet<Arc<str>>,
+    sentences: Vec<Arc<str>>,
 }
 
 impl Counts {
@@ -284,7 +297,16 @@ impl Counts {
                 *self.reverted.entry((to.clone(), from.clone())).or_default() += 1;
             }
             HistoryEvent::Committed { words, .. } => {
-                self.sentences.push(words.concat());
+                let sentence = words.concat();
+                let text = match self.sentence_texts.get(sentence.as_str()) {
+                    Some(text) => Arc::clone(text),
+                    None => {
+                        let text = Arc::from(sentence);
+                        self.sentence_texts.insert(Arc::clone(&text));
+                        text
+                    }
+                };
+                self.sentences.push(text);
                 for w in words.iter().filter(|w| !w.is_empty()) {
                     *self.committed.entry(w.clone()).or_default() += weight;
                 }
@@ -331,23 +353,36 @@ impl Recorder {
         {
             return Ok(false);
         }
-        self.store.append(ev)?;
-        if let Some(c) = &mut self.counts {
-            c.add(ev, 1.0);
-        }
+        self.append(ev)?;
         Ok(true)
+    }
+
+    fn append(&mut self, ev: &HistoryEvent) -> io::Result<()> {
+        let mut counts = self.counts.take();
+        if self.store.append_for_counts(ev)? {
+            if let Some(c) = &mut counts {
+                c.add(ev, 1.0);
+            }
+            self.counts = counts;
+        }
+        Ok(())
     }
 
     fn counts(&mut self) -> io::Result<&Counts> {
         if self.counts.is_none() {
             let mut c = Counts::default();
             let t = now();
-            for (ts, ev) in self.store.events()? {
+            self.store.visit_events(&mut |ts, ev| {
                 c.add(&ev, recency(t, ts));
-            }
+            })?;
             self.counts = Some(c);
         }
         Ok(self.counts.get_or_insert_with(Counts::default))
+    }
+
+    /// Explicit choices only, with the same decay and privacy filters as word learning.
+    pub fn choice_counts(&mut self) -> io::Result<&HashMap<String, f32>> {
+        Ok(&self.counts()?.chosen)
     }
 
     pub fn word_weights(&mut self) -> io::Result<HashMap<String, f32>> {
@@ -383,7 +418,12 @@ impl Recorder {
     }
 
     pub fn sentences(&mut self) -> io::Result<Vec<String>> {
-        Ok(self.counts()?.sentences.clone())
+        Ok(self.committed_sentences()?.map(str::to_owned).collect())
+    }
+
+    /// Borrow committed sentence text in chronological order, including repeats.
+    pub fn committed_sentences(&mut self) -> io::Result<impl Iterator<Item = &str>> {
+        Ok(self.counts()?.sentences.iter().map(Arc::as_ref))
     }
 
     pub fn reverted_corrections(&mut self) -> io::Result<HashMap<(String, String), u32>> {
@@ -430,16 +470,12 @@ impl Recorder {
             zhuyin: zhuyin.to_string(),
             text: text.to_string(),
         };
-        self.store.append(&ev)?;
-        if let Some(c) = &mut self.counts {
-            c.add(&ev, 1.0);
-        }
-        Ok(())
+        self.append(&ev)
     }
 
     pub fn forget_word(&mut self, text: &str) -> io::Result<()> {
         self.counts = None;
-        self.store.transform(&mut |ev| scrub(ev, |t| t == text))
+        self.store.transform(&mut |ev| scrub(ev, text))
     }
 
     pub fn forget_learned(&mut self) -> io::Result<()> {
@@ -447,6 +483,17 @@ impl Recorder {
         self.store.transform(&mut |ev| match ev {
             HistoryEvent::WordLearned { .. } | HistoryEvent::WordAdded { .. } => Vec::new(),
             other => vec![other],
+        })
+    }
+
+    pub fn clear_activity(&mut self) -> io::Result<()> {
+        self.counts = None;
+        self.store.transform(&mut |event| {
+            if event.is_manual() {
+                vec![event]
+            } else {
+                Vec::new()
+            }
         })
     }
 
@@ -466,7 +513,8 @@ impl Recorder {
     }
 }
 
-fn scrub(ev: HistoryEvent, hit: impl Fn(&str) -> bool) -> Vec<HistoryEvent> {
+fn scrub(ev: HistoryEvent, target: &str) -> Vec<HistoryEvent> {
+    let hit = |word: &str| word == target;
     match ev {
         HistoryEvent::CandidateChosen { chosen, .. } if hit(&chosen) => Vec::new(),
         HistoryEvent::WordLearned { text, .. } | HistoryEvent::WordAdded { text, .. }
@@ -474,11 +522,27 @@ fn scrub(ev: HistoryEvent, hit: impl Fn(&str) -> bool) -> Vec<HistoryEvent> {
         {
             Vec::new()
         }
-        HistoryEvent::Committed { program, words } if words.iter().any(|w| hit(w)) => {
+        HistoryEvent::AutoCorrectionReverted { from, to, .. } if hit(&from) || hit(&to) => {
+            Vec::new()
+        }
+        HistoryEvent::Committed { program, words } if !target.is_empty() => {
+            // A learned phrase may have been recorded as several tokens.
+            // Require both ends to be word boundaries, and include overlapping hits.
+            let sentence = words.concat();
+            let mut boundaries = Vec::with_capacity(words.len() + 1);
+            boundaries.push(0);
+            for w in &words {
+                boundaries.push(boundaries.last().unwrap() + w.len());
+            }
             let mut out = Vec::new();
             let mut run: Vec<String> = Vec::new();
-            for w in words {
-                if hit(&w) {
+            let mut skip_until = 0;
+            for (w, &start) in words.into_iter().zip(&boundaries) {
+                let end = start + target.len();
+                if sentence[start..].starts_with(target) && boundaries.binary_search(&end).is_ok() {
+                    skip_until = end;
+                }
+                if start < skip_until {
                     if !run.is_empty() {
                         out.push(HistoryEvent::Committed {
                             program: program.clone(),
@@ -551,7 +615,7 @@ fn invalid(msg: impl Into<String>) -> io::Error {
 
 mod store;
 
-pub use store::FileStore;
+pub use store::{FileStore, HistorySnapshot};
 
 #[cfg(test)]
 mod tests;

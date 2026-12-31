@@ -1,0 +1,61 @@
+# 中英混打。英文要照打的字輸出，詞表沒有的名稱（brevo、zendo…）也不能被模型換成相近的字。
+ji32k7gmailg. 1j62l4vup4	我的gmail收不到信
+y xul4dj4m/4mysql	資料庫用mysql
+fu/3183pdfru4eo3ji3	請把pdf寄給我
+m/4jwtx96tj3xu3	用jwt來處理
+ji3tj06xk7u45; gifeo3su3	我傳了一張gif給你
+283d9 spotifyz;4up m,4	打開spotify放音樂
+j03g;4u4fu3fm4ktvt;4ek 	晚上一起去ktv唱歌
+fu/3283d9 brevod04d04	請打開brevo看看
+w8 yji6wu0 ep ji3gji zendocp3z; 1u04	他昨天跟我說zendo很方便
+ji3vu;3m/4klarnazj4dj03	我想用klarna付款
+5k4ek7bugu3ru/ vu. cl3xk7	這個bug已經修好了
+au/6wu0 ul4ep dk4cj4d9 meeting	明天要跟客戶開meeting
+# 型號、版本號與比例；保留原本的混輸用法
+283d9 gpt-4o	打開gpt-4o
+283d9 GPT-4.1	打開GPT-4.1
+283d9 USB-C	打開USB-C
+283d9 WiFi-6	打開WiFi-6
+283d9 wi-fi6	打開wi-fi6
+283d9 x86-64	打開x86-64
+283d9 X86	打開X86
+283d9 v1.2.3	打開v1.2.3
+283d9 24/7	打開24/7
+283d9 v2.10.0-beta	打開v2.10.0-beta
+283d9 v1.2.3-rc.1	打開v1.2.3-rc.1
+283d9 Wi-Fi 6E	打開Wi-Fi 6E
+# 一位數小時的時刻與小數
+283d9 9:03	打開9:03
+283d9 10.4	打開10.4
+283d9 12.7	打開12.7
+283d9 1.23e-4	打開1.23e-4
+283d9 10:03:45	打開10:03:45
+# 長句中的中英切換及軟體名稱大小寫
+au/6wu0 ul4ep dk4cj4d9 meetingfu/3183pdfru4eo3ji3	明天要跟客戶開meeting請把pdf寄給我
+5k4ek7bugu3ru/ vu. cl3xk7fu/3283d9 brevod04d04	這個bug已經修好了請打開brevo看看
+fu/3283d9 GitHub	請打開GitHub
+fu/3283d9 VSCode	請打開VSCode
+# 注音漏一鍵或相鄰兩鍵打反，前後相鄰的中文詞可提供線索
+hello s3cl3	hello 你好
+hello us3cl3	hello 你好
+hello su3c3	hello 你好
+hello su3lc3	hello 你好
+# 缺少中文線索或明確為產品型號時保留原鍵
+hello s3	hello s3
+su3cl3 PS4	你好 PS4
+283d9 r3	打開r3
+# 已完成的中文詞、版本號和編碼不能被鄰近注音拆開
+283d9 r4	打開r4
+283d9 x4	打開x4
+283d9 v3	打開v3
+su3cl3h264	你好h264
+cs2su3cl3	cs2你好
+ps5su3cl3	ps5你好
+# 三音節詞可用前兩個音節補足最後一節的線索
+T wj6gj je03	T 圖書館
+# 三音節詞的中段打反時，可由左右兩邊共同確認
+T wj6jg ej03	T 圖書館
+T 104je/ g4	T 辦公室
+T j kd4x06	T 烏克蘭
+# 空白作為分隔時，三音節修正不能借用前一個詞的尾音
+2u4wj6jg ej03xu3	地圖jg 管理

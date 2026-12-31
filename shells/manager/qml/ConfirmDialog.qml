@@ -10,52 +10,60 @@ Sheet {
     property string confirmText: "確定"
     signal confirmed
 
-    width: Math.min(380, Overlay.overlay ? Overlay.overlay.width - 32 : 380)
+    width: Math.min(440, Overlay.overlay ? Overlay.overlay.width - 32 : 440)
+    onOpened: cancel.forceActiveFocus()
 
     contentItem: ColumnLayout {
-        spacing: 0
+        spacing: 12
 
-        Rectangle {
-            Layout.preferredWidth: 40
-            Layout.preferredHeight: 40
-            radius: Theme.radius
-            color: Theme.dangerSoft
-            Icon {
-                anchors.centerIn: parent
-                name: "alert"
-                size: 20
-                color: Theme.danger
-            }
-        }
-        Text {
-            Layout.fillWidth: true
-            Layout.topMargin: 14
-            text: root.title
-            color: Theme.text
-            font.pixelSize: 16
-            font.weight: Font.DemiBold
-            wrapMode: Text.Wrap
-        }
-        Text {
-            Layout.fillWidth: true
-            Layout.topMargin: 6
-            text: root.message
-            color: Theme.textDim
-            font.pixelSize: 13
-            lineHeight: 1.25
-            wrapMode: Text.Wrap
-        }
         RowLayout {
             Layout.fillWidth: true
-            Layout.topMargin: 22
-            spacing: 8
-            Btn {
+            spacing: 12
+
+            Rectangle {
+                implicitWidth: 34
+                implicitHeight: 34
+                radius: 9
+                color: Theme.dangerSoft
+                Icon {
+                    anchors.centerIn: parent
+                    name: "alert"
+                    size: 18
+                    color: Theme.danger
+                }
+            }
+            Text {
                 Layout.fillWidth: true
+                text: root.title
+                color: Theme.text
+                font.pixelSize: 18
+                font.weight: Font.DemiBold
+                wrapMode: Text.Wrap
+                Accessible.role: Accessible.Heading
+                Accessible.name: text
+            }
+        }
+
+        Text {
+            Layout.fillWidth: true
+            text: root.message
+            color: Theme.textDim
+            font.pixelSize: Theme.sizeBody
+            lineHeight: 1.4
+            wrapMode: Text.Wrap
+        }
+
+        RowLayout {
+            Layout.fillWidth: true
+            Layout.topMargin: 8
+            spacing: 10
+            Item { Layout.fillWidth: true }
+            Btn {
+                id: cancel
                 text: "取消"
                 onClicked: root.close()
             }
             Btn {
-                Layout.fillWidth: true
                 text: root.confirmText
                 tone: "dangerSolid"
                 onClicked: { root.close(); root.confirmed() }

@@ -157,7 +157,7 @@ fn candidate_window_lists_the_char_and_word_before_the_cursor() {
     type_str(&mut e, "gj bj4z83");
     assert_eq!(e.composition(CTX), "輸入法");
     let r = named(&mut e, NamedKey::Down);
-    assert_eq!(candidates(&r), ["法", "輸入法", "ㄈㄚˇ"]);
+    assert_eq!(candidates(&r), ["輸入法", "法", "ㄈㄚˇ"]);
 }
 
 #[test]
@@ -166,8 +166,8 @@ fn editing_one_char_keeps_the_word() {
     type_str(&mut e, "su3cl3");
     named(&mut e, NamedKey::Home);
     let r = named(&mut e, NamedKey::Down);
-    assert_eq!(candidates(&r), ["你", "妳", "你好", "擬", "ㄋㄧˇ"]);
-    press(&mut e, KeyEvent::char('2'));
+    assert_eq!(candidates(&r), ["你好", "你", "妳", "擬", "ㄋㄧˇ"]);
+    press(&mut e, KeyEvent::char('3'));
     assert_eq!(e.composition(CTX), "妳好");
 
     type_str(&mut e, "e03");
@@ -312,7 +312,7 @@ fn committed_words_follow_the_chosen_text() {
     type_str(&mut e, "su3cl3");
     named(&mut e, NamedKey::Home);
     named(&mut e, NamedKey::Down);
-    press(&mut e, KeyEvent::char('2'));
+    press(&mut e, KeyEvent::char('3'));
     named(&mut e, NamedKey::End);
     type_str(&mut e, " docker");
     e.take_effects();

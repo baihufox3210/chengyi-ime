@@ -105,3 +105,93 @@ fn large_vocabularies_keep_every_pair_exact() {
         assert_eq!(t.get(a, b).to_bits(), w.to_bits(), "{a} {b}");
     }
 }
+
+#[test]
+fn corrupt_binary_is_rejected_not_panicking() {
+    let bin = PairTable::compile("甲\t乙\t1.5\n乙\t丙\t0.5\n").unwrap();
+    assert!(PairTable::from_bytes(std::sync::Arc::new(bin.clone())).is_ok());
+    for n in 0..bin.len() {
+        let _ = PairTable::from_bytes(std::sync::Arc::new(bin[..n].to_vec()));
+    }
+    let mut bad = bin.clone();
+    let last = bad.len() - 4;
+    bad[last] |= 0b11; // entry id 3 >= 3 words
+    assert!(PairTable::from_bytes(std::sync::Arc::new(bad)).is_err());
+    let mut huge = bin;
+    huge[8..12].copy_from_slice(&u32::MAX.to_le_bytes());
+    assert!(PairTable::from_bytes(std::sync::Arc::new(huge)).is_err());
+}
+
+#[test]
+fn sparse_or_wide_tables_keep_v1() {
+    let wide = binary("甲\t乙\t-20\n乙\t甲\t20\n");
+    assert!(!wide.layout.packed);
+    assert_eq!(wide.get("乙", "甲"), 20.0);
+    let mut text = String::from("甲\t乙\t1\n");
+    for i in 0..GROUP_SIZE {
+        text.push_str(&format!("{i}\t\t0.5\n"));
+    }
+    let sparse = binary(&text);
+    assert!(!sparse.layout.packed);
+    assert_eq!(sparse.get("甲", "乙"), 1.0);
+}
+
+#[test]
+fn packed_groups_separate_equal_low_ids() {
+    let mut text = String::new();
+    for source in [0, 2, 3, 4, 5] {
+        for i in 0..=GROUP_SIZE {
+            text.push_str(&format!("{source}\t{i}\t{}\n", i % 3 + 1));
+        }
+    }
+    let t = binary(&text);
+    assert!(t.layout.packed);
+    assert_eq!(t.get("0", "0"), 1.0);
+    assert_eq!(t.get("0", "16383"), 1.0);
+    assert_eq!(t.get("0", "16384"), 2.0);
+    assert_eq!(t.get("1", "16384"), 0.0);
+    let mut bad = t.bytes().to_vec();
+    bad[t.layout.entries + 4 * (t.len() - 1)] |= 1;
+    assert!(PairTable::load(Arc::new(bad)).is_err());
+}
+
+#[test]
+fn cached_ids_and_misses_are_local_to_the_table() {
+    let first = binary("甲\t乙\t1\n甲\t\t0.5\n");
+    let second = binary("乙\t甲\t2\n甲\t丙丁\t3\n甲\t\t0.75\n");
+    for _ in 0..3 {
+        assert_eq!(first.get("甲", "乙"), 1.0);
+        assert_eq!(first.cap("甲"), Some(1.0));
+        assert_eq!(first.backoff("甲"), 0.5);
+        assert_eq!(first.id("丙丁"), None);
+        assert_eq!(first.id("丙丁"), None);
+        assert_eq!(second.get("甲", "丙丁"), 3.0);
+        assert_eq!(second.cap("甲"), Some(3.0));
+        assert_eq!(second.backoff("甲"), 0.75);
+        assert_eq!(second.get("乙", "甲"), 2.0);
+    }
+}
+
+#[test]
+fn cache_collisions_preserve_exact_word_ids() {
+    let text: String = (0..1000).map(|i| format!("{i:03}\t甲\t1\n")).collect();
+    let t = binary(&text);
+    for _ in 0..2 {
+        for i in 0..1000 {
+            let word = format!("{i:03}");
+            assert_eq!(t.id(&word), t.lookup_id(&word));
+            assert_eq!(t.id(&word), t.lookup_id(&word));
+        }
+    }
+}
+
+#[test]
+fn compact_slots_resolve_hits_and_misses_at_high_occupancy() {
+    let text: String = (0..2700).map(|i| format!("word{i}\tword0\t1\n")).collect();
+    let t = binary(&text);
+    assert_eq!(t.slots.len(), 4096);
+    for i in 0..2700 {
+        assert_eq!(t.get(&format!("word{i}"), "word0"), 1.0);
+        assert_eq!(t.get(&format!("word{i}x"), "word0"), 0.0);
+    }
+}

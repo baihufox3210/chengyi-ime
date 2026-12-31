@@ -1,7 +1,12 @@
+mod worker;
+pub use worker::{ModelSource, PredictorHandle, PredictorWorker};
+
+use ime_core::engine::LlmRequest;
 use ime_core::llm::{CompletionHint, LlmJob, LlmResult};
 use ime_protocol::CtxId;
 use std::cell::RefCell;
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Condvar, Mutex, OnceLock, PoisonError};
 use std::thread::JoinHandle;
@@ -40,6 +45,10 @@ fn log_elapsed(stage: &str, start: Instant) {
 }
 
 pub trait LanguageModel: Send {
+    fn cpu_rerank(&self) -> bool {
+        false
+    }
+
     fn score(&mut self, context: &str, candidates: &[String]) -> Option<Vec<f32>>;
     fn score_until(
         &mut self,
@@ -52,6 +61,30 @@ pub trait LanguageModel: Send {
         }
         self.score(context, candidates)
     }
+    /// Selection only. Entries that cannot beat candidate zero may be
+    /// returned as negative infinity. Full scoring always uses score_until.
+    fn score_for_pick(
+        &mut self,
+        context: &str,
+        candidates: &[String],
+        _loses: &dyn Fn(usize, f32, f32) -> bool,
+        stop: &dyn Fn() -> bool,
+    ) -> Option<Vec<f32>> {
+        self.score_until(context, candidates, stop)
+    }
+
+    /// Score complete candidate + editor suffix strings in the same batch.
+    fn score_with_right_until(
+        &mut self,
+        context: &str,
+        candidates: &[String],
+        right: &str,
+        stop: &dyn Fn() -> bool,
+    ) -> Option<Vec<f32>> {
+        let joined: Vec<_> = candidates.iter().map(|c| format!("{c}{right}")).collect();
+        self.score_until(context, &joined, stop)
+    }
+
     fn predict(
         &mut self,
         text: &str,
@@ -90,14 +123,12 @@ impl LanguageModel for NullModel {
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct PredictorConfig {
-    /// Nats the model must favour a candidate by when the job carries no decoder costs.
     pub switch_margin: f32,
-    /// Nats a candidate other than the decoder's first must make up before it can win.
     pub switch_bias: f32,
-    /// Nats the model must favour each word of a multi-word change by, with the others applied.
     pub word_margin: f32,
-    /// Weight of the decoder cost (nats) against the model's log-probability.
     pub cost_weight: f32,
+    /// Minimum decoder cost gap against all alternatives combined. Zero disables the gate.
+    pub rerank_min_gap: f64,
     pub ghost_max_chars: usize,
     pub ghost_min_prob: f32,
     pub completion_weight: f32,
@@ -110,9 +141,10 @@ impl Default for PredictorConfig {
     fn default() -> Self {
         PredictorConfig {
             switch_margin: 3.0,
-            switch_bias: 2.0,
+            switch_bias: 1.0,
             word_margin: 1.0,
             cost_weight: 0.75,
+            rerank_min_gap: 5.0,
             ghost_max_chars: 8,
             ghost_min_prob: 0.5,
             completion_weight: 0.45,
@@ -120,6 +152,77 @@ impl Default for PredictorConfig {
             max_context_chars: 200,
             debounce: Duration::from_millis(15),
         }
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct RerankCalibration {
+    min_logit: f64,
+    intercept: f64,
+    lm_weight: f64,
+    cost_weight: f64,
+    gap_weight: f64,
+}
+
+impl std::str::FromStr for RerankCalibration {
+    type Err = &'static str;
+
+    fn from_str(profile: &str) -> Result<Self, Self::Err> {
+        const FORMAT: &str = "預期五個以逗號分隔的有限數值：機率門檻、截距、ΔLM、Δcost、模型分差";
+        let values = profile
+            .split(',')
+            .map(|v| v.trim().parse::<f64>())
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(|_| FORMAT)?;
+        let [threshold, intercept, lm_weight, cost_weight, gap_weight] = values[..] else {
+            return Err(FORMAT);
+        };
+        if values.iter().any(|x| !x.is_finite()) {
+            return Err(FORMAT);
+        }
+        if !(0.0..=1.0).contains(&threshold) {
+            return Err("機率門檻必須介於 0 和 1");
+        }
+        Ok(Self {
+            min_logit: threshold.ln() - (-threshold).ln_1p(),
+            intercept,
+            lm_weight,
+            cost_weight,
+            gap_weight,
+        })
+    }
+}
+
+impl RerankCalibration {
+    fn ranks(self, job: &LlmJob, scores: &[f32]) -> Option<Vec<f64>> {
+        let costs: Vec<_> = (0..scores.len())
+            .map(|i| job.cost(i).filter(|cost| cost.is_finite()).map(f64::from))
+            .collect::<Option<_>>()?;
+        let finite = scores
+            .iter()
+            .copied()
+            .enumerate()
+            .filter(|(_, s)| s.is_finite());
+        let (top_index, top) = finite.clone().max_by(|a, b| a.1.total_cmp(&b.1))?;
+        let runner_up = finite
+            .filter(|&(i, _)| i != top_index)
+            .map(|(_, s)| s)
+            .max_by(f32::total_cmp)
+            .unwrap_or(scores[0]);
+        let rank = |(i, &score): (usize, &f32)| {
+            let other = if i == top_index { runner_up } else { top };
+            let score = f64::from(score);
+            let logit = self.intercept
+                + self.lm_weight * (score - f64::from(scores[0]))
+                + self.cost_weight * (costs[i] - costs[0])
+                + self.gap_weight * (score - f64::from(other));
+            if logit >= self.min_logit {
+                logit
+            } else {
+                f64::NEG_INFINITY
+            }
+        };
+        Some(scores.iter().enumerate().map(rank).collect())
     }
 }
 
@@ -176,6 +279,7 @@ const ANCHOR_CHARS: usize = 24;
 pub struct Predictor {
     model: Box<dyn LanguageModel>,
     cfg: PredictorConfig,
+    calibration: Option<RerankCalibration>,
     anchor: String,
 }
 
@@ -184,12 +288,18 @@ impl Predictor {
         Predictor {
             model,
             cfg,
+            calibration: None,
             anchor: String::new(),
         }
     }
 
     pub fn config(&self) -> &PredictorConfig {
         &self.cfg
+    }
+
+    pub fn with_calibration(mut self, calibration: RerankCalibration) -> Self {
+        self.calibration = Some(calibration);
+        self
     }
 
     pub fn debounce(&self) -> Duration {
@@ -238,19 +348,95 @@ impl Predictor {
             })
     }
 
-    /// Log-linear fusion: a candidate's score is its model log-probability minus its decoder
-    /// cost relative to the first candidate (scaled by `cost_weight`) and the switch bias.
-    /// The first candidate's score is its plain log-probability.
-    fn fused(&self, job: &LlmJob, scores: &[f32], i: usize) -> f32 {
-        if i == 0 {
-            return scores[0];
-        }
+    fn fused(cfg: &PredictorConfig, job: &LlmJob, score: f32, i: usize) -> f32 {
         match (job.cost(0), job.cost(i)) {
-            (Some(c0), Some(ci)) => {
-                scores[i] - self.cfg.cost_weight * (ci - c0) - self.cfg.switch_bias
-            }
-            _ => scores[i] - self.cfg.switch_margin,
+            (Some(c0), Some(ci)) => score - cfg.cost_weight * (ci - c0) - cfg.switch_bias,
+            _ => score - cfg.switch_margin,
         }
+    }
+
+    // Score the suffix jointly with each alternative, without ever changing
+    // the text returned to the editor or used for prediction.
+    fn score_edits(
+        &mut self,
+        context: &str,
+        candidates: &[String],
+        right: &str,
+        stale: &dyn Fn() -> bool,
+    ) -> Option<Vec<f32>> {
+        if right.is_empty() {
+            return self.model.score_until(context, candidates, stale);
+        }
+        self.model
+            .score_with_right_until(context, candidates, right, stale)
+    }
+
+    const CPU_SHORTLIST: usize = 7;
+    const LONG_HAN_COST_WEIGHT: f32 = 2.0;
+    const CLOSE_COST_GAP: f32 = 1.5;
+
+    fn uniform_han(job: &LlmJob) -> bool {
+        // The Han ranges used by the decoder occupy three bytes per character.
+        let len = job.candidates[0].len();
+        len > 0
+            && job.candidates.iter().all(|candidate| {
+                candidate.len() == len
+                    && candidate.chars().all(|c| {
+                        matches!(c, '\u{3400}'..='\u{4dbf}' | '\u{4e00}'..='\u{9fff}' | '\u{f900}'..='\u{faff}')
+                    })
+            })
+    }
+
+    // Only shorten long, context-free Han jobs. Keep raw score exports, custom
+    // calibration, mixed input and editor context on the full candidate list.
+    fn compact_pick(&self, job: &LlmJob) -> bool {
+        let defaults = PredictorConfig::default();
+        self.model.cpu_rerank()
+            && self.calibration.is_none()
+            && self.cfg.cost_weight == defaults.cost_weight
+            && self.cfg.switch_bias == defaults.switch_bias
+            && self.cfg.rerank_min_gap == defaults.rerank_min_gap
+            && job.context.is_empty()
+            && job.right_context.is_empty()
+            && job.candidates.len() > Self::CPU_SHORTLIST + 3
+            && job.candidates[0].chars().nth(6).is_some()
+            && (0..job.candidates.len()).all(|i| job.cost(i).is_some_and(f32::is_finite))
+            && Self::uniform_han(job)
+    }
+
+    // Reserve one slot per first changed position before filling remaining slots
+    // by decoder cost. The original indices also identify split-word edits.
+    fn compact_indices(job: &LlmJob) -> Vec<usize> {
+        let candidates = &job.candidates;
+        let mut starts = Vec::new();
+        let mut kept = vec![0];
+        for (i, c) in candidates.iter().enumerate().skip(1) {
+            let start = c
+                .chars()
+                .zip(candidates[0].chars())
+                .take_while(|(x, y)| x == y)
+                .count();
+            if !starts.contains(&start) {
+                starts.push(start);
+                kept.push(i);
+            }
+        }
+        let mut rest: Vec<_> = (1..candidates.len())
+            .filter(|i| !kept.contains(i))
+            .collect();
+        rest.sort_by(|&a, &b| job.cost(a).unwrap().total_cmp(&job.cost(b).unwrap()));
+        // Closely scored alternatives can appear late due to the window
+        // diversity penalty. Keep those even when the normal batch is full.
+        for i in rest {
+            if kept.len() >= Self::CPU_SHORTLIST
+                && job.cost(i).unwrap() - job.cost(0).unwrap() > Self::CLOSE_COST_GAP
+            {
+                break;
+            }
+            kept.push(i);
+        }
+        kept.sort_unstable();
+        kept
     }
 
     fn pick(&mut self, context: &str, job: &LlmJob, stale: &dyn Fn() -> bool) -> Option<Pick> {
@@ -258,18 +444,85 @@ impl Predictor {
         if candidates.len() < 2 {
             return None;
         }
-        let scores = self.model.score_until(context, candidates, stale)?;
+        let cfg = &self.cfg;
+        let compact = self.compact_pick(job);
+        let scores = if compact {
+            let indices = Self::compact_indices(job);
+            let subset: Vec<_> = indices.iter().map(|&i| candidates[i].clone()).collect();
+            let values = self.model.score_for_pick(
+                context,
+                &subset,
+                &|i, upper, base| Self::fused(cfg, job, upper, indices[i]) < base,
+                stale,
+            )?;
+            if values.len() != indices.len() {
+                return None;
+            }
+            let mut full = vec![f32::NEG_INFINITY; candidates.len()];
+            for (i, value) in indices.into_iter().zip(values) {
+                full[i] = value;
+            }
+            full
+        } else if self.calibration.is_none() && job.right_context.is_empty() {
+            self.model.score_for_pick(
+                context,
+                candidates,
+                &|i, upper, base| Self::fused(cfg, job, upper, i) < base,
+                stale,
+            )?
+        } else {
+            self.score_edits(context, candidates, &job.right_context, stale)?
+        };
         if scores.len() != candidates.len() || !scores[0].is_finite() {
             return None;
         }
-        let index = (1..scores.len())
-            .filter(|&i| scores[i].is_finite())
-            .map(|i| (i, self.fused(job, &scores, i)))
-            .filter(|&(_, f)| f.is_finite() && f >= scores[0])
-            .max_by(|a, b| a.1.total_cmp(&b.1))
-            .map(|(i, _)| i)?;
-        let keep = self.confident_words(context, job, index, scores[index], stale);
-        (keep.is_empty() || keep.contains(&true)).then_some(Pick { index, keep })
+        let calibrated_ranks = self
+            .calibration
+            .and_then(|profile| profile.ranks(job, &scores));
+        let mut best = None;
+        let mut independent = None;
+        for i in (1..scores.len()).filter(|&i| scores[i].is_finite()) {
+            let score = match &calibrated_ranks {
+                Some(ranks) => ranks[i],
+                None => {
+                    let score = Self::fused(&self.cfg, job, scores[i], i);
+                    if score < scores[0] {
+                        continue;
+                    }
+                    // Use the fitted cost weight only to break competition between
+                    // viable corrections. It must never veto the sole correction.
+                    if compact {
+                        let delta = job.cost(i)? - job.cost(0)?;
+                        f64::from(
+                            score - (Self::LONG_HAN_COST_WEIGHT - self.cfg.cost_weight) * delta,
+                        )
+                    } else {
+                        f64::from(score)
+                    }
+                }
+            };
+            if !score.is_finite() {
+                continue;
+            }
+            if best.is_none_or(|(_, previous)| score >= previous) {
+                best = Some((i, score));
+            }
+            if job.split(i).len() < 2 && independent.is_none_or(|(_, previous)| score >= previous) {
+                independent = Some((i, score));
+            }
+        }
+        let (index, _) = best?;
+        let keep = self.confident_words(context, job, index, &scores, stale);
+        if keep.is_empty() || keep.contains(&true) {
+            return Some(Pick { index, keep });
+        }
+        // Candidates without independent word changes already passed every
+        // applicable check. Reuse their scores when a joint edit is rejected.
+        let (index, _) = independent?;
+        Some(Pick {
+            index,
+            keep: Vec::new(),
+        })
     }
 
     fn confident_words(
@@ -277,20 +530,45 @@ impl Predictor {
         context: &str,
         job: &LlmJob,
         index: usize,
-        chosen: f32,
+        scores: &[f32],
         stale: &dyn Fn() -> bool,
     ) -> Vec<bool> {
         let variants = job.split(index);
         if variants.len() < 2 || self.cfg.word_margin <= 0.0 {
             return Vec::new();
         }
-        match self.model.score_until(context, variants, stale) {
-            Some(without) if without.len() == variants.len() => without
-                .iter()
-                .map(|&w| !w.is_finite() || chosen - w >= self.cfg.word_margin)
-                .collect(),
-            _ => Vec::new(),
+        // Compare scores from one batch. The tokenizer can merge the end of
+        // the context with a candidate, changing the shared prefix per batch.
+        let margin = self.cfg.word_margin;
+        let confident = |chosen: f32, without: f32| {
+            chosen.is_finite() && without.is_finite() && chosen - without >= margin
+        };
+        let cached: Option<Vec<_>> = variants
+            .iter()
+            .map(|text| {
+                let i = job.candidates.iter().position(|c| c == text)?;
+                // A pruned variant needs the full joint check below.
+                scores[i]
+                    .is_finite()
+                    .then(|| confident(scores[index], scores[i]))
+            })
+            .collect();
+        if let Some(keep) = cached {
+            return keep;
         }
+
+        let batch = std::iter::once(&job.candidates[index])
+            .chain(variants)
+            .cloned()
+            .collect::<Vec<_>>();
+        let Some(check) = self
+            .score_edits(context, &batch, &job.right_context, stale)
+            .filter(|values| values.len() == batch.len())
+        else {
+            // Empty means accept everything. Reject an unverified joint edit.
+            return vec![false; variants.len()];
+        };
+        check[1..].iter().map(|&w| confident(check[0], w)).collect()
     }
 
     pub fn run(&mut self, job: &LlmJob) -> LlmResult {
@@ -314,13 +592,66 @@ impl Predictor {
         merged.into_inner()
     }
 
-    fn rerank(&mut self, job: &LlmJob, stale: &dyn Fn() -> bool) -> Option<Pick> {
-        let context = self.window(&job.context);
-        let scoring = if context.trim().is_empty() {
+    fn scoring_context<'a>(&mut self, context: &'a str) -> &'a str {
+        let context = self.window(context);
+        if context.trim().is_empty() {
             NEUTRAL_CONTEXT
         } else {
             context
+        }
+    }
+
+    /// Model scores for offline evaluation, before cost fusion and word checks.
+    pub fn score_candidates(&mut self, job: &LlmJob) -> Option<Vec<f32>> {
+        let scoring = self.scoring_context(&job.context);
+        if job.candidates.len() < 2 {
+            return None;
+        }
+        self.score_edits(scoring, &job.candidates, &job.right_context, &|| false)
+    }
+
+    /// Whether a multi-candidate job can keep the decoder choice without model scoring.
+    pub fn skips_rerank(&self, job: &LlmJob) -> bool {
+        let gap = self.cfg.rerank_min_gap;
+        let defaults = PredictorConfig::default();
+        if !gap.is_finite()
+            || gap <= 0.0
+            || self.calibration.is_some()
+            || self.cfg.cost_weight != defaults.cost_weight
+            || self.cfg.switch_bias != defaults.switch_bias
+            || !job.context.trim().is_empty()
+            || !job.right_context.is_empty()
+            || job.candidates.len() < 2
+        {
+            return false;
+        }
+        let Some(base_cost) = job.cost(0).filter(|cost| cost.is_finite()) else {
+            return false;
         };
+        // Every challenger adds relative weight, so several plausible alternatives
+        // can trigger scoring even when each one is individually well behind.
+        let mut weight = 0.0;
+        for i in 1..job.candidates.len() {
+            let Some(cost) = job.cost(i).filter(|cost| cost.is_finite()) else {
+                return false;
+            };
+            let cost_gap = f64::from(cost) - f64::from(base_cost);
+            weight += (gap - cost_gap).exp();
+            if weight > 1.0 {
+                return false;
+            }
+        }
+        Self::uniform_han(job)
+    }
+
+    fn rerank(&mut self, job: &LlmJob, stale: &dyn Fn() -> bool) -> Option<Pick> {
+        let scoring = self.scoring_context(&job.context);
+        if self.skips_rerank(job) {
+            if timing_enabled() {
+                eprintln!("[ime-llm] rerank skipped");
+            }
+            return None;
+        }
         self.pick(scoring, job, stale)
     }
 
@@ -395,6 +726,7 @@ impl Predictor {
             }
         };
         if best.is_none()
+            && self.wants_ghost(job)
             && let Some(hint) = &job.completion
             && let Some(shown) = job.candidates.first()
             && timed("completion", || {
@@ -402,7 +734,11 @@ impl Predictor {
             })
         {
             if !stale() {
-                send(result(None, Some((hint.rest.clone(), Vec::new()))));
+                send(result(
+                    None,
+                    trim_prediction(&hint.rest, self.cfg.ghost_max_chars)
+                        .map(|text| (text, Vec::new())),
+                ));
             }
             return;
         }
@@ -418,341 +754,6 @@ impl Predictor {
             && (best.is_none() || ghost.is_some())
         {
             send(result(None, ghost));
-        }
-    }
-}
-
-pub trait ModelSource: Send {
-    fn load(&mut self) -> Option<Box<dyn LanguageModel>>;
-
-    fn reload(&mut self) -> Option<Box<dyn LanguageModel>> {
-        self.load()
-    }
-
-    fn unloaded(&mut self) {}
-}
-
-enum JobInput {
-    Ready(LlmJob),
-    Deferred {
-        ctx: CtxId,
-        generation: u64,
-        prepare: Box<dyn FnOnce() -> Option<LlmJob> + Send>,
-    },
-}
-
-impl JobInput {
-    fn id(&self) -> (CtxId, u64) {
-        match self {
-            Self::Ready(job) => (job.ctx, job.generation),
-            Self::Deferred {
-                ctx, generation, ..
-            } => (*ctx, *generation),
-        }
-    }
-
-    fn is_priming(&self) -> bool {
-        matches!(self, Self::Ready(job) if job.is_priming())
-    }
-
-    fn prepare(self) -> Option<LlmJob> {
-        match self {
-            Self::Ready(job) => Some(job),
-            Self::Deferred { prepare, .. } => prepare(),
-        }
-    }
-}
-
-enum Next {
-    Job(JobInput, Instant),
-    Idle,
-    Wanted,
-    Reload,
-}
-
-#[derive(Default)]
-struct Queue {
-    pending: HashMap<CtxId, (JobInput, Instant)>,
-    order: Vec<CtxId>,
-    latest: HashMap<CtxId, u64>,
-    reload: bool,
-    closed: bool,
-}
-
-#[derive(Default)]
-struct Shared {
-    queue: Mutex<Queue>,
-    ready: Condvar,
-}
-
-pub struct PredictorWorker {
-    shared: Arc<Shared>,
-    results: Receiver<LlmResult>,
-    handle: Option<JoinHandle<()>>,
-}
-
-impl PredictorWorker {
-    pub fn spawn(predictor: Predictor) -> Self {
-        Self::start(predictor, None, None)
-    }
-
-    pub fn spawn_unloading(
-        predictor: Predictor,
-        idle: Duration,
-        source: Box<dyn ModelSource>,
-    ) -> Self {
-        Self::start(predictor, Some(idle), Some(source))
-    }
-
-    pub fn spawn_reloadable(
-        predictor: Predictor,
-        idle: Option<Duration>,
-        source: Box<dyn ModelSource>,
-    ) -> Self {
-        Self::start(predictor, idle, Some(source))
-    }
-
-    fn start(
-        mut predictor: Predictor,
-        idle: Option<Duration>,
-        mut source: Option<Box<dyn ModelSource>>,
-    ) -> Self {
-        let shared = Arc::new(Shared::default());
-        let (tx, results): (Sender<LlmResult>, _) = mpsc::channel();
-        let worker = Arc::clone(&shared);
-        let handle = std::thread::Builder::new()
-            .name("ime-predictor".into())
-            .spawn(move || {
-                #[cfg(windows)]
-                {
-                    use windows_sys::Win32::System::Threading::{
-                        GetCurrentThread, SetThreadPriority, THREAD_PRIORITY_BELOW_NORMAL,
-                    };
-                    unsafe { SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL) };
-                }
-                timed("startup-warmup", || predictor.model.warm_up());
-                let mut debounce = predictor.debounce();
-                let mut loaded = true;
-                let idle_after = || idle.map(|idle| Instant::now() + idle);
-                let mut idle_at = idle_after();
-                loop {
-                    match worker.next(debounce, idle_at.filter(|_| loaded), !loaded) {
-                        None => break,
-                        Some(Next::Idle) => {
-                            predictor.model = Box::new(NullModel);
-                            loaded = false;
-                            if let Some(source) = source.as_mut() {
-                                source.unloaded();
-                            }
-                        }
-                        Some(Next::Wanted) => {
-                            if let Some(mut model) = timed("idle-load", || source.as_mut()?.load())
-                            {
-                                timed("idle-warmup", || model.wake_up());
-                                predictor.model = model;
-                                debounce = predictor.debounce();
-                            }
-                            loaded = true;
-                            idle_at = idle_after();
-                        }
-                        Some(Next::Reload) => {
-                            if let Some(source) = source.as_mut()
-                                && let Some(mut model) = source.reload()
-                            {
-                                model.warm_up();
-                                predictor.model = model;
-                                debounce = predictor.debounce();
-                                loaded = true;
-                                idle_at = idle_after();
-                            }
-                        }
-                        Some(Next::Job(input, queued_at)) => {
-                            let (ctx, generation) = input.id();
-                            let stale = || !worker.is_current(ctx, generation);
-                            let send = |res| tx.send(res).is_ok();
-                            let priming = input.is_priming();
-                            if timing_enabled() && !priming {
-                                log_elapsed("queue", queued_at);
-                            }
-                            if !stale()
-                                && let Some(job) = timed("prepare", || input.prepare())
-                            {
-                                predictor.work(&job, &stale, &send);
-                            }
-                            worker.finish(ctx, generation);
-                            if !priming {
-                                idle_at = idle_after();
-                            }
-                        }
-                    }
-                }
-            })
-            .expect("無法建立預測執行緒");
-        PredictorWorker {
-            shared,
-            results,
-            handle: Some(handle),
-        }
-    }
-
-    pub fn handle(&self) -> PredictorHandle {
-        PredictorHandle {
-            shared: Arc::clone(&self.shared),
-        }
-    }
-
-    pub fn submit(&self, job: LlmJob) {
-        self.shared.submit(JobInput::Ready(job));
-    }
-
-    pub fn cancel(&self, ctx: CtxId) {
-        self.shared.cancel(ctx);
-    }
-
-    pub fn results(&self) -> &Receiver<LlmResult> {
-        &self.results
-    }
-
-    pub fn try_results(&self) -> Vec<LlmResult> {
-        self.results.try_iter().collect()
-    }
-}
-
-#[derive(Clone)]
-pub struct PredictorHandle {
-    shared: Arc<Shared>,
-}
-
-impl PredictorHandle {
-    pub fn submit(&self, job: LlmJob) {
-        self.shared.submit(JobInput::Ready(job));
-    }
-
-    pub fn submit_deferred(
-        &self,
-        ctx: CtxId,
-        generation: u64,
-        prepare: impl FnOnce() -> Option<LlmJob> + Send + 'static,
-    ) {
-        self.shared.submit(JobInput::Deferred {
-            ctx,
-            generation,
-            prepare: Box::new(prepare),
-        });
-    }
-
-    pub fn cancel(&self, ctx: CtxId) {
-        self.shared.cancel(ctx);
-    }
-
-    pub fn reload(&self) {
-        self.shared.reload();
-    }
-}
-
-impl Shared {
-    fn submit(&self, job: JobInput) {
-        let mut q = self.lock();
-        if q.closed {
-            return;
-        }
-        let (ctx, generation) = job.id();
-        q.latest.insert(ctx, generation);
-        if q.pending.insert(ctx, (job, Instant::now())).is_none() {
-            q.order.push(ctx);
-        }
-        drop(q);
-        self.ready.notify_one();
-    }
-
-    fn cancel(&self, ctx: CtxId) {
-        let mut q = self.lock();
-        q.pending.remove(&ctx);
-        q.order.retain(|c| *c != ctx);
-        q.latest.remove(&ctx);
-        drop(q);
-        self.ready.notify_one();
-    }
-
-    fn reload(&self) {
-        self.lock().reload = true;
-        self.ready.notify_one();
-    }
-
-    fn finish(&self, ctx: CtxId, generation: u64) {
-        let mut q = self.lock();
-        if q.latest.get(&ctx) == Some(&generation) && !q.pending.contains_key(&ctx) {
-            q.latest.remove(&ctx);
-        }
-    }
-
-    fn is_current(&self, ctx: CtxId, generation: u64) -> bool {
-        self.lock().latest.get(&ctx) == Some(&generation)
-    }
-
-    fn lock(&self) -> std::sync::MutexGuard<'_, Queue> {
-        self.queue.lock().unwrap_or_else(PoisonError::into_inner)
-    }
-
-    fn next(&self, debounce: Duration, idle_at: Option<Instant>, eager: bool) -> Option<Next> {
-        let mut q = self.lock();
-        loop {
-            if q.closed {
-                return None;
-            }
-            if q.reload {
-                q.reload = false;
-                return Some(Next::Reload);
-            }
-            if eager && q.pending.values().any(|(job, _)| !job.is_priming()) {
-                return Some(Next::Wanted);
-            }
-            let now = Instant::now();
-            let mut wait: Option<Duration> = None;
-            let due = q.order.iter().position(|c| {
-                let Some((_, at)) = q.pending.get(c) else {
-                    return false;
-                };
-                let left = (*at + debounce).saturating_duration_since(now);
-                if left.is_zero() {
-                    return true;
-                }
-                wait = Some(wait.map_or(left, |w| w.min(left)));
-                false
-            });
-            if let Some(pos) = due {
-                let ctx = q.order.remove(pos);
-                if let Some((job, queued_at)) = q.pending.remove(&ctx) {
-                    return Some(Next::Job(job, queued_at));
-                }
-                continue;
-            }
-            if let Some(at) = idle_at.filter(|_| q.pending.is_empty()) {
-                let left = at.saturating_duration_since(now);
-                if left.is_zero() {
-                    return Some(Next::Idle);
-                }
-                wait = Some(wait.map_or(left, |w| w.min(left)));
-            }
-            q = match wait {
-                Some(d) => {
-                    self.ready
-                        .wait_timeout(q, d)
-                        .unwrap_or_else(PoisonError::into_inner)
-                        .0
-                }
-                None => self.ready.wait(q).unwrap_or_else(PoisonError::into_inner),
-            };
-        }
-    }
-}
-
-impl Drop for PredictorWorker {
-    fn drop(&mut self) {
-        self.shared.lock().closed = true;
-        self.shared.ready.notify_all();
-        if let Some(h) = self.handle.take() {
-            h.join().ok();
         }
     }
 }

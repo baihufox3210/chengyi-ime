@@ -17,15 +17,19 @@ permissions:
   contents: read
 
 jobs:
+  checks:
+    if: github.event_name == 'push' && github.ref_type == 'tag'
+    uses: ./.github/workflows/ci.yml
+
   arch:
     if: github.event_name == 'push' || inputs.package == 'arch'
-    permissions:
-      contents: write
     runs-on: ubuntu-latest
     container: archlinux:base-devel
     steps:
-      - run: pacman -Syu --noconfirm --needed git github-cli
+      - run: pacman -Syu --noconfirm --needed git
       - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
       - name: Check the tag against pkgver
         if: github.ref_type == 'tag'
         run: |
@@ -40,24 +44,39 @@ jobs:
           echo 'builder ALL=(ALL) NOPASSWD: ALL' >/etc/sudoers.d/builder
           chown -R builder: "$GITHUB_WORKSPACE"
           cd dist/arch
-          sudo -u builder env CHENGYI_MARCH=x86-64-v3 makepkg -s --noconfirm
+          # ggml can independently enable newer instruction sets even with GGML_NATIVE off.
+          sudo -u builder env CHENGYI_MARCH=x86-64 \
+            GGML_SSE42=OFF GGML_AVX=OFF GGML_AVX2=OFF GGML_BMI2=OFF \
+            GGML_F16C=OFF GGML_FMA=OFF makepkg -s --noconfirm
           mv chengyi-ime-*.pkg.tar.zst chengyi-ime-x86_64.pkg.tar.zst
           sha256sum chengyi-ime-x86_64.pkg.tar.zst >SHA256SUMS
       - uses: actions/upload-artifact@v6
-        if: github.ref_type != 'tag'
         with:
           name: chengyi-ime-x86_64
           path: |
             dist/arch/chengyi-ime-x86_64.pkg.tar.zst
             dist/arch/SHA256SUMS
+
+  publish:
+    if: github.event_name == 'push' && github.ref_type == 'tag'
+    needs: [arch, checks]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v7
+        with:
+          name: chengyi-ime-x86_64
       - name: Publish the release
-        if: github.ref_type == 'tag'
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
+          sha256sum --check SHA256SUMS
+          # Don't publish an earlier build after a tag was moved.
+          test "$(gh api "repos/$GITHUB_REPOSITORY/commits/$GITHUB_REF_NAME" --jq .sha)" = "$GITHUB_SHA"
           gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" \
-            --title "$GITHUB_REF_NAME" --generate-notes \
-            dist/arch/chengyi-ime-x86_64.pkg.tar.zst dist/arch/SHA256SUMS
+            --verify-tag --title "$GITHUB_REF_NAME" --generate-notes \
+            chengyi-ime-x86_64.pkg.tar.zst SHA256SUMS
 
   windows-data:
     if: github.event_name == 'workflow_dispatch' && inputs.package == 'windows-preview'

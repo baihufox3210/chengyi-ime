@@ -1,11 +1,11 @@
 #include "models.h"
+#include "modeldownloadtask.h"
+#include <optional>
 
 #include <QDesktopServices>
 #include <QCoreApplication>
 #include <QDir>
 #include <QFileInfo>
-#include <QNetworkReply>
-#include <QNetworkRequest>
 #include <QSet>
 #include <QStandardPaths>
 #include <QUrl>
@@ -18,11 +18,6 @@ constexpr auto kRepoDi = "https://huggingface.co/baihufox/chengyi-di/resolve/"
                          "2be7348f6615f973af769b45f7f85d08d032c78f/";
 constexpr auto kRepoLan = "https://huggingface.co/baihufox/chengyi-lan/resolve/"
                           "63ba3b4a1c76da3fdd767452b6083ceb09a027ac/";
-
-QString canonical(const QString &path) {
-    const QString c = QFileInfo(path).canonicalFilePath();
-    return c.isEmpty() ? path : c;
-}
 
 }
 
@@ -63,60 +58,102 @@ static const CatalogItem *byFile(const QString &file) {
 }
 
 Models::Models(const char *endpoint, QObject *parent)
-    : QObject(parent), client_(ime_client_new(endpoint)) {
+    : QObject(parent), channel_(endpoint), downloadTask_(new ModelDownloadTask(endpoint)) {
     poller_.setInterval(500);
     connect(&poller_, &QTimer::timeout, this, &Models::poll);
+    downloadTask_->moveToThread(&downloadThread_);
+    connect(&downloadThread_, &QThread::finished, downloadTask_, &QObject::deleteLater);
+    connect(downloadTask_, &ModelDownloadTask::finished, this, &Models::finishDownload);
+    connect(downloadTask_, &ModelDownloadTask::progress, this,
+            [this](double fraction, double speed, int attempt) {
+        progress_ = fraction;
+        downloadSpeed_ = speed;
+        downloadAttempt_ = attempt;
+        emit downloadChanged();
+    });
+    downloadThread_.start();
 }
 
 Models::~Models() {
-    if (reply_) {
-        reply_->disconnect(this);
-        reply_->abort();
-    }
-    if (part_.isOpen()) {
-        part_.close();
-        part_.remove();
-    }
-    ime_client_free(client_);
-}
-
-void Models::onStatus(void *user, const char *path, uint32_t state, const char *device,
-                      const char *error, int locked) {
-    auto *self = static_cast<Models *>(user);
-    self->activePath_ = QString::fromUtf8(path);
-    self->state_ = static_cast<int>(state);
-    self->device_ = QString::fromUtf8(device);
-    self->error_ = QString::fromUtf8(error);
-    self->locked_ = locked != 0;
+    cancelDownload();
+    downloadThread_.quit();
+    downloadThread_.wait();
 }
 
 void Models::refresh() {
     poll();
-    scan();
 }
 
 void Models::poll() {
+    request(Action::Poll);
+}
+
+void Models::use(const QString &path) {
+    request(Action::Use, path);
+}
+
+void Models::remove(const QString &path) {
+    request(Action::Remove, path);
+}
+
+void Models::request(Action action, const QString &path) {
+    if (pending()) return;
+    struct Result {
+        std::optional<ModelStatus> status;
+        QString failure;
+    };
+    channel_.run(this, [action, path, dir = userDir()](ImeClient *client) {
+        Result r;
+        // Serialize the fresh status check and deletion against other managers'
+        // switches. When the daemon is still loading, neither model is removable.
+        std::optional<ModelChangeLock> lock;
+        if (action != Action::Poll) {
+            lock.emplace(dir);
+            if (!lock->locked()) {
+                r.failure = QStringLiteral("無法鎖定模型資料夾，請稍後再試或檢查寫入權限");
+                return r;
+            }
+        }
+        if (action == Action::Use && !ime_admin_set_model(client, path.toUtf8().constData()))
+            r.failure = QString::fromUtf8(ime_admin_error(client));
+        r.status = ModelStatus::read(client);
+        if (action == Action::Remove)
+            r.failure = r.status->removeLocal(path, dir);
+        return r;
+    }, [this, action, path](Result r) {
+        if (action == Action::Use && r.failure.isEmpty()) switchTarget_ = path;
+        if (r.status) applyStatus(*r.status);
+        emit pendingChanged();
+        if (!r.failure.isEmpty()) emit failed(r.failure);
+        else if (action == Action::Remove)
+            emit notice(QStringLiteral("已刪除 %1").arg(QFileInfo(path).fileName()));
+    });
+    emit pendingChanged();
+}
+
+void Models::applyStatus(const ModelStatus &status) {
     const int before = state_;
     const QString oldError = error_;
-    connected_ = ime_admin_model_status(client_, onStatus, this) != 0;
-    if (!connected_) {
-        state_ = IME_MODEL_DISABLED;
-        activePath_.clear();
-        device_.clear();
-        error_.clear();
-    }
+    connected_ = status.connected;
+    state_ = status.state;
+    activePath_ = status.isActive(status.path) ? status.path : QString();
+    device_ = status.device;
+    error_ = status.error;
+    locked_ = status.locked;
     if (state_ == IME_MODEL_LOADING) {
         if (!poller_.isActive()) poller_.start();
     } else {
         poller_.stop();
-        if (before == IME_MODEL_LOADING) {
-            if (!error_.isEmpty() && error_ != oldError)
+        if (connected_ && (!switchTarget_.isEmpty() || before == IME_MODEL_LOADING)) {
+            if (!error_.isEmpty() && (error_ != oldError || !switchTarget_.isEmpty()))
                 emit failed(error_);
-            else if (state_ == IME_MODEL_READY)
+            else if (state_ == IME_MODEL_READY && error_.isEmpty() &&
+                     (switchTarget_.isEmpty() || status.isActive(switchTarget_)))
                 emit notice(QStringLiteral("已切換到「%1」").arg(activeName()));
-            scan();
+            switchTarget_.clear();
         }
     }
+    scan();
     emit statusChanged();
 }
 
@@ -159,7 +196,8 @@ void Models::scan() {
         for (const QFileInfo &f : files) {
             const CatalogItem *e = identify(f);
             const QString path = f.absoluteFilePath();
-            if (e) known.insert(QLatin1String(e->file));
+            const bool wrongSize = e && f.size() != e->size;
+            if (e && !wrongSize) known.insert(QLatin1String(e->file));
             local.append(QVariantMap{
                 {"path", path},
                 {"name", e ? QString::fromUtf8(e->title) : f.completeBaseName()},
@@ -167,18 +205,26 @@ void Models::scan() {
                 {"size", f.size()},
                 {"system", key != mine},
                 {"active", canonical(path) == active},
+                {"wrongSize", wrongSize},
             });
         }
     }
 
     QVariantList catalog;
     for (const auto &c : kCatalog) {
+        const QString file = QString::fromUtf8(c.file);
+        const QFileInfo personal(QDir(userDir()).filePath(file));
+        const bool existing = personal.exists() || personal.isSymLink();
         catalog.append(QVariantMap{
-            {"file", QString::fromUtf8(c.file)},
+            {"file", file},
             {"title", QString::fromUtf8(c.title)},
             {"detail", QString::fromUtf8(c.detail)},
             {"size", c.size},
-            {"installed", known.contains(QLatin1String(c.file))},
+            {"installed", known.contains(file)},
+            {"personal", existing},
+            {"wrongSize", personal.isFile() && personal.size() != c.size},
+            {"replaceable", personal.isFile() && !personal.isSymLink() &&
+                            canonical(personal.absoluteFilePath()) != active},
         });
     }
     local_ = local;
@@ -186,115 +232,48 @@ void Models::scan() {
     emit listChanged();
 }
 
-bool Models::use(const QString &path) {
-    const QByteArray utf8 = path.toUtf8();
-    if (!ime_admin_set_model(client_, utf8.constData())) {
-        emit failed(QString::fromUtf8(ime_admin_error(client_)));
-        return false;
-    }
-    poll();
-    return true;
-}
-
-bool Models::remove(const QString &path) {
-    const QFileInfo info(path);
-    if (canonical(info.absolutePath()) != canonical(userDir())) {
-        emit failed(QStringLiteral("只能刪除個人資料夾裡的模型"));
-        return false;
-    }
-    if (!activePath_.isEmpty() && canonical(path) == canonical(activePath_)) {
-        emit failed(QStringLiteral("正在使用的模型不能刪除，請先切換到其他模型"));
-        return false;
-    }
-    if (!QFile::remove(path)) {
-        emit failed(QStringLiteral("無法刪除 %1").arg(info.fileName()));
-        return false;
-    }
-    emit notice(QStringLiteral("已刪除 %1").arg(info.fileName()));
-    scan();
-    return true;
-}
-
-void Models::download(const QString &file) {
+void Models::download(const QString &file, bool replace) {
     if (!downloading_.isEmpty()) return;
     const CatalogItem *entry = byFile(file);
     if (!entry) return;
 
-    const QString dir = userDir();
-    if (!QDir().mkpath(dir)) {
-        emit failed(QStringLiteral("無法建立資料夾 %1").arg(dir));
-        return;
-    }
-    part_.setFileName(dir + QLatin1Char('/') + file + QStringLiteral(".part"));
-    if (!part_.open(QIODevice::WriteOnly | QIODevice::Truncate)) {
-        emit failed(QStringLiteral("無法寫入 %1").arg(part_.fileName()));
-        return;
-    }
-    hash_.reset();
+    downloadCancelled_ = std::make_shared<std::atomic_bool>(false);
     downloading_ = file;
+    retryFile_.clear();
+    downloadError_.clear();
     progress_ = 0;
+    downloadSpeed_ = 0;
+    downloadAttempt_ = 1;
     emit downloadChanged();
 
-    QNetworkRequest request(QUrl(QString::fromLatin1(entry->repo) + file));
-    request.setAttribute(QNetworkRequest::RedirectPolicyAttribute,
-                         QNetworkRequest::NoLessSafeRedirectPolicy);
-    reply_ = network_.get(request);
-    const qint64 expected = entry->size;
-    connect(reply_, &QNetworkReply::readyRead, this, [this] {
-        const QByteArray chunk = reply_->readAll();
-        hash_.addData(chunk);
-        part_.write(chunk);
-    });
-    connect(reply_, &QNetworkReply::downloadProgress, this, [this, expected](qint64 got, qint64 total) {
-        progress_ = static_cast<double>(got) / static_cast<double>(total > 0 ? total : expected);
-        emit downloadChanged();
-    });
-    connect(reply_, &QNetworkReply::finished, this, &Models::finishDownload);
+    QMetaObject::invokeMethod(downloadTask_, [task = downloadTask_, dir = userDir(), entry, file,
+                                             replace, cancelled = downloadCancelled_] {
+        task->start(QUrl(QString::fromLatin1(entry->repo) + file), dir, file, entry->size,
+                    entry->sha256, replace, cancelled);
+    }, Qt::QueuedConnection);
 }
 
-void Models::finishDownload() {
-    if (!reply_) return;
-    const QByteArray rest = reply_->readAll();
-    hash_.addData(rest);
-    part_.write(rest);
-    part_.close();
-
-    const auto error = reply_->error();
-    const QString reason = reply_->errorString();
-    reply_->deleteLater();
-    reply_ = nullptr;
-
-    const CatalogItem *entry = byFile(downloading_);
-
-    const QString partPath = part_.fileName();
-    const QString finalPath = partPath.chopped(5);
-    if (error == QNetworkReply::OperationCanceledError) {
-        QFile::remove(partPath);
-    } else if (error != QNetworkReply::NoError) {
-        QFile::remove(partPath);
-        emit failed(QStringLiteral("下載失敗：%1").arg(reason));
-    } else if (!entry || hash_.result().toHex() != QByteArray(entry->sha256)) {
-        QFile::remove(partPath);
-        emit failed(QStringLiteral("下載的檔案校驗不符，已刪除"));
-    } else {
-        QFile::remove(finalPath);
-        if (QFile::rename(partPath, finalPath))
-            emit notice(QStringLiteral("已下載「%1」").arg(QString::fromUtf8(entry->title)));
-        else
-            emit failed(QStringLiteral("無法儲存 %1").arg(finalPath));
-    }
-    stopDownload();
-    scan();
-}
-
-void Models::stopDownload() {
+void Models::finishDownload(bool saved, const QString &failure) {
+    const auto *entry = byFile(downloading_);
+    if (!failure.isEmpty()) retryFile_ = downloading_;
+    downloadError_ = failure;
     downloading_.clear();
+    downloadCancelled_.reset();
     progress_ = 0;
+    downloadSpeed_ = 0;
+    downloadAttempt_ = 1;
     emit downloadChanged();
+    scan();
+    if (saved && entry)
+        emit notice(QStringLiteral("已下載「%1」").arg(QString::fromUtf8(entry->title)));
+    else if (!failure.isEmpty())
+        emit failed(failure);
 }
 
 void Models::cancelDownload() {
-    if (reply_) reply_->abort();
+    if (!downloadCancelled_) return;
+    downloadCancelled_->store(true);
+    QMetaObject::invokeMethod(downloadTask_, &ModelDownloadTask::cancel, Qt::QueuedConnection);
 }
 
 void Models::openFolder() {

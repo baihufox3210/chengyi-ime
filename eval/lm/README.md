@@ -38,3 +38,22 @@ eval/lm/run.sh chengyi-lan ~/.local/share/chengyi-ime/models/chengyi-lan-Q4_K_M.
 - 候選重排的正解是人工判斷，未經母語者逐題校對。
 
 要比較模型、看真實打字的表現，用 [`eval/bench`](../bench/README.md)。
+
+## 游標右文實驗
+
+管理程式「設定」頁的「參考後方文字」可切換關閉、快速（預設，最多 2 字）或完整（最多 8 字），也可在 `~/.config/chengyi-ime/config` 設定 `right_context = off`、`fast` 或 `full`。設定檔沒有此項時才讀取舊環境變數 `IME_RIGHT_CONTEXT`。Fcitx 5 只在快照有效、沒有選取文字且通過隱私檢查時把右文送至本機服務。右文只參與候選和逐詞驗證的模型評分，不會接到輸出、輸入歷史或續寫提示。句尾沒有右文時仍使用原流程。
+
+`right.tsv` 是 8 組人工對照題。每組保持按鍵、前文相同，改變右文和正解。下列指令比較實際引擎輸出，需先設定詞庫與 `IME_LLAMA_MODEL`。未全對時評測會回傳 1。
+
+```sh
+cargo build --release -p ime-cli --features llama
+left=$(mktemp)
+cut -f1-3 eval/lm/right.tsv > "$left"
+target/release/ime-cli eval --llm "$left"
+target/release/ime-cli eval --llm --right eval/lm/right.tsv
+rm "$left"
+```
+
+CLI 評測獨立於桌面設定。測快速模式時先將第四欄截到兩個 Unicode 字元。使用 `--right` 時第四欄是右文，第五欄開始才是其他可接受寫法。既有評測檔維持原格式。人工題專門測試上下文消歧，不能推估日常輸入的命中率。
+
+若有兩欄的大千注音語料，可用 `python3 eval/lm/middle.py cases.tsv > middle.tsv` 產生句中插入案例，再用上述流程比較。工具取至少六字的句子，假設每字一音，以聲調鍵或空白切音，略過音節數與字數不符或鍵序未完整結束的句子。中間兩個字作為輸入目標，其餘文字模擬游標兩側的編輯器內容。切點可能落在詞中，這是合成的編輯任務。

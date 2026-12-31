@@ -15,7 +15,7 @@ int main(int argc, char *argv[]) {
     app.setOrganizationName("chengyi-ime");
     app.setApplicationName("chengyi-ime-manager");
     app.setApplicationDisplayName(QStringLiteral("澄意注音"));
-    app.setWindowIcon(QIcon::fromTheme("chengyi-ime"));
+    app.setWindowIcon(QIcon(QStringLiteral(":/brand/chengyi-ime.svg")));
     QQuickStyle::setStyle("Basic");
 
     const QByteArray endpoint = qgetenv("CHENGYI_IME_ENDPOINT");
@@ -25,6 +25,7 @@ int main(int argc, char *argv[]) {
     engine.setInitialProperties({
         {QStringLiteral("backend"), QVariant::fromValue(&backend)},
         {QStringLiteral("models"), QVariant::fromValue(&models)},
+        {QStringLiteral("openPlugins"), app.arguments().contains(QStringLiteral("--plugins"))},
     });
     QObject::connect(&engine, &QQmlApplicationEngine::objectCreationFailed, &app,
                      [] { QCoreApplication::exit(1); }, Qt::QueuedConnection);

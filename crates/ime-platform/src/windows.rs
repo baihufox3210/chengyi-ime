@@ -230,7 +230,8 @@ impl Listener {
         if let Err(err) = success(unsafe { ConnectNamedPipe(stream.handle(), &mut operation) }) {
             if code(&err, ERROR_IO_PENDING) {
                 stream.complete(&mut operation, INFINITE)?;
-            } else if !code(&err, ERROR_PIPE_CONNECTED) {
+            } else if !code(&err, ERROR_PIPE_CONNECTED) && !code(&err, ERROR_NO_DATA) {
+                // With ERROR_NO_DATA the client has already left, so reads report EOF.
                 return Err(err);
             }
         }
@@ -294,6 +295,11 @@ pub fn bind(endpoint: &str) -> io::Result<Listener> {
         .get_mut()
         .map_err(|_| io::Error::other("pipe listener lock poisoned"))? = Some(first);
     Ok(listener)
+}
+
+/// `bind` already refuses a second listener, so its mutex serves as the instance lock.
+pub fn bind_exclusive(endpoint: &str) -> io::Result<(Listener, ())> {
+    Ok((bind(endpoint)?, ()))
 }
 
 struct Pipe {

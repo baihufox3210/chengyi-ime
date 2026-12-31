@@ -1,4 +1,8 @@
 use super::*;
+use std::sync::OnceLock;
+
+const LEARN_MIN_CHARS: usize = 2;
+const LEARN_MAX_CHARS: usize = 6;
 
 #[derive(Debug, Clone)]
 pub(super) struct Override {
@@ -11,6 +15,7 @@ pub(super) struct Override {
 pub(super) struct Pick {
     pub(super) span: Span,
     pub(super) text: String,
+    corrected: bool,
 }
 
 impl Pick {
@@ -21,8 +26,19 @@ impl Pick {
 
 #[derive(Debug, Clone)]
 pub(super) struct CandMode {
+    pub(super) palette: Option<PaletteMode>,
     pub(super) items: Vec<Candidate>,
     pub(super) selected: usize,
+}
+
+impl CandMode {
+    pub(super) fn page_size(&self, configured: usize) -> usize {
+        if self.palette.as_ref().is_some_and(|palette| palette.grid) {
+            GRID_PAGE_SIZE
+        } else {
+            configured
+        }
+    }
 }
 
 pub(super) type WordEdit = (Range<usize>, String);
@@ -48,19 +64,58 @@ pub(super) struct CtxState {
     pub(super) picks: Vec<Pick>,
     pub(super) overrides: HashMap<(usize, usize), Override>,
     pub(super) segments: Vec<Segment>,
+    pub(super) agreements: Vec<Agreement>,
     pub(super) generation: u64,
+    pub(super) preparation: OnceLock<Arc<()>>,
     pub(super) ghost: Option<String>,
+    pub(super) local_ghost: bool,
+    pub(super) ghost_withdrawn: bool,
     pub(super) ghost_breaks: Vec<usize>,
     pub(super) cand: Option<CandMode>,
+    pub(super) page_size: usize,
     pub(super) context: ContextBuffer,
+    pub(super) surrounding_changed_while_choosing: bool,
+    pub(super) prime_after_commit: bool,
+    pub(super) recent: Arc<Recent>,
+    pub(super) pronoun_hint: Option<&'static str>,
     pub(super) last_auto: Option<AutoEdit>,
     pub(super) job_alts: Vec<Option<Vec<WordEdit>>>,
     pub(super) refined: u8,
     pub(super) decoder: Decoder,
+    pub(super) segment_cache: SegmentCache,
     pub(super) last_used: u64,
 }
 
 impl CtxState {
+    pub(super) fn preparation_token(&self) -> Weak<()> {
+        // Only the live context holds a strong reference. Its removal also
+        // cancels any snapshot, without locking the engine from the worker.
+        Arc::downgrade(self.preparation.get_or_init(|| Arc::new(())))
+    }
+
+    pub(super) fn cancel_preparation(&mut self) {
+        self.preparation.take();
+    }
+
+    pub(super) fn invalidate_model(&mut self, generation: u64) {
+        self.cancel_preparation();
+        self.generation = generation;
+        self.job_alts.clear();
+        self.refined = 0;
+    }
+
+    pub(super) fn withdraw_prediction(&mut self, generation: u64) {
+        self.ghost_withdrawn |= self.ghost.is_some() && self.at_end();
+        self.invalidate_prediction(generation);
+    }
+
+    pub(super) fn invalidate_prediction(&mut self, generation: u64) {
+        self.invalidate_model(generation);
+        self.ghost = None;
+        self.local_ghost = false;
+        self.ghost_breaks.clear();
+    }
+
     pub(super) fn disabled(&self) -> bool {
         self.caps & caps::PASSWORD != 0
     }
@@ -86,11 +141,8 @@ impl CtxState {
             .filter(|g| g.kind == SegKind::Zh && !g.pending)
             .map(|g| self.seg_text(g))
             .filter(|t| !t.is_empty() && !t.chars().any(|c| c.is_ascii()) && !is_zhuyin_text(t))
+            .map(Cow::into_owned)
             .collect()
-    }
-
-    pub(super) fn learned_words(&self, lex: &dyn Lexicon) -> Vec<(String, String)> {
-        self.learned_words_in(&self.segments, lex)
     }
 
     pub(super) fn learned_words_in(
@@ -125,6 +177,36 @@ impl CtxState {
             }
         }
         flush(&mut run);
+        // Learn the committed context of a correction. Boosting 「在」 alone,
+        // for example, also boosts it when the next sentence calls for 「再」.
+        let eligible = |g: &Segment| {
+            g.kind == SegKind::Zh
+                && !g.pending
+                && g.text.chars().all(crate::lexicon::is_han)
+                && g.text.chars().count() == g.syllables.len()
+                && g.syllables.iter().all(|y| !y.is_pending())
+        };
+        for run in segments.split(|g| !eligible(g)) {
+            let (Some(first), Some(last)) = (run.first(), run.last()) else {
+                continue;
+            };
+            let syls: Vec<_> = run
+                .iter()
+                .flat_map(|g| g.syllables.iter().copied())
+                .collect();
+            if !(LEARN_MIN_CHARS..=PREEDIT_CHARS).contains(&syls.len())
+                || !self.picks.iter().any(|p| {
+                    p.corrected && first.raw.start <= p.span.start && p.span.end <= last.raw.end
+                })
+            {
+                continue;
+            }
+            let text: String = run.iter().map(|g| g.text.as_str()).collect();
+            if !out.iter().any(|(_, word)| word == &text) {
+                let zhuyin: Vec<_> = syls.iter().map(ToString::to_string).collect();
+                out.push((zhuyin.join(" "), text));
+            }
+        }
         out
     }
 
@@ -140,17 +222,17 @@ impl CtxState {
         self.segments.iter().map(|g| self.seg_text(g)).collect()
     }
 
-    pub(super) fn seg_text(&self, g: &Segment) -> String {
+    pub(super) fn seg_text<'a>(&self, g: &'a Segment) -> Cow<'a, str> {
         if g.locked || g.kind != SegKind::Zh {
-            return g.text.clone();
+            return Cow::Borrowed(&g.text);
         }
         if let [y] = g.syllables.as_slice()
             && g.text == y.to_string()
         {
-            return self.raw[g.raw.clone()].iter().map(|k| k.ch).collect();
+            return Cow::Owned(self.raw[g.raw.clone()].iter().map(|k| k.ch).collect());
         }
         if !g.pending {
-            return g.text.clone();
+            return Cow::Borrowed(&g.text);
         }
         let n = g.syllables.last().map_or(0, |y| y.base().chars().count());
         let tail = g.raw.end.saturating_sub(n).max(g.raw.start);
@@ -160,7 +242,7 @@ impl CtxState {
             .take(g.syllables.len().saturating_sub(1))
             .collect();
         t.extend(self.raw[tail..g.raw.end].iter().map(|k| k.ch));
-        t
+        Cow::Owned(t)
     }
 
     pub(super) fn insert_key(&mut self, key: RawKey) {
@@ -217,7 +299,6 @@ impl CtxState {
                 e.checked_add_signed(delta).unwrap(),
             )
         };
-        // Picks move with their keys and are released when an edit touches those keys.
         self.picks.retain_mut(|pick| {
             if pick.span.end <= lo {
                 true
@@ -271,7 +352,8 @@ impl CtxState {
             .unwrap_or(parts.len());
         let piece = |text: &[char]| Override {
             text: text.iter().collect(),
-            ..o.clone()
+            locked: o.locked,
+            auto: o.auto,
         };
         let mut out = Vec::new();
         if left > 0 {
@@ -284,20 +366,13 @@ impl CtxState {
     }
 
     pub(super) fn prev_stop(&self) -> usize {
-        self.stops
-            .iter()
-            .rev()
-            .find(|&&p| p < self.cursor)
-            .copied()
-            .unwrap_or(0)
+        let i = self.stops.partition_point(|&p| p < self.cursor);
+        self.stops[..i].last().copied().unwrap_or(0)
     }
 
     pub(super) fn next_stop(&self) -> usize {
-        self.stops
-            .iter()
-            .find(|&&p| p > self.cursor)
-            .copied()
-            .unwrap_or(self.raw.len())
+        let i = self.stops.partition_point(|&p| p <= self.cursor);
+        self.stops.get(i).copied().unwrap_or(self.raw.len())
     }
 
     pub(super) fn locks(&self) -> Vec<Lock> {
@@ -334,7 +409,13 @@ impl CtxState {
 
     pub(super) fn en_word(&self, at: impl Fn(&Segment) -> bool) -> Option<&Segment> {
         self.segments.iter().find(|g| {
-            g.kind == SegKind::En && g.text.chars().any(|c| c.is_ascii_alphabetic()) && at(g)
+            // Macros share the English segment representation but may contain
+            // entire paragraphs. Only run spelling edits on individual words.
+            g.kind == SegKind::En
+                && at(g)
+                && g.text.len() <= Costs::default().max_en_word
+                && g.text.chars().all(|c| c.is_ascii_alphabetic() || c == '\'')
+                && g.text.chars().any(|c| c.is_ascii_alphabetic())
         })
     }
 
@@ -372,6 +453,7 @@ impl CtxState {
                     kind: SpanKind::English(candidate.text.clone()),
                 },
                 text: candidate.text.clone(),
+                corrected: false,
             }]
         } else {
             let start = self
@@ -394,19 +476,24 @@ impl CtxState {
                 vec![Pick {
                     span: span.clone(),
                     text: candidate.text.clone(),
+                    corrected: self.is_correction(span, &candidate.text),
                 }]
             } else {
                 if candidate.text.chars().count() != spans.len() {
                     return false;
                 }
-                // Confirm the whole word while keeping each syllable editable on its own.
                 spans
                     .iter()
                     .cloned()
                     .zip(candidate.text.chars())
-                    .map(|(span, c)| Pick {
-                        span,
-                        text: c.to_string(),
+                    .map(|(span, c)| {
+                        let text = c.to_string();
+                        let corrected = self.is_correction(&span, &text);
+                        Pick {
+                            span,
+                            text,
+                            corrected,
+                        }
                     })
                     .collect()
             }
@@ -417,6 +504,34 @@ impl CtxState {
             .partition_point(|p| p.span.start < candidate.raw.start);
         self.picks.splice(at..at, picks);
         true
+    }
+
+    fn is_correction(&self, span: &Span, text: &str) -> bool {
+        let Some(new) = text.chars().next().filter(|&c| crate::lexicon::is_han(c)) else {
+            return false;
+        };
+        if self.picks.iter().any(|p| {
+            p.corrected && p.span.start == span.start && p.span.end == span.end && p.text == text
+        }) {
+            return true;
+        }
+        self.segments
+            .iter()
+            .find(|g| {
+                g.kind == SegKind::Zh
+                    && !g.pending
+                    && g.raw.start <= span.start
+                    && span.end <= g.raw.end
+                    && g.text.chars().count() == g.syllables.len()
+            })
+            .and_then(|g| {
+                let i = self
+                    .zh_spans()
+                    .filter(|p| g.raw.start <= p.start && p.end <= span.start)
+                    .count();
+                g.text.chars().nth(i)
+            })
+            .is_some_and(|old| old != new && crate::lexicon::is_han(old))
     }
 
     pub(super) fn clear_picks(&mut self, range: &Range<usize>) {
@@ -440,33 +555,49 @@ impl CtxState {
             .rposition(|g| g.raw.start < self.cursor && pred(g))
     }
 
+    pub(super) fn zh_text_offset(&self, g: &Segment, text: &str, raw: usize) -> Option<usize> {
+        if raw == g.raw.start {
+            return Some(0);
+        }
+        if raw == g.raw.end {
+            return Some(text.len());
+        }
+        if !g.raw.contains(&raw)
+            || g.kind != SegKind::Zh
+            || g.pending
+            || text.chars().count() != g.syllables.len()
+        {
+            return None;
+        }
+        let first = self.spans.partition_point(|sp| sp.start < g.raw.start);
+        let at = self.spans.binary_search_by_key(&raw, |sp| sp.start).ok()?;
+        text.char_indices()
+            .nth(at - first)
+            .map(|(offset, _)| offset)
+    }
+
     pub(super) fn cursor_chars_in(&self, g: &Segment, text: &str) -> usize {
         let len = text.chars().count();
         let rel = self.cursor - g.raw.start;
         if g.kind != SegKind::Zh || len == g.raw.len() {
             return rel.min(len);
         }
-        let inner = |p: &&usize| **p > g.raw.start && **p < g.raw.end;
-        let done = self
-            .stops
-            .iter()
-            .filter(inner)
-            .filter(|&&p| p <= self.cursor)
-            .count();
-        let in_last = !self.stops.iter().filter(inner).any(|&p| p > self.cursor);
-        let partial = if g.pending && !g.locked && in_last {
-            let from = self
-                .stops
-                .iter()
-                .rev()
-                .find(|&&p| p <= self.cursor)
-                .copied()
-                .unwrap_or(g.raw.start)
-                .max(g.raw.start);
-            self.cursor - from
+        let start = self.stops.partition_point(|&p| p <= g.raw.start);
+        let end = self.stops.partition_point(|&p| p < g.raw.end);
+        let inner = &self.stops[start..end];
+        let done = inner.partition_point(|&p| p <= self.cursor);
+        let partial = if g.pending && !g.locked && done == inner.len() {
+            self.cursor - inner.last().copied().unwrap_or(g.raw.start)
         } else {
             0
         };
         (done + partial).min(len)
     }
+}
+
+#[derive(Debug, Clone)]
+pub(super) struct PaletteMode {
+    pub shortcut: char,
+    pub query: String,
+    pub grid: bool,
 }

@@ -1,16 +1,18 @@
 use std::fmt;
 use std::io::{self, Read, Write};
 
+pub mod privacy;
+
 pub type CtxId = u64;
 
-/// 單一 frame payload 的上限（不含 4 位元組長度前綴）。
-pub const MAX_FRAME_LEN: usize = 1 << 20; // 1 MiB
-/// 單一字串的上限（位元組）。
-pub const MAX_STR_LEN: usize = 256 << 10; // 256 KiB
-/// 單一陣列（動作列表、預編輯片段、候選清單）的元素數上限。
+/// Number of Unicode scalar values before the cursor used by the desktop IME.
+pub const SURROUNDING_CHARS: usize = 400;
+/// Maximum number of Unicode scalar values after the cursor used for reranking.
+pub const RIGHT_CONTEXT_CHARS: usize = 8;
+pub const MAX_FRAME_LEN: usize = 1 << 20;
+pub const MAX_STR_LEN: usize = 256 << 10;
 pub const MAX_ITEMS: usize = 1024;
 pub const MAX_WORDS: usize = 8192;
-/// FrameBuf 最多暫存的位元組數，防止對端只送資料、不讓 pop 消化。
 pub const MAX_BUFFERED: usize = 4 * (MAX_FRAME_LEN + 4);
 
 pub mod caps {
@@ -26,6 +28,7 @@ pub mod mods {
     pub const CTRL: u32 = 1 << 1;
     pub const ALT: u32 = 1 << 2;
     pub const SUPER: u32 = 1 << 3;
+    pub const SYMBOL_GRID: u32 = 1 << 4;
 }
 
 pub mod style {
@@ -33,6 +36,7 @@ pub mod style {
     pub const HIGHLIGHT: u32 = 1 << 1;
     pub const AUTO_CORRECTED: u32 = 1 << 2;
     pub const GHOST: u32 = 1 << 3;
+    pub const SYMBOL_PICKER: u32 = 1 << 4;
 }
 
 #[repr(u32)]
@@ -57,7 +61,6 @@ pub enum NamedKey {
 impl TryFrom<u32> for NamedKey {
     type Error = ProtoError;
 
-    /// 未知代碼回傳錯誤，不再靜默當成 `NamedKey::None`。
     fn try_from(v: u32) -> Result<Self, ProtoError> {
         Ok(match v {
             0 => NamedKey::None,
@@ -184,12 +187,15 @@ pub struct Response {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum AdminReq {
     ListWords,
+    ListWordsFrom { offset: u32 },
     ForgetWord { text: String },
     AddWord { zhuyin: String, text: String },
     ForgetLearned,
     ClearHistory,
+    ClearActivity,
     ModelStatus,
     SetModel { path: String },
+    ListPlugins,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -198,6 +204,25 @@ pub struct WordInfo {
     pub text: String,
     pub count: u32,
     pub manual: bool,
+}
+
+/// Bound a word list by both the count and encoded message size.
+/// Header: frame type, id, reply type, total and list length.
+pub fn word_page(words: impl IntoIterator<Item = WordInfo>) -> Vec<WordInfo> {
+    let mut remaining = MAX_FRAME_LEN - (1 + 4 + 1 + 4 + 4);
+    words
+        .into_iter()
+        .take(MAX_WORDS)
+        .take_while(|item| {
+            // Two length-prefixed strings, count and manual flag.
+            let bytes = 4 + item.zhuyin.len() + 4 + item.text.len() + 4 + 1;
+            if bytes > remaining {
+                return false;
+            }
+            remaining -= bytes;
+            true
+        })
+        .collect()
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -247,11 +272,21 @@ pub struct ModelInfo {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PluginInfo {
+    pub name: String,
+    pub description: String,
+    pub words: u32,
+    pub phrases: u32,
+    pub abbrevs: u32,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum AdminReply {
     Words { total: u32, words: Vec<WordInfo> },
     Done,
     Error(String),
     Model(ModelInfo),
+    Plugins(Vec<PluginInfo>),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -263,43 +298,34 @@ pub enum Frame {
     AdminReply { id: u32, reply: AdminReply },
 }
 
-/// 編碼、解碼與串流處理共用的錯誤型別。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ProtoError {
-    /// 欄位讀完前資料就結束了。
     Truncated {
         need: usize,
         have: usize,
     },
-    /// payload 解析完後還有多餘位元組。
     TrailingBytes(usize),
-    /// 無法辨識的類型標籤。
     UnknownTag {
         field: &'static str,
         tag: u8,
     },
     UnknownNamedKey(u32),
     BadUtf8,
-    /// 非法的字元碼點（包含 `\0`，因為它與「無字元」的編碼衝突）。
     BadChar(u32),
-    /// 位元組長度超過上限。
     TooLarge {
         field: &'static str,
         size: usize,
         max: usize,
     },
-    /// 陣列元素數超過上限。
     TooManyItems {
         field: &'static str,
         count: usize,
         max: usize,
     },
-    /// FrameBuf 暫存超過上限。
     BufferOverflow {
         size: usize,
         max: usize,
     },
-    /// 長度前綴無效，無法再找到下一個 frame 的邊界。
     Poisoned,
 }
 
@@ -397,7 +423,6 @@ impl<'a> R<'a> {
     }
 
     fn take(&mut self, n: usize) -> Result<&'a [u8], ProtoError> {
-        // 不用 `self.p + n`，避免 n 極大時溢位。
         let have = self.b.len() - self.p;
         if n > have {
             return Err(ProtoError::Truncated { need: n, have });
@@ -437,8 +462,6 @@ impl<'a> R<'a> {
         check_size("字串", n, MAX_STR_LEN)?;
         String::from_utf8(self.take(n)?.to_vec()).map_err(|_| ProtoError::BadUtf8)
     }
-    /// 讀取元素數。每個元素至少佔 1 位元組，所以數量不可能超過剩餘長度；
-    /// 這讓後續 `Vec::with_capacity` 的配置量受到 payload 大小約束。
     fn count(&mut self, field: &'static str) -> Result<usize, ProtoError> {
         let n = self.u32()? as usize;
         check_count(field, n)?;
@@ -536,10 +559,9 @@ fn dec_actions(r: &mut R) -> Result<Vec<Action>, ProtoError> {
 }
 
 impl Frame {
-    /// 編碼為含長度前綴的完整 frame。超過限制或含有 `\0` 字元時回傳錯誤。
     pub fn encode(&self) -> Result<Vec<u8>, ProtoError> {
         let mut w = W(Vec::with_capacity(64));
-        w.u32(0); // 長度前綴，最後回填
+        w.u32(0);
 
         match self {
             Frame::Request { id, msg } => {
@@ -560,7 +582,6 @@ impl Frame {
                     ShellMsg::Key { ctx, key } => {
                         w.u8(3);
                         w.u64(*ctx);
-                        // 0 代表「無字元」，所以 '\0' 無法表示，直接拒絕。
                         let ch = match key.ch {
                             None => 0,
                             Some('\0') => return Err(ProtoError::BadChar(0)),
@@ -613,10 +634,16 @@ impl Frame {
                     }
                     AdminReq::ForgetLearned => w.u8(4),
                     AdminReq::ClearHistory => w.u8(5),
+                    AdminReq::ClearActivity => w.u8(10),
                     AdminReq::ModelStatus => w.u8(6),
                     AdminReq::SetModel { path } => {
                         w.u8(7);
                         w.str(path)?;
+                    }
+                    AdminReq::ListPlugins => w.u8(8),
+                    AdminReq::ListWordsFrom { offset } => {
+                        w.u8(9);
+                        w.u32(*offset);
                     }
                 }
             }
@@ -649,6 +676,17 @@ impl Frame {
                         w.str(&m.error)?;
                         w.bool(m.locked);
                     }
+                    AdminReply::Plugins(plugins) => {
+                        w.u8(5);
+                        w.count("外掛清單", plugins.len())?;
+                        for plugin in plugins {
+                            w.str(&plugin.name)?;
+                            w.str(&plugin.description)?;
+                            w.u32(plugin.words);
+                            w.u32(plugin.phrases);
+                            w.u32(plugin.abbrevs);
+                        }
+                    }
                 }
             }
         }
@@ -659,7 +697,6 @@ impl Frame {
         Ok(w.0)
     }
 
-    /// 解碼不含長度前綴的 payload。整個 payload 必須恰好被消耗。
     pub fn decode(payload: &[u8]) -> Result<Frame, ProtoError> {
         check_size("frame", payload.len(), MAX_FRAME_LEN)?;
         let mut r = R::new(payload);
@@ -730,8 +767,11 @@ impl Frame {
                     },
                     4 => AdminReq::ForgetLearned,
                     5 => AdminReq::ClearHistory,
+                    10 => AdminReq::ClearActivity,
                     6 => AdminReq::ModelStatus,
                     7 => AdminReq::SetModel { path: r.str()? },
+                    8 => AdminReq::ListPlugins,
+                    9 => AdminReq::ListWordsFrom { offset: r.u32()? },
                     t => {
                         return Err(ProtoError::UnknownTag {
                             field: "管理指令",
@@ -772,6 +812,20 @@ impl Frame {
                         error: r.str()?,
                         locked: r.bool()?,
                     }),
+                    5 => {
+                        let n = r.count("外掛清單")?;
+                        let mut plugins = Vec::with_capacity(n);
+                        for _ in 0..n {
+                            plugins.push(PluginInfo {
+                                name: r.str()?,
+                                description: r.str()?,
+                                words: r.u32()?,
+                                phrases: r.u32()?,
+                                abbrevs: r.u32()?,
+                            });
+                        }
+                        AdminReply::Plugins(plugins)
+                    }
                     t => {
                         return Err(ProtoError::UnknownTag {
                             field: "管理回應",
@@ -804,7 +858,6 @@ pub fn write_frame<Wr: Write>(w: &mut Wr, f: &Frame) -> io::Result<()> {
     w.flush()
 }
 
-/// 從串流讀一個 frame。長度前綴超過上限時，在配置記憶體之前就拒絕。
 pub fn read_frame<Rd: Read>(r: &mut Rd) -> io::Result<Frame> {
     let mut len = [0u8; 4];
     r.read_exact(&mut len)?;
@@ -818,11 +871,9 @@ pub fn read_frame<Rd: Read>(r: &mut Rd) -> io::Result<Frame> {
     Frame::decode(&buf).map_err(to_io)
 }
 
-/// 非阻塞的位元組緩衝，用來把切碎的輸入重組成完整 frame。
 #[derive(Default)]
 pub struct FrameBuf {
     buf: Vec<u8>,
-    /// 長度前綴曾經無效，之後無法再對齊 frame 邊界。
     poisoned: bool,
 }
 
@@ -842,10 +893,6 @@ impl FrameBuf {
         Ok(())
     }
 
-    /// 取出下一個 frame。
-    /// - `None`：資料還不夠。
-    /// - `Some(Err(TooLarge))`：長度前綴無效，串流被標記為損毀，之後都回傳 `Poisoned`。
-    /// - `Some(Err(其他))`：該 frame 的內容有誤，但邊界正確，可以繼續 pop 下一個。
     pub fn pop(&mut self) -> Option<Result<Frame, ProtoError>> {
         if self.poisoned {
             return Some(Err(ProtoError::Poisoned));

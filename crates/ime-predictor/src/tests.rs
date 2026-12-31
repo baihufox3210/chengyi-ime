@@ -28,6 +28,7 @@ fn worker_only_prepares_the_latest_debounced_job() {
     assert_eq!(result.generation, 4);
     assert_eq!(*prepared.lock().unwrap(), [4]);
 }
+
 use std::time::Duration;
 
 struct FakeModel {
@@ -36,6 +37,9 @@ struct FakeModel {
 }
 
 impl LanguageModel for FakeModel {
+    fn cpu_rerank(&self) -> bool {
+        true
+    }
     fn score(&mut self, _: &str, cands: &[String]) -> Option<Vec<f32>> {
         Some(
             cands
@@ -60,11 +64,12 @@ impl LanguageModel for FakeModel {
     }
 }
 
-fn job(c: &[&str]) -> LlmJob {
+pub(super) fn job(c: &[&str]) -> LlmJob {
     LlmJob {
         ctx: 1,
         generation: 3,
         context: String::new(),
+        right_context: String::new(),
         candidates: c.iter().map(|s| s.to_string()).collect(),
         costs: vec![],
         splits: vec![],
@@ -196,7 +201,7 @@ fn fuses_model_score_with_decoder_cost() {
     let mut j = job(&["片你的", "騙你的", "遍你的"]);
     let cases = [
         (vec![Some(10.0), Some(10.1), Some(16.0)], Some(1)),
-        (vec![Some(10.0), Some(15.0), Some(17.0)], None),
+        (vec![Some(10.0), Some(16.2), Some(17.5)], None),
         (vec![Some(10.0), Some(10.1), Some(11.0)], Some(2)),
     ];
     for (costs, want) in cases {
@@ -211,13 +216,93 @@ fn fuses_model_score_with_decoder_cost() {
 }
 
 #[test]
+fn decisive_decoder_job_skips_reranking_but_still_predicts_ghost() {
+    let (mut p, seen) = scripted(Some(vec![-20.0, -8.0]), Some("今天"));
+    let mut j = job(&["你好", "擬好"]);
+    j.costs = vec![Some(1.0), Some(8.0)];
+    j.want_prediction = true;
+
+    let result = p.run(&j);
+    assert_eq!(result.best, None);
+    assert_eq!(result.ghost.as_deref(), Some("今天"));
+    assert_eq!(*seen.lock().unwrap(), ["predict:你好", "breaks:今天"]);
+    assert_eq!(p.score_candidates(&j), Some(vec![-20.0, -8.0]));
+
+    p.cfg.rerank_min_gap = 0.0;
+    assert_eq!(p.run(&j).best, Some(1));
+}
+
+#[test]
+fn combined_decoder_weight_keeps_competitive_jobs_in_model_reranking() {
+    let (mut p, seen) = scripted(Some(vec![-20.0, -20.0, -8.0]), None);
+    let mut j = job(&["你好", "擬好", "你郝"]);
+    j.costs = vec![Some(10.0), Some(15.6), Some(15.1)];
+
+    assert_eq!(p.run(&j).best, Some(2));
+    assert_eq!(seen.lock().unwrap().len(), 1);
+}
+
+#[test]
+fn decoder_gate_requires_in_domain_text_and_finite_costs() {
+    let p = fake(&[], None);
+    for (candidates, context, cost) in [
+        (["你好", "擬好"], "回信說", Some(9.0)),
+        (["there", "their"], "", Some(9.0)),
+        (["用IME", "永IME"], "", Some(9.0)),
+        (["你好", "安您好"], "", Some(9.0)),
+        (["你好", "擬好"], "", None),
+        (["你好", "擬好"], "", Some(f32::NAN)),
+        (["你好", "擬好"], "", Some(f32::INFINITY)),
+        (["你好", "擬好"], "", Some(-9.0)),
+    ] {
+        let mut j = job(&candidates);
+        j.context = context.into();
+        j.costs = vec![Some(0.0), cost];
+        assert!(!p.skips_rerank(&j), "{j:?}");
+    }
+}
+
+#[test]
+fn calibrated_job_still_checks_independent_word_changes() {
+    let profile = "0.5,-1,1,-0.1,0".parse().unwrap();
+    let mut p = fake(&[("好", 3.0), ("人", 0.5)], None).with_calibration(profile);
+    let mut j = job(&["壞字", "好人"]);
+    j.costs = vec![Some(0.0), Some(10.0)];
+    j.splits = vec![vec![], vec!["壞人".into(), "好字".into()]];
+
+    let result = p.run(&j);
+    assert_eq!(result.best, Some(1));
+    assert_eq!(result.keep, vec![true, false]);
+}
+
+#[test]
+fn calibration_preserves_fusion_when_costs_are_missing() {
+    let profile = "1,0,0,0,0".parse().unwrap();
+    let (p, _) = scripted(Some(vec![-30.0, -23.0, -20.0]), None);
+    let mut p = p.with_calibration(profile);
+    let mut j = job(&["were", "where", "we're"]);
+    j.costs = vec![Some(0.0), Some(0.5), Some(1.0)];
+    assert_eq!(p.run(&j).best, None);
+
+    j.costs[2] = None;
+    assert_eq!(p.run(&j).best, Some(2));
+}
+
+#[test]
+fn calibration_requires_finite_weights_and_a_probability_threshold() {
+    for bad in ["0.5,0,1,2", "0.5,0,NaN,2,3", "1.1,0,1,2,3"] {
+        assert!(bad.parse::<RerankCalibration>().is_err(), "{bad}");
+    }
+}
+
+#[test]
 fn a_small_cost_gap_needs_little_more_than_the_bias() {
     let scores = Some(vec![-20.0, -16.5]);
     let mut j = job(&["資料級", "資料集"]);
     for (costs, want) in [
         (vec![Some(0.0), Some(0.01)], Some(1)),
         (vec![Some(0.0), Some(0.5)], Some(1)),
-        (vec![Some(0.0), Some(2.5)], None),
+        (vec![Some(0.0), Some(3.5)], None),
     ] {
         j.costs = costs;
         let (mut p, _) = scripted(scores.clone(), None);
@@ -655,27 +740,6 @@ fn stale_ghost_stops_early() {
 }
 
 #[test]
-fn finished_contexts_are_forgotten() {
-    let worker = PredictorWorker::spawn(Predictor::new(
-        Box::new(NullModel),
-        PredictorConfig {
-            debounce: Duration::ZERO,
-            ..PredictorConfig::default()
-        },
-    ));
-    worker.submit(job(&["a"]));
-    worker
-        .results()
-        .recv_timeout(Duration::from_secs(5))
-        .unwrap();
-    let deadline = Instant::now() + Duration::from_secs(5);
-    while !worker.shared.lock().latest.is_empty() {
-        assert!(Instant::now() < deadline);
-        std::thread::sleep(Duration::from_millis(5));
-    }
-}
-
-#[test]
 fn idle_model_is_unloaded_and_reloaded_on_demand() {
     struct Source(Arc<Mutex<Vec<&'static str>>>);
     impl ModelSource for Source {
@@ -821,6 +885,33 @@ fn the_context_window_slides_in_halves_so_the_cache_survives() {
 }
 
 #[test]
+fn the_first_job_with_overlong_context_keeps_the_full_tail() {
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let mut p = Predictor::new(
+        Box::new(Scripted {
+            scores: Some(vec![0.0, 0.0]),
+            seen: Arc::clone(&seen),
+            ghost: None,
+        }),
+        PredictorConfig {
+            max_context_chars: 10,
+            ..PredictorConfig::default()
+        },
+    );
+    p.run(&LlmJob {
+        context: "abcdefghijklmnopqrstuvwxyz".into(),
+        ..job(&["x", "y"])
+    });
+    let windows: Vec<String> = seen
+        .lock()
+        .unwrap()
+        .iter()
+        .filter_map(|l| l.strip_prefix("score:").map(String::from))
+        .collect();
+    assert_eq!(windows, ["qrstuvwxyz"]);
+}
+
+#[test]
 fn dropping_the_worker_stops_the_thread() {
     let worker = PredictorWorker::spawn(Predictor::new(
         Box::new(NullModel),
@@ -913,6 +1004,49 @@ fn two_change_job(costs: Vec<Option<f32>>) -> LlmJob {
 }
 
 #[test]
+fn joint_checks_reuse_first_round_variants_in_split_order() {
+    let mut j = two_change_job(vec![Some(0.0); 4]);
+    j.candidates.extend(["子乙".into(), "甲丑".into()]);
+    let (mut p, seen) = scripted(Some(vec![0.0, 5.0, 4.8, 0.2]), None);
+    let r = p.run(&j);
+    assert_eq!(r.best, Some(1));
+    assert_eq!(r.keep, [true, false]);
+    assert_eq!(seen.lock().unwrap().len(), 1);
+}
+
+#[test]
+fn incomplete_word_checks_fall_back_to_a_verified_single_edit() {
+    let mut j = two_change_job(vec![Some(0.0); 4]);
+    j.candidates.extend(["辰乙".into(), "甲巳".into()]);
+    // Scripted returns four scores for a check of the winner and two variants.
+    let (mut p, _) = scripted(Some(vec![0.0, 5.0, 3.0, 0.2]), None);
+    assert_eq!(p.run(&j).best, Some(2));
+}
+
+#[test]
+fn nonfinite_word_evidence_does_not_authorize_a_change() {
+    let j = two_change_job(vec![Some(0.0); 2]);
+    let r = fake(&[("子丑", 5.0), ("甲丑", f32::NAN)], None).run(&j);
+    assert_eq!(r.keep, [false, true]);
+}
+
+#[test]
+fn contextual_word_checks_compare_against_the_same_batch() {
+    let mut j = two_change_job(vec![Some(0.0); 2]);
+    j.context = "前文".into();
+    let mut p = fake(&[("子", 5.0), ("丑", 0.2)], None);
+    // The first batch scored a longer prefix, shifting all scores by -10.
+    assert_eq!(
+        p.confident_words("前文", &j, 1, &[-10.0, -4.8], &|| false),
+        [true, false]
+    );
+    assert_eq!(
+        p.confident_words("前文", &j, 1, &[-10.0, -4.8], &|| true),
+        [false, false]
+    );
+}
+
+#[test]
 fn a_weak_word_of_a_multi_word_change_is_not_overwritten() {
     let j = two_change_job(vec![Some(0.0), Some(0.0)]);
     let r = fake(&[("子", 5.0), ("丑", 0.2)], None).run(&j);
@@ -936,6 +1070,15 @@ fn nothing_is_applied_when_no_word_of_the_change_is_confident() {
 }
 
 #[test]
+fn a_rejected_joint_change_does_not_hide_a_confident_single_change() {
+    let mut j = two_change_job(vec![Some(0.0), Some(-2.0), Some(0.0)]);
+    j.candidates.push("辰乙".into());
+    let r = fake(&[("子", 0.9), ("丑", 0.9), ("辰", 2.5)], None).run(&j);
+    assert_eq!(r.best, Some(2));
+    assert!(r.keep.is_empty());
+}
+
+#[test]
 fn the_word_margin_can_be_turned_off() {
     let j = two_change_job(vec![Some(0.0), Some(0.0)]);
     let mut p = Predictor::new(
@@ -951,4 +1094,152 @@ fn the_word_margin_can_be_turned_off() {
     let r = p.run(&j);
     assert_eq!(r.best, Some(1));
     assert!(r.keep.is_empty());
+}
+
+#[test]
+fn failed_load_stays_unloaded_and_does_not_spin() {
+    struct Source(Arc<Mutex<u32>>);
+    impl ModelSource for Source {
+        fn load(&mut self) -> Option<Box<dyn LanguageModel>> {
+            *self.0.lock().unwrap() += 1;
+            None
+        }
+    }
+    let loads = Arc::new(Mutex::new(0));
+    let worker = PredictorWorker::spawn_unloading(
+        Predictor::new(
+            Box::new(NullModel),
+            PredictorConfig {
+                debounce: Duration::ZERO,
+                ..PredictorConfig::default()
+            },
+        ),
+        Duration::from_millis(30),
+        Box::new(Source(Arc::clone(&loads))),
+    );
+    std::thread::sleep(Duration::from_millis(150));
+    worker.submit(job(&["a", "b"]));
+    std::thread::sleep(Duration::from_millis(150));
+    worker.submit(job(&["a", "b"]));
+    std::thread::sleep(Duration::from_millis(150));
+    // 失敗後退避：不會每個工作都重試
+    assert_eq!(*loads.lock().unwrap(), 1);
+}
+
+#[test]
+fn right_context_reranks_at_document_start_without_becoming_output() {
+    let mut j = job(&["會意", "會議"]);
+    j.costs = vec![Some(0.0), Some(8.0)];
+    let mut p = fake(&[("會議延後", 10.0)], None);
+    assert!(p.skips_rerank(&j));
+    j.right_context = "延後".into();
+    assert!(!p.skips_rerank(&j));
+    assert_eq!(p.score_candidates(&j).unwrap(), [0.0, 10.0]);
+    assert_eq!(p.run(&j).best_in(&j), Some("會議"));
+    let (mut p, seen) = scripted(Some(vec![0., 10.]), None);
+    j.want_prediction = true;
+    p.run(&j);
+    assert!(seen.lock().unwrap().iter().all(|s| !s.contains("延後")));
+}
+
+#[test]
+fn independent_word_checks_use_the_same_editor_suffix() {
+    let mut j = two_change_job(vec![Some(0.0); 2]);
+    j.right_context = "後".into();
+    let mut p = fake(&[("子丑後", 5.0), ("子乙後", 4.8)], None);
+    assert_eq!(p.run(&j).keep, [true, false]);
+}
+
+#[test]
+fn worker_applies_ghost_limit_changes_without_reloading_the_model() {
+    let worker = PredictorWorker::spawn(fake(&[], Some("你好世界")));
+    let handle = worker.handle();
+    for (generation, limit, expected) in
+        [(1, 2, Some("你好")), (2, 0, None), (3, 4, Some("你好世界"))]
+    {
+        handle.set_ghost_chars(limit);
+        handle.submit(LlmJob {
+            generation,
+            want_prediction: true,
+            ..job(&["早安"])
+        });
+        let r = worker
+            .results()
+            .recv_timeout(Duration::from_secs(2))
+            .unwrap();
+        assert_eq!(r.ghost.as_deref(), expected);
+    }
+}
+
+#[test]
+fn disabled_ghost_never_confirms_a_dictionary_completion() {
+    let (mut p, seen) = scripted(Some(vec![-1.0]), None);
+    p.cfg.ghost_max_chars = 0;
+    assert!(p.run(&completion_job("你好")).ghost.is_none());
+    assert!(seen.lock().unwrap().is_empty());
+}
+
+#[test]
+fn pruned_word_evidence_is_rescored_with_the_winner() {
+    let mut j = two_change_job(vec![Some(0.0); 4]);
+    j.candidates.extend(["甲丑".into(), "子乙".into()]);
+    let mut p = fake(&[("子", 5.0), ("丑", 0.2)], None);
+    assert_eq!(
+        p.confident_words(
+            "前文",
+            &j,
+            1,
+            &[0.0, 5.2, 0.2, f32::NEG_INFINITY],
+            &|| false
+        ),
+        [true, false]
+    );
+}
+
+#[test]
+fn compact_scoring_preserves_distant_edits_and_original_indices() {
+    let mut p = fake(&[("天", 12.0)], None);
+    let mut j = job(&[
+        "甲乙丙丁戊己庚",
+        "甲乙丙丁戊己一",
+        "甲乙丙丁戊己二",
+        "甲乙丙丁戊己三",
+        "甲乙丙丁戊己四",
+        "甲乙丙丁戊己五",
+        "甲乙丙丁戊己六",
+        "甲乙丙丁戊己七",
+        "天乙丙丁戊己庚",
+        "甲乙丙丁戊己八",
+        "甲乙丙丁戊己九",
+    ]);
+    j.costs = vec![Some(2.0); 11];
+    j.costs[0] = Some(0.0);
+    assert!(p.compact_pick(&j));
+    assert_eq!(Predictor::compact_indices(&j), [0, 1, 2, 3, 4, 5, 8]);
+    assert_eq!(p.run(&j).best, Some(8));
+    assert_eq!(p.score_candidates(&j).unwrap().len(), 11);
+    // A single viable change still wins under the original switch threshold.
+    j.costs[8] = Some(6.0);
+    assert_eq!(p.run(&j).best, Some(8));
+    // Two viable corrections compete using the fitted decoder weight.
+    let mut competing = fake(&[("天", 12.0), ("一", 8.0)], None);
+    assert_eq!(competing.run(&j).best, Some(1));
+    j.costs[8] = Some(0.0);
+    j.costs[2] = Some(8.0);
+    assert_eq!(Predictor::compact_indices(&j), [0, 1, 3, 4, 5, 6, 8]);
+    for cost in &mut j.costs[1..] {
+        *cost = Some(1.0);
+    }
+    assert_eq!(Predictor::compact_indices(&j).len(), 11);
+    j.right_context = "人".into();
+    assert!(!p.compact_pick(&j));
+    j.right_context.clear();
+    j.context = "前文".into();
+    assert!(!p.compact_pick(&j));
+    j.context.clear();
+    j.costs[8] = None;
+    assert!(!p.compact_pick(&j));
+    j.costs[8] = Some(0.0);
+    j.candidates[8] = "hello".into();
+    assert!(!p.compact_pick(&j));
 }

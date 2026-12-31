@@ -14,9 +14,12 @@ windows-sys = { version = "0.61", features = ["Win32_System_Threading"] }
 
 [features]
 default = []
-llama = ["dep:llama-cpp-2"]
+llama = ["dep:llama-cpp-2", "dep:libc"]
 vulkan = ["llama", "llama-cpp-2/vulkan"]
 
 [[example]]
 name = "lm_bench"
 required-features = ["llama"]
+
+[target.'cfg(all(target_os = "linux", target_env = "gnu"))'.dependencies]
+libc = { workspace = true, optional = true }

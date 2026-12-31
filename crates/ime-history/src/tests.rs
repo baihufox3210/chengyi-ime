@@ -593,6 +593,28 @@ fn committed_sentences_are_listed_in_order() {
 }
 
 #[test]
+fn repeated_commits_share_text_without_losing_order_or_word_boundaries() {
+    let dir = TempDir::new();
+    let mut r = recorder(&dir);
+    let events = [
+        committed(&["明天", "見面"]),
+        committed(&["再說"]),
+        committed(&["明天見面"]),
+    ];
+    r.committed_sentences().unwrap().for_each(drop);
+    for ev in &events {
+        r.record(ev, true).unwrap();
+    }
+    for mut recorder in [r, recorder(&dir)] {
+        let sentences: Vec<_> = recorder.committed_sentences().unwrap().collect();
+        assert_eq!(sentences, ["明天見面", "再說", "明天見面"]);
+        assert_eq!(sentences[0].as_ptr(), sentences[2].as_ptr());
+        let weights = recorder.word_weights().unwrap();
+        assert_eq!(weights["明天"], weights["明天見面"]);
+    }
+}
+
+#[test]
 fn reverted_corrections_are_counted_by_original_and_correction() {
     let dir = TempDir::new();
     let mut r = recorder(&dir);
@@ -731,6 +753,24 @@ fn forgetting_a_manual_word_removes_it_for_good() {
 }
 
 #[test]
+fn clearing_activity_preserves_only_manual_entries_across_reopen() {
+    let dir = TempDir::new();
+    let mut r = recorder(&dir);
+    r.record(&learn("王小明"), true).unwrap();
+    r.add_word("ㄌㄧˇ ㄏㄨㄚˋ", "李華").unwrap();
+    r.record(&chosen("kate", "甘"), true).unwrap();
+    r.record(&committed(&["甲", "乙"]), true).unwrap();
+    assert_eq!(r.user_words().unwrap().len(), 2);
+    r.clear_activity().unwrap();
+    assert!(r.bigram_boost(1.0).unwrap().is_empty());
+    assert!(!r.word_weights().unwrap().contains_key("甘"));
+    let words = recorder(&dir).user_words().unwrap();
+    assert_eq!(words.len(), 1);
+    assert!(words[0].manual);
+    assert_eq!(words[0].text, "李華");
+}
+
+#[test]
 fn forgetting_all_learned_words_keeps_the_rest_of_the_history() {
     let dir = TempDir::new();
     let mut r = recorder(&dir);
@@ -775,4 +815,146 @@ fn word_added_events_round_trip() {
         text: "王小明".into(),
     };
     assert_eq!(HistoryEvent::decode(&ev.encode(9)), Some((9, ev)));
+}
+
+#[test]
+fn review_forget_phrase_across_segments() {
+    let dir = TempDir::new();
+    let mut r = recorder(&dir);
+    r.record(&learn("明天見面"), true).unwrap();
+    r.record(&committed(&["明天", "見面"]), true).unwrap();
+    r.forget_word("明天見面").unwrap();
+    assert!(
+        !recorder(&dir)
+            .sentences()
+            .unwrap()
+            .contains(&"明天見面".to_owned())
+    );
+}
+
+#[test]
+fn review_compaction_keeps_counts_consistent() {
+    let dir = TempDir::new();
+    let mut store = open(&dir);
+    store.set_size_limit(MIN_FILE_BYTES);
+    let mut r = Recorder::new(PrivacyPolicy::default(), Box::new(store));
+    assert!(r.sentences().unwrap().is_empty());
+    for _ in 0..50 {
+        r.record(&committed(&["明天", "見面"]), true).unwrap();
+    }
+    assert_eq!(
+        r.sentences().unwrap().len(),
+        recorder(&dir).sentences().unwrap().len()
+    );
+}
+
+#[test]
+fn review_append_preserves_complete_final_record_without_newline() {
+    let dir = TempDir::new();
+    let store = filled(&dir, &["甲"]);
+    drop(store);
+    let mut bytes = fs::read(dir.file()).unwrap();
+    assert_eq!(bytes.pop(), Some(b'\n'));
+    fs::write(dir.file(), bytes).unwrap();
+    let mut store = open(&dir);
+    store.prune(180).unwrap();
+    assert_eq!(store.verify().unwrap().records, 1);
+    store.append(&chosen("kate", "乙")).unwrap();
+    assert_eq!(kinds(&store), [chosen("kate", "甲"), chosen("kate", "乙")]);
+}
+
+#[test]
+fn startup_reports_damage_before_pruning_and_counts_only_current_events() {
+    let dir = TempDir::new();
+    open(&dir)
+        .rewrite(vec![
+            (0, committed(&["過期"])),
+            (now(), committed(&["保留"])),
+        ])
+        .unwrap();
+    let mut lines = dir.lines();
+    lines.push("incomplete".into());
+    dir.write_lines(&lines);
+    let (mut r, original) =
+        FileStore::open_recorder(dir.file(), &KEY, PrivacyPolicy::default()).unwrap();
+    assert_eq!(original.corrupted, 1);
+    assert_eq!(r.sentences().unwrap(), ["保留"]);
+    assert_eq!(r.sentences().unwrap(), recorder(&dir).sentences().unwrap());
+    assert!(r.verify().unwrap().is_intact());
+}
+
+#[test]
+fn forgetting_overlapping_phrases_also_removes_reverted_corrections() {
+    let dir = TempDir::new();
+    let mut r = recorder(&dir);
+    r.record(&committed(&["甲", "哈", "哈", "哈", "乙"]), true)
+        .unwrap();
+    for (from, to) in [("哈哈", "呵呵"), ("嘻嘻", "哈哈")] {
+        r.record(
+            &HistoryEvent::AutoCorrectionReverted {
+                program: "test".into(),
+                from: from.into(),
+                to: to.into(),
+            },
+            true,
+        )
+        .unwrap();
+    }
+    r.forget_word("哈哈").unwrap();
+    let mut reopened = recorder(&dir);
+    assert_eq!(reopened.sentences().unwrap(), ["甲", "乙"]);
+    assert!(reopened.reverted_corrections().unwrap().is_empty());
+}
+
+#[test]
+fn replay_identity_tracks_rewrites_but_not_appends() {
+    let dir = TempDir::new();
+    let mut store = open(&dir);
+    let (id, events) = store.events_with_id().unwrap();
+    assert_eq!(id.len(), 64);
+    assert!(id.bytes().all(|b| b.is_ascii_hexdigit()));
+    assert!(events.is_empty());
+    store.append(&chosen("kate", "敢")).unwrap();
+    let (after_append, events) = store.events_with_id().unwrap();
+    assert_eq!(id, after_append);
+    assert_eq!(events, store.events().unwrap());
+    store.rewrite(events).unwrap();
+    assert_ne!(id, store.events_with_id().unwrap().0);
+}
+
+#[test]
+fn oversized_forget_keeps_the_original_records_readable() {
+    let dir = TempDir::new();
+    let mut store = open(&dir);
+    store.set_size_limit(MIN_FILE_BYTES);
+    let mut rec = Recorder::new(PrivacyPolicy::default(), Box::new(store));
+    for _ in 0..18 {
+        rec.record(&committed(&["甲", "乙", "丙"]), true).unwrap();
+    }
+    let before = dir.lines();
+    assert_eq!(
+        rec.forget_word("乙").unwrap_err().kind(),
+        io::ErrorKind::FileTooLarge
+    );
+    assert_eq!(dir.lines(), before);
+    assert_eq!(rec.verify().unwrap().records, 18);
+}
+
+#[test]
+fn oversized_append_does_not_break_future_appends() {
+    let dir = TempDir::new();
+    let mut store = open(&dir);
+    store.set_size_limit(MIN_FILE_BYTES);
+    store.append(&chosen("kate", "甲")).unwrap();
+    let before = dir.lines();
+    assert_eq!(
+        store
+            .append(&chosen("kate", &"乙".repeat(2000)))
+            .unwrap_err()
+            .kind(),
+        io::ErrorKind::FileTooLarge
+    );
+    assert_eq!(dir.lines(), before);
+    store.append(&chosen("kate", "丙")).unwrap();
+    assert_eq!(store.verify().unwrap().records, 2);
 }

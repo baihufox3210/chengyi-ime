@@ -2,7 +2,7 @@
 """把維基百科、維基新聞、網路文字（C4 zh-TW）與技術文件整理成「一行一段」的語料。
 
 每個子指令讀一種來源，寫出兩個檔：<out>/<名稱>.txt（訓練用）與 <out>/<名稱>.heldout.txt
-（每 HELDOUT_EVERY 篇留一篇，不參與統計，只拿來評估）。簡體一律用 OpenCC s2twp 轉成臺灣用字與詞彙。
+（每約 HELDOUT_EVERY 篇或段落留一筆，不參與統計，只拿來評估）。簡體一律用 OpenCC s2twp 轉成臺灣用字與詞彙。
 
   build_corpus.py wiki  --out 資料夾 --name 名稱 dump.xml.bz2...
   build_corpus.py c4    --out 資料夾 --name 名稱 train-00000.parquet...
@@ -11,6 +11,8 @@
 
 需要 opencc（wiki、md、po）與 pyarrow（c4）。授權依來源而定，只用來統計次數，不隨專案散布。
 """
+
+from __future__ import annotations
 
 import argparse
 import bz2
@@ -21,10 +23,10 @@ import re
 import sys
 import xml.etree.ElementTree as ET
 from collections.abc import Iterator
-from typing import cast
+from typing import TYPE_CHECKING, cast
 
-import opencc
-import pyarrow.parquet as pq
+if TYPE_CHECKING:
+    import opencc
 
 HELDOUT_EVERY = 50
 MIN_PARAGRAPH = 12
@@ -38,6 +40,8 @@ _converter: opencc.OpenCC | None = None
 def convert(text: str) -> str:
     global _converter
     if _converter is None:
+        import opencc
+
         _converter = opencc.OpenCC("s2twp")
     return _converter.convert(text)
 
@@ -159,6 +163,8 @@ def work_wiki(path: str) -> Split:
 def work_c4(path: str) -> Split:
     train: list[str] = []
     held: list[str] = []
+    import pyarrow.parquet as pq
+
     pf = pq.ParquetFile(path)
     names = pf.schema_arrow.names
     key = "url" if "url" in names else "title"
@@ -243,7 +249,7 @@ def work_md(path: str) -> Split:
         line = line.strip().lstrip(">-* ").strip()
         line = convert(line)
         if keep(line):
-            (held if heldout(path + line[:20]) else train).append(line)
+            (held if heldout(line) else train).append(line)
     return train, held
 
 
@@ -285,23 +291,29 @@ def main() -> None:
         files = walk(a.inputs, ".md", a.prefix)
     work = {"wiki": work_wiki, "c4": work_c4, "po": work_po, "md": work_md}[a.kind]
     os.makedirs(a.out, exist_ok=True)
-    seen: set[str] = set()
-    n_train = n_held = 0
-    with (
-        open(os.path.join(a.out, a.name + ".txt"), "w", encoding="utf-8") as ft,
-        open(os.path.join(a.out, a.name + ".heldout.txt"), "w", encoding="utf-8") as fh,
-        multiprocessing.Pool(a.jobs) as pool,
-    ):
-        for train, held in pool.imap_unordered(work, files, chunksize=1):
-            for p in train:
-                if p not in seen:
-                    seen.add(p)
-                    _ = ft.write(p + "\n")
-                    n_train += 1
-            for p in held:
-                _ = fh.write(p + "\n")
-                n_held += 1
-            print(f"{n_train} 段訓練、{n_held} 段留存", file=sys.stderr)
+    with multiprocessing.Pool(a.jobs) as pool:
+        train, held = merge_splits(pool.imap_unordered(work, files, chunksize=1))
+    for suffix, paragraphs in ((".txt", train), (".heldout.txt", held)):
+        path = os.path.join(a.out, a.name + suffix)
+        with open(path, "w", encoding="utf-8") as out:
+            for paragraph in paragraphs:
+                _ = out.write(paragraph + "\n")
+
+
+def merge_splits(batches: Iterator[Split]) -> tuple[dict[str, None], dict[str, None]]:
+    # Keep the same paragraph keys used for deduplication until every worker has
+    # returned. A held-out paragraph always wins, even when it arrives last.
+    train: dict[str, None] = {}
+    held: dict[str, None] = {}
+    for training, reserved in batches:
+        for p in reserved:
+            train.pop(p, None)
+            held[p] = None
+        for p in training:
+            if p not in held:
+                train[p] = None
+        print(f"{len(train)} 段訓練、{len(held)} 段留存", file=sys.stderr)
+    return train, held
 
 
 if __name__ == "__main__":

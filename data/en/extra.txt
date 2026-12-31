@@ -2,6 +2,8 @@
 # 每個區段以 [名稱] 開頭；# 開頭為註解，空行會略過。
 #   [contractions] 常用縮寫，頻率至少為 BOOST
 #   [tech]         開發用字，頻率至少為 BOOST
+#   [names]        品牌、網站與軟體名稱，頻率至少為 BOOST
+#   [life]         生活與辦公常用縮寫，頻率至少為 BOOST
 #   [two_letter]   保留原頻率的雙字母字；其餘雙字母字（多為人名、縮寫）頻率降為 1
 
 [contractions]
@@ -12,11 +14,37 @@ they'd they'll they're they've wasn't we'd we'll we're we've weren't what's
 where's who'd who'll who's won't wouldn't you'd you'll you're you've
 
 [tech]
-api app async auth backend bash bug cargo cli commit config cpu css debug deploy
-docker fcitx frontend gcc git github gitlab gpu html http https ime json kubectl
-linux llm localhost log merge npm pr python repo rust sql ssh sudo token ui url
-vim wayland yaml
+ajax android angular api app archlinux async auth await backend bash bug btrfs
+cargo cli clippy codebase commit config cors cpu cron css ctrl daemon debug
+debugger deploy devops diff django docker dockerfile emacs endpoint env excel
+fcitx flask frontend gcc git github gitlab gpu graphql grpc hdd hdmi html http
+https ide ime ios java javascript jenkins json jwt kernel kpi kubectl kubernetes
+laravel linter linux llm localhost log login logout markdown merge metadata
+middleware mongodb mysql namespace neovim nginx nlp node npm nuxt oauth okr
+pacman plugin plugins podman postgres postgresql pr protobuf pytorch python
+react readme rebase redis redux refactor regex repo roadmap roi rollback rust
+schema scrum sdk seo signup sprint sql sqlite ssd ssh stderr stdin stdout sudo
+svelte systemd tailwind tensorflow terraform tmux token toml typescript ubuntu
+ui unicode url vim vite vscode vue wayland webhook webpack websocket wordpress
+xml yaml zsh
 
 [two_letter]
 ah am an as at be by do eh go ha he hi hm if in is it me mr ms my no of oh ok on
 or ow so to uh um up us we ya ye yo
+
+[names]
+acer agoda airbnb airpods asus bilibili canva chatgpt claude clubhouse costco
+coupang dcard dell discord eslite facebook familymart figma firefox foodpanda
+garmin gemini gmail gogoro google hotmail icash ikea instagram iphone ipad jira
+kkbox kkday klook lalamove lenovo linepay linkedin logitech macbook mastodon
+mediatek momo netflix notion nvidia okinawa openai panasonic paypal pchome pixiv
+pixnet playstation pokemon ptt qualcomm radeon razer ryzen seveneleven shopee
+sogo spotify starbucks steam switch telegram tesla threads tiktok trello trivago
+tsmc uber ubereats ubike uniqlo whatsapp wikipedia windows youtube youtuber
+youbike zoom
+
+[life]
+app apps ceo cto cpr dna emoji esc faq gif gps hashtag jpeg jpg ktv lcd led logo
+meme menu mrt mvp offline online oled partner pdf pdfs png podcast ppt pptx
+qrcode reels sale selfie spa sop sos stem toefl toeic usb vip vlog vlogger vpn
+wifi xlsx docx csv zip

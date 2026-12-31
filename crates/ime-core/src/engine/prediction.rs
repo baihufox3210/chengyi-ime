@@ -1,0 +1,583 @@
+use super::*;
+
+const EN_LLM_VARIANTS: usize = 6;
+const LLM_TOKEN_BUDGET: usize = 64;
+const EN_VARIANTS_PER_WORD: usize = 3;
+const REVERTS_TO_BLOCK: u32 = 2;
+const WORD_KEYS_PER_SYLLABLE: f32 = 3.0;
+const WORD_ATTENTION: f32 = 0.5;
+const WORD_TAIL_SEGMENTS: usize = 3;
+
+pub struct LlmPreparation {
+    request: LlmRequest,
+    current: Weak<()>,
+    state: CtxState,
+    lex: Arc<dyn Lexicon>,
+    en: Arc<EnglishLexicon>,
+    max_candidates: usize,
+    completion: Option<f32>,
+}
+
+pub struct PreparedLlm {
+    job: LlmJob,
+    alts: Vec<Option<Vec<WordEdit>>>,
+    current: Weak<()>,
+}
+
+impl LlmPreparation {
+    pub fn prepare(self) -> PreparedLlm {
+        self.build(false)
+            .expect("uncancelled candidate preparation")
+    }
+
+    /// Prepare on a background thread until the engine invalidates this snapshot.
+    pub fn prepare_if_current(self) -> Option<PreparedLlm> {
+        self.build(true)
+    }
+
+    fn build(mut self, cancellable: bool) -> Option<PreparedLlm> {
+        let stale = || cancellable && self.current.strong_count() == 0;
+        if stale() {
+            return None;
+        }
+        let recent = Arc::clone(&self.state.recent);
+        let lex = recent.over_with_pronoun(&*self.lex, self.state.pronoun_hint);
+        let mut job = Engine::make_job(
+            self.request.ctx,
+            &mut self.state,
+            &lex,
+            &self.en,
+            self.max_candidates,
+            &stale,
+        )?;
+        job.want_prediction = self.request.prediction && job.want_prediction;
+        if job.want_prediction
+            && let Some(min) = self.completion
+        {
+            job.completion = Engine::word_completion(&self.state, &*self.lex, min);
+        }
+        if stale() {
+            return None;
+        }
+        Some(PreparedLlm {
+            job,
+            alts: self.state.job_alts,
+            current: self.current,
+        })
+    }
+}
+
+impl Engine {
+    pub(super) fn refresh(&mut self, ctx: CtxId, recompute: bool) -> Vec<Action> {
+        let s = self.ctxs.get_mut(&ctx).unwrap();
+        s.invalidate_prediction(self.tick);
+        if recompute {
+            Self::recompute(s, &*self.keymap, &*self.lex, &self.en, &self.cfg.costs);
+        }
+        if s.record() && !s.raw.is_empty() && s.cand.is_none() {
+            let wants_prediction = Self::wants_prediction(s);
+            if wants_prediction && self.cfg.ghost_chars > 0 {
+                let history = self.cfg.enable_llm.then_some(&*self.phrases);
+                s.ghost =
+                    Self::phrase_prediction(s, &self.plugin_phrases, history, self.cfg.ghost_chars);
+                s.local_ghost = s.ghost.is_some();
+                s.ghost_breaks.clear();
+            }
+            if self.cfg.enable_llm {
+                self.effects.push(Effect::PrepareLlm(LlmRequest {
+                    ctx,
+                    generation: s.generation,
+                    prediction: wants_prediction && s.ghost.is_none(),
+                    completion: true,
+                    completed_right: wants_prediction
+                        && self.cfg.max_llm_candidates > 1
+                        && !s.context.right().is_empty(),
+                }));
+            }
+        }
+        self.render(ctx)
+    }
+
+    fn phrase_prediction(
+        s: &CtxState,
+        plugins: &PhraseBook,
+        history: Option<&PhraseBook>,
+        limit: usize,
+    ) -> Option<String> {
+        let history = history.filter(|book| !book.is_empty());
+        if plugins.is_empty() && history.is_none() {
+            return None;
+        }
+        let typed = format!("{}{}", s.context.text(), s.text());
+        plugins
+            .predict_authored(&typed, limit)
+            .or_else(|| history?.predict_limited(&typed, limit))
+    }
+
+    fn can_apply_llm(enabled: bool, s: &CtxState, generation: u64) -> bool {
+        enabled && generation == s.generation && s.record() && !s.raw.is_empty() && s.cand.is_none()
+    }
+
+    pub fn snapshot_llm(&self, request: LlmRequest) -> Option<LlmPreparation> {
+        let s = self.ctxs.get(&request.ctx)?;
+        if !Self::can_apply_llm(self.cfg.enable_llm, s, request.generation) {
+            return None;
+        }
+        let mut decoder = Decoder::new(s.decoder.config().clone());
+        decoder.set_lead(s.decoder.lead());
+        Some(LlmPreparation {
+            // Preserve the completed-input debounce even when ghosts are disabled.
+            request: LlmRequest {
+                prediction: request.prediction && self.cfg.ghost_chars > 0,
+                ..request
+            },
+            current: s.preparation_token(),
+            state: CtxState {
+                raw: s.raw.clone(),
+                cursor: s.cursor,
+                spans: s.spans.clone(),
+                overrides: s.overrides.clone(),
+                picks: s.picks.clone(),
+                segments: s.segments.clone(),
+                agreements: s.agreements.clone(),
+                generation: s.generation,
+                context: s.context.clone(),
+                pronoun_hint: s.pronoun_hint,
+                recent: Arc::clone(&s.recent),
+                decoder,
+                ..CtxState::default()
+            },
+            lex: Arc::clone(&self.lex),
+            en: Arc::clone(&self.en),
+            max_candidates: self.cfg.max_llm_candidates,
+            completion: self.cfg.word_completion.filter(|_| request.completion),
+        })
+    }
+
+    pub fn install_llm(&mut self, prepared: PreparedLlm) -> Option<LlmJob> {
+        let s = self.ctxs.get_mut(&prepared.job.ctx)?;
+        if prepared.current.strong_count() == 0
+            || !Self::can_apply_llm(self.cfg.enable_llm, s, prepared.job.generation)
+        {
+            return None;
+        }
+        s.job_alts = prepared.alts;
+        Some(prepared.job)
+    }
+
+    fn word_completion(s: &CtxState, lex: &dyn Lexicon, min_conf: f32) -> Option<CompletionHint> {
+        if !s.at_end() {
+            return None;
+        }
+        (1..=WORD_TAIL_SEGMENTS.min(s.segments.len()))
+            .filter_map(|k| {
+                let tail = &s.segments[s.segments.len() - k..];
+                if tail.iter().any(|g| g.kind != SegKind::Zh) {
+                    return None;
+                }
+                let syls: Vec<_> = tail
+                    .iter()
+                    .flat_map(|g| g.syllables.iter().copied())
+                    .collect();
+                let shown: String = tail.iter().map(|g| s.seg_text(g)).collect();
+                if syls.is_empty() || shown.chars().count() != syls.len() {
+                    return None;
+                }
+                let before: String = s.context.text().to_string()
+                    + &s.segments[..s.segments.len() - k]
+                        .iter()
+                        .map(|g| s.seg_text(g))
+                        .collect::<String>();
+                let best = lex
+                    .completions(&syls, &before, 8)
+                    .into_iter()
+                    .find(|c| c.text.starts_with(&shown))?;
+                let saved = best.extra as f32 * WORD_KEYS_PER_SYLLABLE - 1.0;
+                (best.conf >= min_conf && best.conf * saved > WORD_ATTENTION).then(|| {
+                    (
+                        best.conf,
+                        best.text.chars().skip(syls.len()).collect::<String>(),
+                    )
+                })
+            })
+            .max_by(|a, b| a.0.total_cmp(&b.0))
+            .map(|(conf, rest)| CompletionHint { rest, conf })
+    }
+
+    fn is_han(c: char) -> bool {
+        matches!(c, '\u{3400}'..='\u{9fff}' | '\u{f900}'..='\u{faff}')
+    }
+
+    fn wants_prediction(s: &CtxState) -> bool {
+        s.at_end()
+            && s.segments.last().is_some_and(|g| {
+                !g.pending && s.seg_text(g).chars().last().is_some_and(Self::is_han)
+            })
+    }
+
+    fn word_diffs<'a>(s: &CtxState, alts: &'a [WordEdit]) -> Vec<&'a WordEdit> {
+        alts.iter()
+            .filter(|(r, t)| !s.segments.iter().any(|g| g.raw == *r && g.text == *t))
+            .filter(|(r, _)| {
+                !s.overrides
+                    .iter()
+                    .any(|(&(b, e), o)| o.locked && overlaps(&(b..e), r))
+            })
+            .collect()
+    }
+
+    fn diff_units(s: &CtxState, diffs: &[&WordEdit]) -> (Vec<usize>, usize) {
+        // A decoder path and the displayed segments are both ordered and disjoint
+        // within each list. Adjacent edits are linked iff one segment spans both.
+        debug_assert!(diffs.windows(2).all(|w| w[0].0.end <= w[1].0.start));
+        let mut units = Vec::with_capacity(diffs.len());
+        let mut segments = s.segments.as_slice();
+        let mut prev_end = 0;
+        let mut count = 0;
+        for (range, _) in diffs {
+            while segments.first().is_some_and(|g| g.raw.end < prev_end) {
+                segments = &segments[1..];
+            }
+            let linked = segments
+                .first()
+                .is_some_and(|g| g.raw.start < prev_end && range.start < g.raw.end);
+            if !linked {
+                count += 1;
+            }
+            units.push(count - 1);
+            prev_end = range.end;
+        }
+        (units, count)
+    }
+
+    fn apply_diffs(
+        s: &CtxState,
+        parts: &[Cow<'_, str>],
+        diffs: &[&WordEdit],
+        units: &[usize],
+        reverted: Option<usize>,
+    ) -> String {
+        let mut out = String::new();
+        let mut first = 0;
+        for (g, part) in s.segments.iter().zip(parts) {
+            while first < diffs.len() && diffs[first].0.end <= g.raw.start {
+                first += 1;
+            }
+            let mut replaced = false;
+            for i in first..diffs.len() {
+                let (range, text) = diffs[i];
+                if range.start >= g.raw.end {
+                    break;
+                }
+                if Some(units[i]) == reverted {
+                    continue;
+                }
+                replaced = true;
+                // Later segments covered by the same edit contribute no text.
+                if range.start >= g.raw.start {
+                    out.push_str(text);
+                }
+            }
+            if !replaced {
+                out.push_str(part);
+            }
+        }
+        out
+    }
+
+    fn split_variants(
+        s: &CtxState,
+        parts: &[Cow<'_, str>],
+        diffs: &[&WordEdit],
+        full: &str,
+    ) -> Vec<String> {
+        if diffs.len() < 2 {
+            return Vec::new();
+        }
+        let (units, count) = Self::diff_units(s, diffs);
+        if count < 2 || Self::apply_diffs(s, parts, diffs, &units, None) != full {
+            return Vec::new();
+        }
+        (0..count)
+            .map(|u| Self::apply_diffs(s, parts, diffs, &units, Some(u)))
+            .collect()
+    }
+
+    fn make_job(
+        ctx: CtxId,
+        s: &mut CtxState,
+        lex: &dyn Lexicon,
+        en: &EnglishLexicon,
+        max: usize,
+        stale: &dyn Fn() -> bool,
+    ) -> Option<LlmJob> {
+        let parts: Vec<_> = s.segments.iter().map(|g| s.seg_text(g)).collect();
+        let mut candidates = vec![parts.concat()];
+        let mut costs = vec![None];
+        let mut job_alts = vec![None];
+        let mut splits = vec![Vec::new()];
+        if max > 1 {
+            costs[0] = Some(0.0);
+            let mut spent = 0;
+            for e in window_edits(s, lex, &candidates[0], &parts, stale)? {
+                if candidates.len() >= max {
+                    break;
+                }
+                if stale() {
+                    return None;
+                }
+                let shared = e
+                    .text
+                    .chars()
+                    .zip(candidates[0].chars())
+                    .take_while(|(a, b)| a == b)
+                    .count();
+                let cost = e.text.chars().count() - shared;
+                if spent + cost > LLM_TOKEN_BUDGET {
+                    continue;
+                }
+                spent += cost;
+                splits.push(Self::split_variants(
+                    s,
+                    &parts,
+                    &Self::word_diffs(s, &e.alts),
+                    &e.text,
+                ));
+                candidates.push(e.text);
+                costs.push(Some(e.delta));
+                job_alts.push(Some(e.alts));
+            }
+            let mut added = 0;
+            'words: for (i, g) in s.segments.iter().enumerate().rev() {
+                if candidates.len() >= max {
+                    break;
+                }
+                if stale() {
+                    return None;
+                }
+                let word = !g.text.is_empty()
+                    && g.text.chars().all(|c| c.is_ascii_alphabetic() || c == '\'');
+                if g.kind != SegKind::En
+                    || !word
+                    || g.locked
+                    || g.auto_corrected
+                    || g.raw.end >= s.raw.len()
+                {
+                    continue;
+                }
+                for alt in english::contextual(&g.text, en, EN_VARIANTS_PER_WORD) {
+                    let text: String = parts[..i]
+                        .iter()
+                        .map(Cow::as_ref)
+                        .chain(std::iter::once(alt.as_str()))
+                        .chain(parts[i + 1..].iter().map(Cow::as_ref))
+                        .collect();
+                    if candidates.contains(&text) {
+                        continue;
+                    }
+                    candidates.push(text);
+                    costs.push(None);
+                    splits.push(Vec::new());
+                    job_alts.push(Some(vec![(g.raw.clone(), alt)]));
+                    added += 1;
+                    if added >= EN_LLM_VARIANTS || candidates.len() >= max {
+                        break 'words;
+                    }
+                }
+            }
+        }
+        s.job_alts = job_alts;
+        let pending = s.segments.iter().rev().take_while(|g| g.pending).count();
+        let typing = parts[parts.len() - pending..].concat();
+        if !typing.is_empty() {
+            for c in candidates.iter_mut().chain(splits.iter_mut().flatten()) {
+                if let Some(head) = c.strip_suffix(typing.as_str()) {
+                    c.truncate(head.len());
+                }
+            }
+        }
+
+        Some(LlmJob {
+            ctx,
+            generation: s.generation,
+            context: s.context.text().to_string(),
+            // A pending keystroke lies between the scored text and the suffix.
+            right_context: if typing.is_empty() && candidates.len() > 1 {
+                s.context.right().to_owned()
+            } else {
+                String::new()
+            },
+            candidates,
+            costs,
+            splits,
+            want_prediction: Self::wants_prediction(s),
+            completion: None,
+        })
+    }
+
+    fn selected_edits(s: &CtxState, chosen: &[WordEdit], keep: &[bool]) -> Vec<WordEdit> {
+        let diffs = Self::word_diffs(s, chosen);
+        if !keep.is_empty() {
+            let (units, count) = Self::diff_units(s, &diffs);
+            if keep.len() == count {
+                return diffs
+                    .into_iter()
+                    .zip(units)
+                    .filter_map(|(edit, unit)| keep[unit].then_some(edit))
+                    .cloned()
+                    .collect();
+            }
+        }
+        diffs.into_iter().cloned().collect()
+    }
+
+    pub fn apply_llm(&mut self, res: LlmResult) -> Option<Vec<Action>> {
+        let s = self.ctxs.get_mut(&res.ctx)?;
+        if !Self::can_apply_llm(self.cfg.enable_llm, s, res.generation) {
+            return None;
+        }
+        let mut changed = false;
+        let mut edited = false;
+        if let Some(chosen) = res
+            .best
+            .filter(|&b| b > 0)
+            .and_then(|b| s.job_alts.get(b)?.as_deref())
+        {
+            let diffs = Self::selected_edits(s, chosen, &res.keep);
+            let original: Vec<(Range<usize>, String)> = s
+                .segments
+                .iter()
+                .filter(|g| diffs.iter().any(|(r, _)| overlaps(&g.raw, r)))
+                .map(|g| (g.raw.clone(), g.text.clone()))
+                .collect();
+            if !self.reverted.is_empty() {
+                let before: String = original.iter().map(|(_, t)| t.as_str()).collect();
+                let after: String = diffs.iter().map(|(_, t)| t.as_str()).collect();
+                if self
+                    .reverted
+                    .get(&(before, after))
+                    .is_some_and(|&n| n >= REVERTS_TO_BLOCK)
+                {
+                    s.generation += 1;
+                    s.job_alts.clear();
+                    return None;
+                }
+            }
+            if !diffs.is_empty() {
+                let mut added = Vec::with_capacity(diffs.len());
+                for (r, text) in diffs {
+                    s.clear_overlapping(&r, true);
+                    s.overrides.insert(
+                        (r.start, r.end),
+                        Override {
+                            text,
+                            locked: false,
+                            auto: true,
+                        },
+                    );
+                    added.push(r);
+                }
+                let mut edit = AutoEdit { added, original };
+                if s.refined > 0
+                    && let Some(prev) = s.last_auto.take()
+                {
+                    edit.original
+                        .retain(|(r, _)| !prev.added.iter().any(|a| overlaps(a, r)));
+                    edit.original.extend(prev.original);
+                    edit.original.sort_by_key(|(r, _)| r.start);
+                    edit.added.extend(prev.added);
+                    edit.added.sort_by_key(|r| r.start);
+                    edit.added.dedup();
+                }
+                s.last_auto = Some(edit);
+                changed = true;
+                edited = true;
+            }
+        }
+        if edited {
+            Self::recompute(s, &*self.keymap, &*self.lex, &self.en, &self.cfg.costs);
+            s.ghost = if self.cfg.ghost_chars > 0 && Self::wants_prediction(s) {
+                Self::phrase_prediction(
+                    s,
+                    &self.plugin_phrases,
+                    Some(&self.phrases),
+                    self.cfg.ghost_chars,
+                )
+            } else {
+                None
+            };
+            s.ghost_breaks.clear();
+            s.local_ghost = s.ghost.is_some();
+        }
+        // The worker may deliver the correction and continuation separately.
+        if self.cfg.ghost_chars > 0
+            && !s.local_ghost
+            && s.at_end()
+            && let Some(mut ghost) = res.ghost
+        {
+            let original_len = ghost.len();
+            ghost.retain(|c| !c.is_control());
+            if !ghost.is_empty() {
+                s.ghost_breaks = if ghost.len() == original_len {
+                    res.ghost_breaks
+                } else {
+                    Vec::new()
+                };
+                s.ghost = Some(ghost);
+                changed = true;
+            }
+        }
+        if !changed {
+            return None;
+        }
+        if edited && s.refined < REFINE_ROUNDS {
+            s.job_alts.clear();
+            s.refined += 1;
+            self.effects.push(Effect::PrepareLlm(LlmRequest {
+                ctx: res.ctx,
+                generation: s.generation,
+                prediction: !s.local_ghost,
+                completion: false,
+                completed_right: false,
+            }));
+        }
+        Some(self.render(res.ctx))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn edits_linked_across_word_boundaries_revert_together() {
+        let mut state = CtxState::default();
+        for start in [0, 2, 4, 6] {
+            state.segments.push(Segment {
+                raw: start..start + 2,
+                kind: SegKind::Zh,
+                text: String::new(),
+                syllables: vec![],
+                alternatives: vec![],
+                locked: false,
+                pending: false,
+                auto_corrected: false,
+            });
+        }
+        let parts = ["甲乙", "丙丁", "戊己", "庚辛"].map(Cow::Borrowed);
+        let edits: [WordEdit; 4] = [
+            (0..1, "A".into()),
+            (1..5, "B".into()),
+            (5..6, "C".into()),
+            (6..8, "D".into()),
+        ];
+        let diffs = edits.each_ref();
+        let (units, count) = Engine::diff_units(&state, &diffs);
+        assert_eq!(count, 2);
+        assert_eq!(units, [0, 0, 0, 1]);
+        assert_eq!(
+            Engine::split_variants(&state, &parts, &diffs, "ABCD"),
+            ["甲乙丙丁戊己D", "ABC庚辛"]
+        );
+    }
+}

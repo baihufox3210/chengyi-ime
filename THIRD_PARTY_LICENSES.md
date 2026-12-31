@@ -12,8 +12,9 @@ Last reviewed: 2026-12-15.
 | [Concised Mandarin Chinese Dictionary](https://dict.concised.moe.edu.tw/) | CC BY-ND 3.0 Taiwan | Original workbook archive and usage notice in `moe/` | Credit the Ministry of Education and keep the original notice and version |
 | [chengyi-di](https://huggingface.co/baihufox/chengyi-di) model | CC-BY-NC-SA-4.0 | Data file `model.gguf`, downloaded at install time | Non-commercial use only; credit and share alike |
 | Self-built statistics (`scripts/build_stats.sh --ptt`) | LGPL-2.1-or-later lexicon, with MIT, CC-BY-4.0 and Apache-2.0 inputs, see below | Data files `lexicon.tsv` and `bigram.bin` (converted from `bigram.tsv`), downloaded at build time from the release `data-stats-66d527b` | Keep the libchewing-data notice; credit McBopomofo, libchewing-data chewing_v4 and the Gossiping-Chinese-Corpus |
+| [Faker](https://github.com/joke2k/faker) `zh_TW` name lists | MIT | Part of `data/zh/names.tsv`, whose names end up in `lexicon.bin` and `bigram.bin` | Include the MIT notice below |
 | [llama.cpp](https://github.com/ggml-org/llama.cpp) | MIT | Statically linked into the daemon (`llama` feature) | Include the MIT notice |
-| Rust crates (151) | Permissive, see below | Statically linked into every binary | Include each crate's notice |
+| Rust crates (77) | Permissive, see below | Statically linked into every binary | Include each crate's notice |
 | Qt 6 | LGPL-3.0 or commercial | Dynamically linked by `chengyi-ime-manager` | Link dynamically; allow relinking |
 | fcitx5 | LGPL-2.1-or-later | Loaded as a plugin host by `shells/fcitx5` | None beyond normal use |
 
@@ -45,13 +46,40 @@ The data and model files are installed under `~/.local/share/chengyi-ime/` or `/
 ### Self-built statistics
 
 - **Built by**: `scripts/build_stats.sh` and `scripts/build_stats.py`, which write `lexicon.tsv` and `bigram.tsv`. The files are not committed. The output of `--ptt` is published as `lexicon-0e8a910.tsv` and `bigram-66d527b.tsv` in the GitHub release `data-stats-66d527b`, which the PKGBUILD downloads, checks by SHA-256 and installs, with the reading weights in `data/zh/reading-adjust.tsv` appended, as `/usr/share/chengyi-ime/lexicon.tsv` and, converted losslessly by `ime-cli compile-bigram`, `/usr/share/chengyi-ime/bigram.bin`. They hold only word frequencies and word-pair numbers, no corpus text.
-- **McBopomofo**: `Source/Data/phrase.occ` and `Source/Data/BPMFMappings.txt` from [openvanilla/McBopomofo](https://github.com/openvanilla/McBopomofo), pinned to commit `34fad82` and checked by SHA-256. MIT License, Copyright (c) 2011-2026 Mengjuei Hsieh et al. Used for word frequencies and for words the libchewing lexicon lacks. `Source/Data/heterophony1.list` to `heterophony3.list` from the same commit (also SHA-256 checked) set a floor for the minor readings of polyphonic characters.
+- **McBopomofo**: `Source/Data/phrase.occ` and `Source/Data/BPMFMappings.txt` from [openvanilla/McBopomofo](https://github.com/openvanilla/McBopomofo), pinned to commit `34fad82` and checked by SHA-256. MIT License, Copyright (c) 2011-2026 Mengjuei Hsieh et al. Used for word frequencies and for words the libchewing lexicon lacks.
 - **OpenCC** (only for `data/zh/simplified-only.txt`): `STCharacters.txt`, `TSCharacters.txt` and `TWVariants.txt` from [BYVoid/OpenCC](https://github.com/BYVoid/OpenCC) commit `d2d21fd`, Apache License 2.0, Copyright (c) Carbo Kuo and contributors, together with the `big5` marks in McBopomofo's `BPMFBase.txt`. `scripts/build_simplified_list.py` turns them into the list of simplified-only characters that the lexicon leaves out. Only the list of characters is committed.
-- **libchewing-data chewing_v4**: `dict/chewing_v4/bigram_p50.arpa` from [libchewing-data on Codeberg](https://codeberg.org/chewing/libchewing-data), pinned to commit `e5d726d`. CC BY 4.0, libchewing Core Team. Used for word-pair probabilities. Its SHA-256 is not pinned yet: the script prints the hash it downloaded so it can be filled in. The tables in `data-stats-66d527b` were built where Codeberg could not be reached, from the filtered copy `bigram/chewing-v4.tsv` in the [0c-ime-data](https://github.com/0c-biggo/0c-ime-data) release `bigram-20261019` (SHA-256 `67fc25d67d002bb45421ba725d9f815df829adf521e1274f5248fa52916eecec`), which keeps only the pairs of this same file whose two words are both in 0c's lexicon and is likewise CC BY 4.0, credited to libchewing-data.
+- **libchewing-data chewing_v4**: `dict/chewing_v4/bigram_p50.arpa` from [libchewing-data on Codeberg](https://codeberg.org/chewing/libchewing-data), pinned to commit `e5d726d`. CC BY 4.0, libchewing Core Team. Used for word-pair probabilities. Its SHA-256 is pinned in the script as `ce25ad7e282cfc710f61eea20ba666b3116ffc37de02f92e2df889fbeb811ee5`; `--chewing-v4-sha256` or the environment variable `CHEWING_V4_SHA256` overrides it. The tables in `data-stats-66d527b` were built where Codeberg could not be reached, from the filtered copy `bigram/chewing-v4.tsv` in the [0c-ime-data](https://github.com/0c-biggo/0c-ime-data) release `bigram-20261019` (SHA-256 `67fc25d67d002bb45421ba725d9f815df829adf521e1274f5248fa52916eecec`), which keeps only the pairs of this same file whose two words are both in 0c's lexicon and is likewise CC BY 4.0, credited to libchewing-data.
 - **PTT Gossiping corpus** (only with `--ptt`): `data/Gossiping-QA-Dataset-2_0.csv` from [zake7749/Gossiping-Chinese-Corpus](https://github.com/zake7749/Gossiping-Chinese-Corpus), pinned to commit `65b7e36` and checked by SHA-256. The repository is under the Apache License 2.0 (Kai-Chou Yang); the text itself was written by PTT users. It is downloaded at build time, never committed, never packaged, and only word and word-pair counts end up in the built files. The release `data-stats-66d527b` is built with it, so this notice serves as its citation: Gossiping-Chinese-Corpus, Kai-Chou Yang, DOI 10.34740/DVS/676336, Apache License 2.0.
 - **Corpus**: whatever you pass with `--corpus`; its license decides what the resulting tables may be used for. The bundled `data/zh/corpus/placeholder-generated.txt` was generated for this repository (see its README) and is under the repository's MIT License.
 - **Libchewing lexicon**: words and readings come from the lexicon above (LGPL-2.1-or-later), so the built `lexicon.tsv` keeps that license.
 - **Obligation**: when you ship the built files, credit McBopomofo (MIT notice) and libchewing-data chewing_v4 (CC BY 4.0), and with `--ptt` the Gossiping-Chinese-Corpus (Apache-2.0 notice).
+
+### Common names
+
+- **Source**: the surnames and the first block of given names in `data/zh/names.tsv`, with their population percentages, come from `faker/providers/person/zh_TW` in Faker 40.83.0. Its comments cite the National Name Statistics of June 2023 by the Department of Household Registration, Ministry of the Interior, R.O.C. The original report was not checked.
+- **License**: MIT. The Zhuyin readings and the second block of given names were written for this repository.
+
+```text
+Copyright (c) 2012 Daniele Faraglia
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in
+all copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
+THE SOFTWARE.
+```
 
 ### Older corpus word pairs and frequency corrections (no longer packaged)
 
@@ -84,34 +112,50 @@ The Windows preview bundles the Qt 6.8.3 runtime DLLs and Qt Quick modules. You 
 
 ## Rust crates
 
-All 151 crates.io packages in `Cargo.lock` carry permissive licenses. Where a crate offers a choice, chengyi-ime takes the MIT option.
+All 77 crates.io packages in `Cargo.lock` carry permissive licenses. Where a crate offers a choice, chengyi-ime takes the MIT option.
 
 | License expression | Crates |
 |---|---|
-| `MIT OR Apache-2.0` | 95 |
-| `Apache-2.0 OR MIT` | 28 |
-| `MIT` | 16 |
-| `Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT` | 4 |
+| `MIT OR Apache-2.0` | 47 |
+| `Apache-2.0 OR MIT` | 6 |
+| `MIT` | 6 |
 | `Unlicense OR MIT` | 3 |
+| `BSD-3-Clause` | 2 |
+| `MIT/Apache-2.0` | 2 |
 | `MIT OR Apache-2.0 OR LGPL-2.1-or-later` | 2 |
-| `MIT/Apache-2.0` | 1 |
-| `BSD-3-Clause` | 1 |
+| `Unlicense/MIT` | 2 |
+| `Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT` | 2 |
+| `Zlib OR Apache-2.0 OR MIT` | 1 |
+| `Apache-2.0/MIT` | 1 |
+| `Apache-2.0` | 1 |
+| `ISC` | 1 |
 | `(MIT OR Apache-2.0) AND Unicode-3.0` | 1 |
 
-Two entries are not plain dual licenses:
-
-- `subtle` is BSD-3-Clause. Binary redistribution must reproduce its copyright notice and disclaimer.
+- `bindgen` and `subtle` use BSD-3-Clause.
+- `clang-sys` uses Apache-2.0 and `libloading` uses ISC.
 - `unicode-ident` also includes data under Unicode-3.0, which asks for its notice to be kept.
 
 Regenerate the table after changing dependencies:
 
 ```sh
-cargo metadata --format-version 1 --locked | python3 -I -c "
+cargo metadata --format-version 1 --locked --all-features | python3 -I -c "
 import json, sys, collections
 m = json.load(sys.stdin)
 c = collections.Counter(p['license'] or 'NONE' for p in m['packages'] if p['source'])
 for k, v in c.most_common(): print(v, k)"
 ```
+
+### bytemuck 1.25.2
+
+MIT License
+
+Copyright (c) 2019 Daniel "Lokathor" Gee.
+
+Permission is hereby granted, free of charge, to any person obtaining a copy of this software and associated documentation files (the "Software"), to deal in the Software without restriction, including without limitation the rights to use, copy, modify, merge, publish, distribute, sublicense, and/or sell copies of the Software, and to permit persons to whom the Software is furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice (including the next paragraph) shall be included in all copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 
 ## Verification status
 
@@ -119,6 +163,15 @@ for k, v in c.most_common(): print(v, k)"
 |---|---|
 | libchewing-data | License header of the downloaded `tsi.csv` |
 | FrequencyWords | Repository README via web search |
+| Faker | License file and `zh_TW` provider in the downloaded 40.83.0 wheel |
 | llama.cpp | Repository page via web search |
 | Rust crates | `cargo metadata` on `Cargo.lock` |
 | Qt 6, fcitx5 | Not checked at the source; taken from general knowledge |
+
+## Unicode Emoji data
+
+The emoji list in `data/plugins/emoji/entries.tsv` is derived from the fully qualified
+and component entries in the Unicode Emoji 18.0 test data.
+
+Copyright © 1991–2026 Unicode, Inc. Distributed under the Unicode License V3.
+See [LICENSE-UNICODE.txt](data/plugins/emoji/LICENSE-UNICODE.txt).

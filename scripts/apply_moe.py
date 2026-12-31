@@ -13,6 +13,8 @@ from zipfile import ZipFile
 NS = "{http://schemas.openxmlformats.org/spreadsheetml/2006/main}"
 HAN_WORD = re.compile(r"[\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff]{1,12}")
 SYLLABLE = re.compile(r"(?:˙[ㄅ-ㄩ]{1,3}|[ㄅ-ㄩ]{1,3}[ˉˊˇˋ˙]?)")
+# 「哪」舊時也寫作「那」；現在一律寫「哪」，讀 ㄋㄚˇ 的「那」不收。
+OBSOLETE = {"那": "ㄋㄚˇ"}
 PREFERENCES = Path(__file__).resolve().parent.parent / "data/zh/moe-preferred.tsv"
 
 
@@ -21,6 +23,10 @@ def reading(text):
         syllable.removesuffix("ˉ").removeprefix("˙") + ("˙" if syllable.startswith("˙") else "")
         for syllable in text.split()
     )
+
+
+def obsolete(word, zhuyin):
+    return any(OBSOLETE.get(char) == syllable for char, syllable in zip(word, zhuyin.split()))
 
 
 def moe_readings(archive):
@@ -73,10 +79,12 @@ def main():
         for line in base:
             if line.strip() and not line.lstrip().startswith("#"):
                 word, zhuyin, *freq = line.rstrip("\r\n").split("\t")
+                if obsolete(word, reading(zhuyin)):
+                    continue
                 frequencies[word, reading(zhuyin)] += float(freq[0]) if freq else 1
             sys.stdout.write(line if line.endswith("\n") else line + "\n")
 
-    official = set(moe_readings(args.archive))
+    official = {entry for entry in moe_readings(args.archive) if not obsolete(*entry)}
     if not official:
         raise ValueError("沒有可用的教育部詞目和注音")
     print(f"# 教育部《國語辭典簡編本》{args.version}，https://dict.concised.moe.edu.tw/")
@@ -92,8 +100,6 @@ def main():
         word, zhuyin, floor, alternatives, source = line.split("\t")
         print(f"# {word}：{source}")
         variants = alternatives.split()
-        # Keep corpus counts for variants, including in the plain Chewing lexicon.
-        # A verified headword should start at least as strong as its spelling variants.
         strongest_variant = max((frequencies[variant, zhuyin] for variant in variants), default=0)
         target = max(float(floor), strongest_variant)
         extra = target - frequencies[word, zhuyin]

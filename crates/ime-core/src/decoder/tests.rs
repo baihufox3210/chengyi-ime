@@ -36,11 +36,130 @@ fn assert_covers(segs: &[Segment], n: usize) {
 fn bigrams_pick_the_word_that_usually_follows() {
     let base = lex("他\tㄊㄚ\t100\n再\tㄗㄞˋ\t60\n在\tㄗㄞˋ\t50\n");
     let spans = zh_run(&["ㄊㄚ", "ㄗㄞˋ"]);
-    assert_eq!(texts(&decode(&spans, &base)), ["他", "再"]);
+    let cfg = DecodeConfig {
+        grammar: false,
+        ..DecodeConfig::default()
+    };
+    assert_eq!(texts(&decode_with(&spans, &base, &cfg)), ["他", "再"]);
     let learned = base.with_bigrams(HashMap::from([(("他".into(), "在".into()), 1.0)]));
-    let segs = decode(&spans, &learned);
+    let segs = decode_with(&spans, &learned, &cfg);
     assert_eq!(texts(&segs), ["他", "在"]);
     assert_eq!(segs[1].alternatives[..2], ["在", "再"]);
+}
+
+#[test]
+fn incoming_bigram_can_promote_the_seventeenth_dictionary_entry() {
+    let mut rows = String::from("他\tㄊㄚ\t100\n在\tㄗㄞˋ\t1\n");
+    for (i, ch) in "甲乙丙丁戊己庚辛壬癸子丑寅卯辰巳".chars().enumerate() {
+        rows.push_str(&format!("{ch}\tㄗㄞˋ\t{}\n", 30 - i));
+    }
+    let base = lex(&rows);
+    let spans = zh_run(&["ㄊㄚ", "ㄗㄞˋ"]);
+    let homophones = base.lookup(&[Syllable::parse("ㄗㄞˋ").unwrap()]);
+    assert_eq!(homophones[16].text, "在");
+    let learned = base.with_bigrams(HashMap::from([(("他".into(), "在".into()), 5.0)]));
+
+    let mut decoder = Decoder::new(DecodeConfig {
+        grammar: false,
+        ..DecodeConfig::default()
+    });
+    let isolated = &spans[1..];
+    assert_eq!(texts(&decoder.decode(isolated, &learned, &[])), ["甲"]);
+    assert_eq!(decoder.nbest(isolated, &learned, &[], 20).len(), 16);
+
+    let words = decoder.decode(&spans, &learned, &[]);
+    assert_eq!(texts(&words), ["他", "在"]);
+    assert_eq!(words[1].alternatives[0], "在");
+    let paths = decoder.nbest(&spans, &learned, &[], 20);
+    assert_eq!(texts(&paths[0]), ["他", "在"]);
+    assert_eq!(paths.len(), 17);
+    assert!(paths.iter().any(|path| texts(path) == ["他", "巳"]));
+
+    decoder.set_lead("是他");
+    assert_eq!(texts(&decoder.decode(isolated, &learned, &[])), ["在"]);
+    let paths = decoder.nbest_scored_cached(isolated, &learned, Constraints::words(&[]), 1);
+    assert_eq!(texts(&paths[0].1), ["在"]);
+}
+
+#[test]
+fn boundary_bigram_probes_the_same_entries_at_sentence_start_and_after_punctuation() {
+    let mut rows = String::new();
+    for (i, ch) in "甲乙丙丁戊己庚辛壬癸子丑寅卯辰巳午未申酉戌"
+        .chars()
+        .enumerate()
+    {
+        rows.push_str(&format!("{ch}\tㄗㄞˋ\t{}\n", 30 - i));
+    }
+    let base = lex(&rows);
+    let homophones = base.lookup(&[Syllable::parse("ㄗㄞˋ").unwrap()]);
+    let bonuses = homophones[16..]
+        .iter()
+        .enumerate()
+        .map(|(i, entry)| ((BOUNDARY.into(), entry.text.clone()), 2.0 + i as f32))
+        .collect();
+    let learned = base.with_bigrams(bonuses);
+    let mut spans = zh_run(&["ㄗㄞˋ"]);
+    spans[0].start += 1;
+    spans[0].end += 1;
+    spans.insert(
+        0,
+        Span {
+            start: 0,
+            end: 1,
+            kind: SpanKind::English("！".into()),
+        },
+    );
+    let mut decoder = Decoder::new(DecodeConfig {
+        grammar: false,
+        ..DecodeConfig::default()
+    });
+    for (lead, input) in [("", &spans[1..]), ("前文！", &spans[1..]), ("", &spans[..])] {
+        decoder.set_lead(lead);
+        let words = decoder.decode(input, &learned, &[]);
+        assert_eq!(words.last().unwrap().text, homophones[19].text);
+        let paths = decoder.nbest_scored_cached(input, &learned, Constraints::words(&[]), 21);
+        assert_eq!(paths[0].1.last().unwrap().text, homophones[19].text);
+        let candidates: HashSet<_> = paths
+            .iter()
+            .map(|(_, path)| path.last().unwrap().text.as_str())
+            .collect();
+        assert_eq!(candidates.len(), 20);
+        assert!(
+            homophones[..20]
+                .iter()
+                .all(|e| candidates.contains(e.text.as_str()))
+        );
+    }
+}
+
+#[test]
+fn skipping_alternatives_preserves_configured_search_width() {
+    let mut rows = String::from("他\tㄊㄚ\t100\n在\tㄗㄞˋ\t1\n");
+    for (i, ch) in "甲乙丙丁戊己庚辛壬癸子丑寅卯辰巳午未申酉"
+        .chars()
+        .enumerate()
+    {
+        rows.push_str(&format!("{ch}\tㄗㄞˋ\t{}\n", 30 - i));
+    }
+    let learned = lex(&rows).with_bigrams(HashMap::from([(("他".into(), "在".into()), 5.0)]));
+    let spans = zh_run(&["ㄊㄚ", "ㄗㄞˋ"]);
+    let mut decoder = Decoder::new(DecodeConfig {
+        grammar: false,
+        max_alternatives: 21,
+        ..DecodeConfig::default()
+    });
+
+    let lean = decoder.decode_without_alternatives(&spans, &learned, Constraints::words(&[]), "");
+    assert_eq!(texts(&lean), ["他", "在"]);
+    assert!(lean.iter().all(|g| g.alternatives.is_empty()));
+
+    let mut full = decoder.decode(&spans, &learned, &[]);
+    assert_eq!(full[1].alternatives.len(), 21);
+    assert_eq!(full[1].alternatives[0], "在");
+    for segment in &mut full {
+        segment.alternatives.clear();
+    }
+    assert_eq!(lean, full);
 }
 
 struct Counting<'a> {
@@ -331,7 +450,7 @@ fn nbest_cache_matches_fresh_with_changing_locks_and_spans() {
     );
     assert_eq!(counting.take(), 0);
 
-    for i in 0..=NBEST_SLOTS {
+    for i in 0..=nbest::NBEST_SLOTS {
         let locks = [Lock {
             raw: 1..3,
             text: format!("二三{i}"),
@@ -372,7 +491,7 @@ fn changing_picks_rebuilds_the_cached_lattice_and_takes_priority_over_word_locks
             locks: &locks,
             picks: &picks,
         };
-        let one = dec.decode_constrained(&spans, &lex, constraints);
+        let one = dec.decode_without_alternatives(&spans, &lex, constraints, "");
         let nbest = dec.nbest_scored_cached(&spans, &lex, constraints, 1);
         assert_eq!(texts(&one), [expected]);
         assert_eq!(texts(&nbest[0].1), [expected]);
@@ -730,4 +849,180 @@ fn back_off_cost_is_paid_by_the_word_after() {
         .path_cost(&paths[1].1, &base, Before::Nothing, None)
         .unwrap();
     assert!((cost - unbacked - 2.0).abs() < 1e-4);
+}
+
+#[test]
+fn changing_a_suffix_lock_reuses_the_unaffected_prefix() {
+    let lex = counting_lex();
+    let counting = Counting::new(&lex, true);
+    let spans = zh_run(&["ㄧˉ", "ㄦˋ", "ㄙㄢˉ", "ㄧˉ", "ㄦˋ", "ㄙㄢˉ"]);
+    let mut decoder = Decoder::default();
+    decoder.decode(&spans, &counting, &[]);
+    for text in [Some("貳參"), Some("二三"), None] {
+        let lock = text.map(|word| Lock {
+            raw: 4..6,
+            text: word.into(),
+        });
+        counting.take();
+        let got = decoder.decode(&spans, &counting, lock.as_slice());
+        let reused = counting.take();
+        let fresh = Decoder::default().decode(&spans, &counting, lock.as_slice());
+        let full = counting.take();
+        assert_eq!(got, fresh);
+        assert!(reused < full, "{reused} vs {full}");
+    }
+}
+
+#[test]
+fn packed_span_keeps_utf8_boundaries_after_lookup_is_dropped() {
+    let words = {
+        let entries = [
+            Entry {
+                text: "甲".into(),
+                cost: 1.0,
+            },
+            Entry {
+                text: String::from("𠮷野").into(),
+                cost: 2.0,
+            },
+            Entry {
+                text: "a".into(),
+                cost: 3.0,
+            },
+        ];
+        SpanWords::new(&entries)
+    };
+    assert_eq!(words.word(0), "甲");
+    assert_eq!(words.word(1), "𠮷野");
+    assert_eq!(words.word(2), "a");
+    assert_eq!(words.ends[1].1, 2.0);
+}
+
+#[test]
+fn reused_rows_match_fresh_decodes_after_edits_and_misses() {
+    let base =
+        lex("他\tㄊㄚ\t100\n她\tㄊㄚ\t50\n在\tㄗㄞˋ\t100\n再\tㄗㄞˋ\t50\n他在\tㄊㄚ ㄗㄞˋ\t300\n");
+    let mut decoder = Decoder::default();
+    for input in [
+        &["ㄊㄚ", "ㄗㄞˋ", "ㄊㄚ", "ㄗㄞˋ"][..],
+        &["ㄊㄚ", "ㄇㄚ", "ㄗㄞˋ"],
+        &["ㄊㄚ"],
+        &["ㄗㄞˋ", "ㄊㄚ", "ㄗㄞˋ"],
+        &["ㄇㄚ", "ㄇㄚ", "ㄊㄚ"],
+        &["ㄊㄚ", "ㄗㄞˋ"],
+    ] {
+        let spans = zh_run(input);
+        assert_eq!(decoder.decode(&spans, &base, &[]), decode(&spans, &base));
+    }
+}
+
+#[test]
+fn positions_from_unrelated_words_resolve_an_unlisted_compound() {
+    let mut rows = String::from("枝\tㄓˉ\t110\n芝\tㄓˉ\t100\n步\tㄅㄨˋ\t100\n基\tㄐㄧˉ\t100\n");
+    let spans = zh_run(&["ㄓˉ", "ㄅㄨˋ", "ㄐㄧˉ"]);
+    let pairs = HashMap::from([
+        (("枝".into(), "步".into()), 3.5),
+        (("芝".into(), "步".into()), 3.0),
+        (("步".into(), "基".into()), 3.0),
+        (("步".into(), "步".into()), 3.0),
+        (("枝".into(), "基".into()), 3.5),
+        (("芝".into(), "基".into()), 3.0),
+    ]);
+    let sparse = lex(&rows).with_bigrams(pairs.clone());
+    assert_eq!(texts(&decode(&spans, &sparse)), ["枝", "步", "基"]);
+    // Synthetic index entries supply positional evidence without the target
+    // or either of its adjacent character pairs.
+    for c in "甲乙丙丁戊己庚辛壬癸".chars() {
+        rows.push_str(&format!("芝{c}枝\tㄓˉ ㄐㄧㄚˇ ㄓˉ\t1\n{c}步衣\tㄐㄧㄚˇ ㄅㄨˋ ㄧ\t1\n{c}飛基\tㄐㄧㄚˇ ㄈㄟ ㄐㄧˉ\t1\n"));
+    }
+    let full = lex(&rows).with_bigrams(pairs);
+    assert!(
+        full.lookup(&[
+            Syllable::parse("ㄓˉ").unwrap(),
+            Syllable::parse("ㄅㄨˋ").unwrap(),
+            Syllable::parse("ㄐㄧˉ").unwrap()
+        ])
+        .is_empty()
+    );
+    assert_eq!(texts(&decode(&spans, &full)), ["芝", "步", "基"]);
+    // One weak internal pair should not hide the suffix from the first
+    // character, but a string of weak links must not merge unrelated words.
+    let weak = lex(&rows)
+        .with_corpus_bigrams_tsv("枝\t步\t3.5\n芝\t步\t3\n步\t\t1\n步\t步\t0.8\n步\t基\t3\n")
+        .unwrap();
+    let linked = zh_run(&["ㄓˉ", "ㄅㄨˋ", "ㄅㄨˋ", "ㄐㄧˉ"]);
+    assert_eq!(texts(&decode(&linked, &weak)), ["芝", "步", "步", "基"]);
+    let separated = zh_run(&["ㄓˉ", "ㄅㄨˋ", "ㄅㄨˋ", "ㄅㄨˋ", "ㄐㄧˉ"]);
+    assert_eq!(decode(&separated, &weak)[0].text, "枝");
+    // Only the first character is ambiguous. The suffix must influence it
+    // even beyond the dictionary and the old fixed k-best search budget.
+    for len in [2, 4, 5, 8, 17, 65, 1024] {
+        let mut reading = vec!["ㄅㄨˋ"; len];
+        reading[0] = "ㄓˉ";
+        reading[len - 1] = "ㄐㄧˉ";
+        let input = zh_run(&reading);
+        let result = decode(&input, &full);
+        assert_eq!(result[0].text, "芝", "length {len}");
+        assert_covers(&result, len);
+        assert_eq!(
+            decode(&input[..len - 1], &full)[0].text,
+            "枝",
+            "length {len}"
+        );
+    }
+    let lock = Lock {
+        raw: 0..1,
+        text: "枝".into(),
+    };
+    assert_eq!(
+        texts(&Decoder::default().decode(&spans, &full, &[lock])),
+        ["枝", "步", "基"]
+    );
+}
+
+#[test]
+fn unseen_pairs_require_independent_evidence_on_both_sides() {
+    let mut rows = String::from("枝\tㄓˉ\t110\n芝\tㄓˉ\t100\n步\tㄅㄨˋ\t100\n基\tㄐㄧˉ\t100\n");
+    let spans = zh_run(&["ㄓˉ", "ㄅㄨˋ", "ㄐㄧˉ"]);
+    // No bigram table. The target and both its adjacent pairs are absent
+    // even inside the longer dictionary entries.
+    for ch in "甲乙丙".chars() {
+        rows.push_str(&format!(
+            "芝{ch}枝\tㄓˉ ㄐㄧㄚˇ ㄓˉ\t1\n{ch}飛基\tㄐㄧㄚˇ ㄈㄟ ㄐㄧˉ\t1\n"
+        ));
+    }
+    assert_eq!(texts(&decode(&spans, &lex(&rows))), ["枝", "步", "基"]);
+    for ch in "甲乙丙".chars() {
+        rows.push_str(&format!("{ch}步衣\tㄐㄧㄚˇ ㄅㄨˋ ㄧˉ\t1\n"));
+    }
+    let dict = lex(&rows);
+    assert_eq!(texts(&decode(&spans, &dict)), ["芝", "步", "基"]);
+    let long = zh_run(&["ㄓˉ", "ㄅㄨˋ", "ㄅㄨˋ", "ㄅㄨˋ", "ㄐㄧˉ"]);
+    assert_eq!(decode(&long, &dict)[0].text, "芝");
+    let locked = Lock {
+        raw: 0..1,
+        text: "枝".into(),
+    };
+    assert_eq!(
+        Decoder::default().decode(&spans, &dict, &[locked])[0].text,
+        "枝"
+    );
+    let stronger = lex(&rows.replace("枝\tㄓˉ\t110", "枝\tㄓˉ\t100000"));
+    assert_eq!(decode(&spans, &stronger)[0].text, "枝");
+}
+
+#[test]
+fn sparse_suffix_can_preserve_an_intact_stem() {
+    let mut rows = String::from("芝步\tㄓˉ ㄅㄨˋ\t500\n機\tㄐㄧˉ\t110\n基\tㄐㄧˉ\t100\n");
+    let input = zh_run(&["ㄓˉ", "ㄅㄨˋ", "ㄐㄧˉ"]);
+    for c in "甲乙丙丁戊己庚辛壬癸".chars() {
+        rows.push_str(&format!(
+            "機{c}衣\tㄐㄧˉ ㄐㄧㄚˇ ㄧˉ\t1\n芝{c}衣\tㄓˉ ㄐㄧㄚˇ ㄧˉ\t1\n{c}飛基\tㄐㄧㄚˇ ㄈㄟ ㄐㄧˉ\t1\n"
+        ));
+    }
+    assert_eq!(texts(&decode(&input, &lex(&rows))), ["芝步", "機"]);
+    for c in "甲乙丙".chars() {
+        rows.push_str(&format!("{c}步衣\tㄐㄧㄚˇ ㄅㄨˋ ㄧˉ\t1\n"));
+    }
+    assert_eq!(texts(&decode(&input, &lex(&rows))), ["芝步", "基"]);
 }

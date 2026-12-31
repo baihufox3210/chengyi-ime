@@ -45,6 +45,9 @@ fn parses_flags_and_values() {
         "0",
         "--llm-idle",
         "60",
+        "--check",
+        "--endpoint",
+        "test.sock",
         "--no-history",
     ])
     .unwrap()
@@ -54,6 +57,8 @@ fn parses_flags_and_values() {
     assert_eq!(a.llm_threads, Some(4));
     assert_eq!(a.gpu_layers, Some(0));
     assert_eq!(a.llm_idle, Some(60));
+    assert_eq!(a.endpoint.as_deref(), Some("test.sock"));
+    assert!(a.check);
     assert!(a.no_history && !a.no_llm);
     assert_eq!(args(&["--help"]), Ok(None));
 }
@@ -67,6 +72,30 @@ fn rejects_bad_arguments() {
     assert!(args(&["--llm-idle", "x"]).is_err());
     assert!(args(&["--bogus"]).unwrap_err().contains("未知參數"));
     assert!(args(&["--key-store", "file"]).is_err());
+}
+
+#[test]
+fn explicit_model_flags_override_the_config_independently() {
+    let (mut settings, errors) =
+        config::parse("llm_idle = 60\nllm_threads = 12\ngpu_layers = 20\n");
+    assert!(errors.is_empty());
+    let from_file = settings;
+    Args::default().apply_model_overrides(&mut settings);
+    assert_eq!(settings, from_file);
+
+    args(&["--llm-idle", "0", "--gpu-layers", "0"])
+        .unwrap()
+        .unwrap()
+        .apply_model_overrides(&mut settings);
+    assert_eq!(settings.llm_idle, 0);
+    assert_eq!(settings.llm_threads, 12);
+    assert_eq!(settings.gpu_layers, 0);
+
+    args(&["--llm-threads", "8"])
+        .unwrap()
+        .unwrap()
+        .apply_model_overrides(&mut settings);
+    assert_eq!(settings.llm_threads, 8);
 }
 
 #[test]
@@ -92,6 +121,7 @@ fn effects_map_to_history_events() {
         ctx: 1,
         generation: 0,
         context: String::new(),
+        right_context: String::new(),
         candidates: vec![],
         costs: vec![],
         splits: vec![],
@@ -112,9 +142,39 @@ fn refuses_to_steal_a_live_endpoint() {
         .join("d.sock")
         .to_string_lossy()
         .into_owned();
-    let _live = bind(&ep).unwrap();
-    assert_eq!(bind(&ep).unwrap_err().kind(), io::ErrorKind::AddrInUse);
+    let _live = transport::bind_exclusive(&ep).unwrap();
+    assert_eq!(
+        transport::bind_exclusive(&ep).unwrap_err().kind(),
+        io::ErrorKind::AddrInUse
+    );
     std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn service_check_requires_a_live_protocol_reply() {
+    #[cfg(unix)]
+    let dir = TempDir::new();
+    #[cfg(windows)]
+    let endpoint = format!(
+        "{}-check-test-{}",
+        paths::ipc_endpoint(),
+        std::process::id()
+    );
+    #[cfg(unix)]
+    let endpoint = dir.0.join("daemon.sock").to_string_lossy().into_owned();
+    let (listener, _instance_lock) = transport::bind_exclusive(&endpoint).unwrap();
+    let (shared, _worker) = shared();
+    let server = thread::spawn(move || {
+        let stream = listener.incoming().next().unwrap().unwrap();
+        assert_eq!(
+            serve(&shared, stream).unwrap_err().kind(),
+            io::ErrorKind::UnexpectedEof
+        );
+    });
+
+    check_service(Some(endpoint.clone())).unwrap();
+    server.join().unwrap();
+    assert!(check_service(Some(endpoint)).is_err());
 }
 
 fn shared() -> (Arc<Shared>, PredictorWorker) {
@@ -132,6 +192,7 @@ fn shared() -> (Arc<Shared>, PredictorWorker) {
         PredictorConfig::default(),
     ));
     let shared = Arc::new(Shared {
+        page_idle: None,
         engine: Mutex::new(engine),
         routes: Mutex::new(HashMap::new()),
         next_ctx: AtomicU64::new(1),
@@ -140,6 +201,7 @@ fn shared() -> (Arc<Shared>, PredictorWorker) {
         notices: Mutex::new(Vec::new()),
         config: None,
         model: None,
+        plugin_catalog: Mutex::new(AdminReply::Plugins(vec![])),
     });
     (shared, worker)
 }
@@ -187,7 +249,6 @@ fn a_model_result_cannot_reopen_preedit_after_reset() {
         .results()
         .recv_timeout(Duration::from_secs(2))
         .unwrap();
-    // An unusually slow test host may let an earlier key pass the debounce.
     while let Ok(next) = worker.results().recv_timeout(Duration::from_millis(100)) {
         result = next;
     }
@@ -459,6 +520,43 @@ fn recorder_at(path: std::path::PathBuf) -> Option<Recorder> {
 }
 
 #[test]
+fn tai_style_uses_explicit_choices_and_resets_with_activity() {
+    use ime_core::lexicon::Lexicon;
+    let base = MemLexicon::from_tsv(
+        "#! prefer-spelling 台灣 臺灣\n台灣\tㄊㄞˊ ㄨㄢ\t10\n臺灣\tㄊㄞˊ ㄨㄢ\t90\n",
+    )
+    .unwrap();
+    let dir = TempDir::new();
+    let path = dir.0.join("h.log");
+    let mut rec = recorder_at(path.clone()).unwrap();
+    let choice = HistoryEvent::CandidateChosen {
+        program: "kate".into(),
+        zhuyin: "ㄊㄞˊ ㄨㄢ".into(),
+        chosen: "台灣".into(),
+    };
+    for _ in 0..4 {
+        rec.record(
+            &HistoryEvent::Committed {
+                program: "kate".into(),
+                words: vec!["台灣".into()],
+            },
+            true,
+        )
+        .unwrap();
+        rec.record(&choice, false).unwrap();
+    }
+    assert!(!boosted(&base, &mut rec).spelling_style().short_tai);
+    for _ in 0..3 {
+        rec.record(&choice, true).unwrap();
+    }
+    drop(rec);
+    let mut rec = recorder_at(path).unwrap();
+    assert!(boosted(&base, &mut rec).spelling_style().short_tai);
+    rec.clear_activity().unwrap();
+    assert!(!boosted(&base, &mut rec).spelling_style().short_tai);
+}
+
+#[test]
 fn history_loads_in_the_background_and_boosts_the_engine() {
     use ime_history::HistoryStore;
     let (shared, _worker) = shared();
@@ -508,19 +606,123 @@ fn learned_words_are_usable_right_after_learning() {
     let dir = TempDir::new();
     let path = dir.0.join("h.log");
     let (tx, rx) = mpsc::channel();
+    let reopened = path.clone();
     let h = spawn_history(&shared, move || recorder_at(path), rx);
     wait_for(&shared, "su3cl3", "你好");
-    tx.send(HistoryMsg::Effect(Effect::WordLearned {
-        ctx: 1,
-        program: "kate".into(),
-        zhuyin: "ㄋㄧˇ ㄏㄠˇ".into(),
-        text: "妳好".into(),
-        record: true,
-    }))
-    .unwrap();
+    let effects = {
+        let mut e = lock(&shared.engine);
+        e.handle(ShellMsg::FocusIn {
+            ctx: 1,
+            program: "kate".into(),
+            caps: 0,
+        });
+        for c in "su3cl3".chars() {
+            e.handle(ShellMsg::Key {
+                ctx: 1,
+                key: KeyEvent::char(c),
+            });
+        }
+        let named = |e: &mut Engine, key| {
+            e.handle(ShellMsg::Key {
+                ctx: 1,
+                key: KeyEvent::named(key),
+            })
+        };
+        named(&mut e, NamedKey::Home);
+        let choices = named(&mut e, NamedKey::Down);
+        let index = choices.actions.iter().find_map(|a| match a {
+            Action::Candidates { items, .. } => items.iter().position(|c| c == "妳"),
+            _ => None,
+        });
+        for _ in 0..index.unwrap() {
+            named(&mut e, NamedKey::Down);
+        }
+        named(&mut e, NamedKey::Enter);
+        assert_eq!(e.composition(1), "妳好");
+        assert!(
+            named(&mut e, NamedKey::Enter)
+                .actions
+                .contains(&Action::Commit("妳好".into()))
+        );
+        e.take_effects()
+    };
+    for effect in effects {
+        tx.send(HistoryMsg::Effect(effect)).unwrap();
+    }
     wait_for(&shared, "su3cl3", "妳好");
     drop(tx);
     h.join().unwrap();
+
+    let base = MemLexicon::from_tsv(SAMPLE_LEX).unwrap();
+    let mut recorder = recorder_at(reopened).unwrap();
+    assert_eq!(
+        recorder.learned_words().unwrap(),
+        [("ㄋㄧˇ ㄏㄠˇ".into(), "妳好".into(), 1)]
+    );
+    lock(&shared.engine).set_lexicon(Arc::new(boosted(&base, &mut recorder)));
+    assert_eq!(type_and_clear(&shared, 1, "su3cl3"), "妳好");
+}
+
+#[test]
+fn choosing_and_committing_a_learned_word_confirms_it() {
+    let (shared, _worker) = shared();
+    let dir = TempDir::new();
+    let mut rec = recorder_at(dir.0.join("h.log")).unwrap();
+    let base = MemLexicon::from_tsv(&format!("{SAMPLE_LEX}\n你好\tㄋㄧˇ ㄏㄠˇ\t10000\n")).unwrap();
+    rec.record(
+        &HistoryEvent::WordLearned {
+            program: "kate".into(),
+            zhuyin: "ㄋㄧˇ ㄏㄠˇ".into(),
+            text: "妳好".into(),
+        },
+        true,
+    )
+    .unwrap();
+    lock(&shared.engine).set_lexicon(Arc::new(boosted(&base, &mut rec)));
+    assert_eq!(type_and_clear(&shared, 1, "su3cl3"), "你好");
+
+    let mut e = lock(&shared.engine);
+    e.handle(ShellMsg::FocusIn {
+        ctx: 1,
+        program: "kate".into(),
+        caps: 0,
+    });
+    for c in "su3cl3".chars() {
+        e.handle(ShellMsg::Key {
+            ctx: 1,
+            key: KeyEvent::char(c),
+        });
+    }
+    let named = |e: &mut Engine, key| {
+        e.handle(ShellMsg::Key {
+            ctx: 1,
+            key: KeyEvent::named(key),
+        })
+    };
+    let choices = named(&mut e, NamedKey::Down);
+    let index = choices.actions.iter().find_map(|a| match a {
+        Action::Candidates { items, .. } => items.iter().position(|c| c == "妳好"),
+        _ => None,
+    });
+    for _ in 0..index.unwrap() {
+        named(&mut e, NamedKey::Down);
+    }
+    named(&mut e, NamedKey::Enter);
+    assert!(
+        named(&mut e, NamedKey::Enter)
+            .actions
+            .contains(&Action::Commit("妳好".into()))
+    );
+    for (ev, record) in e.take_effects().into_iter().filter_map(to_event) {
+        rec.record(&ev, record).unwrap();
+    }
+    assert_eq!(
+        rec.learned_words().unwrap(),
+        [("ㄋㄧˇ ㄏㄠˇ".into(), "妳好".into(), 2)]
+    );
+    e.set_lexicon(Arc::new(boosted(&base, &mut rec)));
+    drop(e);
+    assert_eq!(type_and_clear(&shared, 1, "su3cl3"), "妳好");
 }
 
 #[test]
@@ -716,6 +918,8 @@ fn forgetting_all_learned_words_and_clearing_history() {
         record: true,
     }))
     .unwrap();
+    assert_eq!(ask(&tx, AdminReq::ClearActivity), AdminReply::Done);
+    assert_eq!(listed(&tx)[0].text, "妳好");
     assert_eq!(ask(&tx, AdminReq::ForgetLearned), AdminReply::Done);
     assert!(listed(&tx).is_empty());
     assert_eq!(ask(&tx, AdminReq::ClearHistory), AdminReply::Done);
@@ -755,18 +959,58 @@ fn admin_requests_fail_cleanly_without_history() {
 }
 
 #[test]
+fn plugin_catalog_is_available_without_input_history() {
+    let (shared, _worker) = shared();
+    *lock(&shared.plugin_catalog) = plugin_catalog(vec![ime_plugin::LoadedPlugin {
+        name: "常用符號".into(),
+        description: Some("輸入測試用".into()),
+        words: 1,
+        sentences: 2,
+        abbrevs: 3,
+    }]);
+    let (mut client, handle) = spawn_client(&shared);
+    write_frame(
+        &mut client,
+        &Frame::Admin {
+            id: 1,
+            req: AdminReq::ListPlugins,
+        },
+    )
+    .unwrap();
+    assert_eq!(
+        read_frame(&mut client).unwrap(),
+        Frame::AdminReply {
+            id: 1,
+            reply: AdminReply::Plugins(vec![PluginInfo {
+                name: "常用符號".into(),
+                description: "輸入測試用".into(),
+                words: 1,
+                phrases: 2,
+                abbrevs: 3,
+            }]),
+        }
+    );
+    drop(client);
+    handle.join().unwrap().unwrap_err();
+}
+
+#[test]
 fn settings_are_reapplied_when_the_config_file_changes() {
     let dir = TempDir::new();
     std::fs::create_dir_all(&dir.0).unwrap();
     let path = dir.0.join("config");
-    let lexicon = MemLexicon::from_tsv(SAMPLE_LEX).unwrap();
-    let (watch, settings, _) = ConfigWatch::new(path.clone(), lexicon.clone());
+    let lexicon = MemLexicon::from_tsv(SAMPLE_LEX)
+        .unwrap()
+        .with_plugin_words(&[("ㄍㄢˇ".into(), "敢".into(), 900)]);
+    let (watch, settings, _) =
+        ConfigWatch::new(path.clone(), lexicon.clone(), lexicon, Vec::new(), None);
     assert!(!settings.typo_fixing);
     let (worker_shared, _worker) = shared();
     let shared = Shared {
+        page_idle: None,
         engine: Mutex::new(Engine::new(
             Box::new(Dachen),
-            Arc::new(watch.tuned(&lexicon)),
+            Arc::new(watch.tuned()),
             english(),
             EngineConfig::default(),
         )),
@@ -777,6 +1021,7 @@ fn settings_are_reapplied_when_the_config_file_changes() {
         notices: Mutex::new(Vec::new()),
         config: Some(watch),
         model: None,
+        plugin_catalog: Mutex::new(AdminReply::Plugins(vec![])),
     };
     lock(&shared.engine).handle(ShellMsg::FocusIn {
         ctx: 1,
@@ -784,6 +1029,7 @@ fn settings_are_reapplied_when_the_config_file_changes() {
         caps: 0,
     });
     assert_eq!(type_and_clear(&shared, 1, "s3"), "s3");
+    assert_eq!(type_and_clear(&shared, 1, "e03"), "敢");
 
     let write = |text: &str, secs: u64| {
         std::fs::write(&path, text).unwrap();
@@ -802,15 +1048,16 @@ fn settings_are_reapplied_when_the_config_file_changes() {
     reload_settings(&shared);
     assert_eq!(type_and_clear(&shared, 1, "s3"), "s3");
     assert!(!lock(&shared.config.as_ref().unwrap().state).0.wrong_tones);
+    assert_eq!(type_and_clear(&shared, 1, "e03"), "敢");
 
-    // 預選字數不必重啟就生效：改成 1 字後，打第二個字時第一個字就送出。
     write(
-        "typo_fixing = off\nwrong_tones = off\npreedit_chars = 1\n",
+        "typo_fixing = off\nwrong_tones = off\npreedit_chars = 1\nhistory = off\n",
         4,
     );
     reload_settings(&shared);
     let committed = {
         let mut e = lock(&shared.engine);
+        e.take_deferred_effects();
         let mut out = Vec::new();
         for c in "su3su3su3".chars() {
             let r = e.handle(ShellMsg::Key {
@@ -826,6 +1073,11 @@ fn settings_are_reapplied_when_the_config_file_changes() {
             ctx: 1,
             key: KeyEvent::named(NamedKey::Escape),
         });
+        assert!(
+            e.take_deferred_effects()
+                .iter()
+                .all(|effect| matches!(effect, Effect::PrepareLlm(_) | Effect::Llm(_)))
+        );
         out
     };
     assert!(!committed.is_empty(), "{committed:?}");
@@ -863,6 +1115,7 @@ fn admin_requests_reach_the_worker_over_a_connection() {
     let (tx, rx) = mpsc::channel();
     let h = spawn_history(&shared, move || recorder_at(path), rx);
     let shared = Arc::new(Shared {
+        page_idle: None,
         engine: Mutex::new(Engine::new(
             Box::new(Dachen),
             Arc::new(MemLexicon::from_tsv(SAMPLE_LEX).unwrap()),
@@ -876,6 +1129,7 @@ fn admin_requests_reach_the_worker_over_a_connection() {
         notices: Mutex::new(Vec::new()),
         config: None,
         model: None,
+        plugin_catalog: Mutex::new(AdminReply::Plugins(vec![])),
     });
     let (mut client, handle) = spawn_client(&shared);
     write_frame(
@@ -917,4 +1171,241 @@ fn connection_guard_releases_its_slot() {
     let n = Arc::new(AtomicUsize::new(1));
     drop(ConnGuard(Arc::clone(&n)));
     assert_eq!(n.load(Ordering::SeqCst), 0);
+}
+
+#[test]
+fn plugin_words_reload_when_a_plugin_is_added_on_disk() {
+    let dir = TempDir::new();
+    std::fs::create_dir_all(&dir.0).unwrap();
+    let roots = vec![dir.0.clone()];
+    let pristine = MemLexicon::from_tsv(SAMPLE_LEX).unwrap();
+    let stamp = ime_plugin::Plugins::stamp(&roots);
+    let loaded = ime_plugin::Plugins::load(&roots);
+    let base = pristine.with_plugin_words(&loaded.words);
+    let (watch, _settings, _) =
+        ConfigWatch::new(dir.0.join("config"), pristine, base, roots, stamp);
+    let (worker_shared, _worker) = shared();
+    let shared = Shared {
+        page_idle: None,
+        engine: Mutex::new(Engine::new(
+            Box::new(Dachen),
+            Arc::new(watch.tuned()),
+            english(),
+            EngineConfig::default(),
+        )),
+        routes: Mutex::new(HashMap::new()),
+        next_ctx: AtomicU64::new(1),
+        predictor: worker_shared.predictor.clone(),
+        history: None,
+        notices: Mutex::new(Vec::new()),
+        config: Some(watch),
+        model: None,
+        plugin_catalog: Mutex::new(AdminReply::Plugins(vec![])),
+    };
+    lock(&shared.engine).handle(ShellMsg::FocusIn {
+        ctx: 1,
+        program: "kate".into(),
+        caps: 0,
+    });
+    assert_ne!(type_and_clear(&shared, 1, "e03"), "敢");
+
+    let pdir = dir.0.join("plugins").join("gan");
+    std::fs::create_dir_all(&pdir).unwrap();
+    std::fs::write(pdir.join("plugin.conf"), "name = 甘\ndictionary = w.tsv\n").unwrap();
+    std::fs::write(pdir.join("w.tsv"), "敢\tㄍㄢˇ\t900\n").unwrap();
+
+    reload_plugins(&shared);
+    assert_eq!(type_and_clear(&shared, 1, "e03"), "敢");
+    assert_eq!(
+        *lock(&shared.plugin_catalog),
+        plugin_catalog(vec![ime_plugin::LoadedPlugin {
+            name: "甘".into(),
+            description: None,
+            words: 1,
+            sentences: 0,
+            abbrevs: 0,
+        }])
+    );
+}
+
+#[test]
+fn evicted_terminal_stays_out_of_persistent_history_until_focus_returns() {
+    let (shared, _worker) = shared();
+    let dir = TempDir::new();
+    let path = dir.0.join("h.log");
+    let mut rec = recorder_at(path.clone()).unwrap();
+    let mut engine = lock(&shared.engine);
+    let focus = |engine: &mut Engine, ctx, program: &str| {
+        engine.handle(ShellMsg::FocusIn {
+            ctx,
+            program: program.into(),
+            caps: 0,
+        });
+    };
+    focus(&mut engine, 1, "kitty");
+    for ctx in 2..=EngineConfig::default().max_contexts as u64 + 1 {
+        focus(&mut engine, ctx, "editor");
+    }
+    let mut commit = |engine: &mut Engine| {
+        for ch in "su3cl3".chars() {
+            engine.handle(ShellMsg::Key {
+                ctx: 1,
+                key: KeyEvent::char(ch),
+            });
+        }
+        let r = engine.handle(ShellMsg::Key {
+            ctx: 1,
+            key: KeyEvent::named(NamedKey::Enter),
+        });
+        assert!(r.actions.contains(&Action::Commit("你好".into())));
+        for (event, record) in engine.take_effects().into_iter().filter_map(to_event) {
+            rec.record(&event, record).unwrap();
+        }
+    };
+    commit(&mut engine);
+    assert!(
+        recorder_at(path.clone())
+            .unwrap()
+            .sentences()
+            .unwrap()
+            .is_empty()
+    );
+    focus(&mut engine, 1, "editor");
+    commit(&mut engine);
+    assert_eq!(recorder_at(path).unwrap().sentences().unwrap(), ["你好"]);
+}
+
+#[test]
+fn private_events_are_discarded_before_queueing() {
+    let (mut shared, _worker) = shared();
+    let (tx, rx) = mpsc::channel();
+    Arc::get_mut(&mut shared).unwrap().history = Some(tx);
+    let events = [false, true].map(|record| Effect::Committed {
+        ctx: 1,
+        program: "test".into(),
+        text: "測試".into(),
+        words: vec!["測試".into()],
+        record,
+    });
+    dispatch(&shared, Vec::from(events));
+    assert!(matches!(
+        rx.try_recv(),
+        Ok(HistoryMsg::Effect(Effect::Committed { record: true, .. }))
+    ));
+    assert!(rx.try_recv().is_err());
+}
+
+#[test]
+fn transient_config_read_errors_keep_settings_and_watermark() {
+    let dir = TempDir::new();
+    std::fs::create_dir_all(&dir.0).unwrap();
+    // A directory exists but cannot be read as a file: not NotFound.
+    let path = dir.0.join("config");
+    std::fs::create_dir_all(&path).unwrap();
+    let lexicon = MemLexicon::from_tsv(SAMPLE_LEX).unwrap();
+    let (watch, _, _) = ConfigWatch::new(path, lexicon.clone(), lexicon, Vec::new(), None);
+    let (worker_shared, _worker) = shared();
+    let shared = Shared {
+        page_idle: None,
+        engine: Mutex::new(Engine::new(
+            Box::new(Dachen),
+            Arc::new(watch.tuned()),
+            english(),
+            EngineConfig::default(),
+        )),
+        routes: Mutex::new(HashMap::new()),
+        next_ctx: AtomicU64::new(1),
+        predictor: worker_shared.predictor.clone(),
+        history: None,
+        notices: Mutex::new(Vec::new()),
+        config: Some(watch),
+        model: None,
+        plugin_catalog: Mutex::new(AdminReply::Plugins(vec![])),
+    };
+    let (before_settings, before_stamp) = *lock(&shared.config.as_ref().unwrap().state);
+    {
+        let mut st = lock(&shared.config.as_ref().unwrap().state);
+        st.0.typo_fixing = true;
+    }
+    reload_settings(&shared);
+    let st = lock(&shared.config.as_ref().unwrap().state);
+    assert!(st.0.typo_fixing, "previous settings must be kept");
+    assert_eq!(st.1, before_stamp, "watermark must not advance");
+    assert!(!before_settings.typo_fixing);
+}
+
+#[test]
+fn reload_check_is_throttled_across_callers() {
+    let (watch, _, _) = ConfigWatch::new(
+        PathBuf::from("/nonexistent/config"),
+        MemLexicon::default(),
+        MemLexicon::default(),
+        Vec::new(),
+        None,
+    );
+    let min = Duration::from_secs(1);
+    let t0 = Instant::now();
+    assert!(watch.check_due(t0, min));
+    assert!(!watch.check_due(t0 + Duration::from_millis(999), min));
+    assert!(watch.check_due(t0 + min, min));
+    assert!(!watch.check_due(t0 + min + Duration::from_millis(1), min));
+}
+
+#[test]
+fn page_release_tracks_latest_key_and_disarms_until_next_key() {
+    let delay = Duration::from_secs(5);
+    let now = Instant::now();
+    let idle = PageIdle {
+        delay,
+        last_key: Mutex::new(None),
+        files: vec![],
+    };
+    assert!(!idle.release_if_due(now));
+    *lock(&idle.last_key) = Some(now);
+    assert_eq!(
+        idle.wait(now + Duration::from_secs(3)),
+        Duration::from_secs(2)
+    );
+    // A second connection handles a key while the timer waits for the engine.
+    *lock(&idle.last_key) = Some(now + Duration::from_secs(4));
+    assert!(!idle.release_if_due(now + delay));
+    assert_eq!(idle.wait(now + Duration::from_secs(9)), Duration::ZERO);
+    assert!(idle.release_if_due(now + Duration::from_secs(9)));
+    assert!(!idle.release_if_due(now + Duration::from_secs(20)));
+    assert_eq!(idle.wait(now + Duration::from_secs(20)), delay);
+    *lock(&idle.last_key) = Some(now + Duration::from_secs(21));
+    assert!(idle.release_if_due(now + Duration::from_secs(26)));
+}
+
+#[test]
+fn page_timer_skips_disabled_and_unused_mappings() {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("Cargo.toml");
+    let file = Arc::new(MappedFile::open(&path).unwrap());
+    let weak = Arc::downgrade(&file);
+    assert!(PageIdle::new(Duration::ZERO, vec![weak.clone()]).is_none());
+    assert_eq!(
+        PageIdle::new(Duration::from_secs(1), vec![weak.clone()]).is_some(),
+        cfg!(target_os = "linux")
+    );
+    drop(file);
+    assert!(PageIdle::new(Duration::from_secs(1), vec![weak]).is_none());
+}
+
+#[test]
+fn automatic_threads_allow_fixed_override() {
+    let (mut settings, errors) = config::parse("llm_threads = auto");
+    assert!(errors.is_empty());
+    assert_eq!(settings.llm_threads, 0);
+    assert_eq!(
+        args(&["--llm-threads", "auto"])
+            .unwrap()
+            .unwrap()
+            .llm_threads,
+        Some(0)
+    );
+    args(&["--llm-threads", "2"])
+        .unwrap()
+        .unwrap()
+        .apply_model_overrides(&mut settings);
+    assert_eq!(settings.llm_threads, 2);
 }

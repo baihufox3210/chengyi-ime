@@ -1,10 +1,41 @@
 #include "backend.h"
 
+#ifndef Q_OS_WIN
+#include <QDBusConnection>
+#include <QDBusMessage>
+#include <QDBusPendingReply>
+#include <QDBusVariant>
+#endif
+#include <QDesktopServices>
+#include <QDir>
+#include <QFile>
 #include <QGuiApplication>
+#include <QRegularExpression>
+#include <QSettings>
+#include <QStandardPaths>
 #include <QStyleHints>
+#include <QUrl>
 #include <QVariantMap>
 
 namespace {
+
+void prepareUpdateProcess(QProcess &process) {
+    auto env = QProcessEnvironment::systemEnvironment();
+    env.insert("PATH", "/usr/bin");
+    env.remove("BASH_ENV");
+    process.setProcessEnvironment(env);
+    process.setStandardErrorFile(QProcess::nullDevice());
+}
+
+bool startUpdateScript(QProcess &process, bool checkOnly) {
+    QFile script(QStringLiteral(":/update.sh"));
+    if (!script.open(QIODevice::ReadOnly)) return false;
+    prepareUpdateProcess(process);
+    QStringList args{"-c", QString::fromUtf8(script.readAll()), "chengyi-update"};
+    if (checkOnly) args.append({"--check", "--report-installed"});
+    process.start("/usr/bin/bash", args);
+    return true;
+}
 
 void collect(void *user, const char *zhuyin, const char *text, uint32_t count, int manual) {
     auto *out = static_cast<QVariantList *>(user);
@@ -16,13 +47,148 @@ void collect(void *user, const char *zhuyin, const char *text, uint32_t count, i
     });
 }
 
+void collectPlugin(void *user, const char *name, const char *description, uint32_t words,
+                   uint32_t phrases, uint32_t abbrevs) {
+    auto *out = static_cast<QVariantList *>(user);
+    out->append(QVariantMap{
+        {"name", QString::fromUtf8(name)},
+        {"description", QString::fromUtf8(description)},
+        {"words", words},
+        {"phrases", phrases},
+        {"abbrevs", abbrevs},
+    });
+}
+
 }
 
 Backend::Backend(const char *endpoint, QObject *parent)
-    : QObject(parent), client_(ime_client_new(endpoint)) {}
+    : QObject(parent), wordsChannel_(endpoint), pluginsChannel_(endpoint) {
+#ifdef Q_OS_WIN
+    installedVersion_ = QStringLiteral(CHENGYI_VERSION);
+#else
+    constexpr auto reloadPendingKey = "updates/reloadPending";
+    constexpr int installedButReloadFailed = 4;
+    reloadPending_ = QSettings().value(reloadPendingKey, false).toBool();
+    lastUpdateCheck_ = QSettings().value("updates/lastSuccessfulCheck").toDateTime();
+    if (reloadPending_) updateStatus_ = QStringLiteral("新版已安裝，請重新載入輸入法。");
+    connect(&updater_, &QProcess::stateChanged, this, &Backend::updateChanged);
+    connect(&updater_, &QProcess::readyReadStandardOutput, this, [this] {
+        while (updater_.canReadLine()) {
+            updateStatus_ = QString::fromUtf8(updater_.readLine()).trimmed();
+        }
+        emit updateChanged();
+    });
+    connect(&updater_, &QProcess::errorOccurred, this, [this](QProcess::ProcessError error) {
+        updateStatus_ = QStringLiteral("更新程式無法啟動或意外中止。");
+        emit updateChanged();
+        if (error == QProcess::FailedToStart) emit failed(updateStatus_);
+    });
+    connect(&updater_, &QProcess::finished, this, [this, reloadPendingKey](int code, QProcess::ExitStatus status) {
+        const auto remaining = QString::fromUtf8(updater_.readAllStandardOutput()).trimmed();
+        if (!remaining.isEmpty()) updateStatus_ = remaining;
+        const bool ok = status == QProcess::NormalExit && code == 0;
+        const bool wasPending = reloadPending_;
+        if (retryingReload_) {
+            if (ok) updateStatus_ = QStringLiteral("輸入法已重新載入。請重新開啟管理工具。");
+            reloadPending_ = !ok;
+        } else if (status == QProcess::NormalExit && code == installedButReloadFailed) {
+            reloadPending_ = true;
+        }
+        retryingReload_ = false;
+        if (wasPending != reloadPending_) QSettings().setValue(reloadPendingKey, reloadPending_);
+        if (!ok) emit failed(updateStatus_);
+        emit updateChanged();
+        checkForUpdates();
+    });
+    connect(&updateCheck_, &QProcess::stateChanged, this, &Backend::updateChanged);
+    connect(&updateCheck_, &QProcess::errorOccurred, this, [this](QProcess::ProcessError error) {
+        if (error != QProcess::FailedToStart) return;
+        updateCheckError_ = QStringLiteral("無法啟動更新檢查。");
+        emit updateChanged();
+    });
+    connect(&updateCheck_, &QProcess::finished, this, [this](int code, QProcess::ExitStatus status) {
+        auto output = QString::fromUtf8(updateCheck_.readAllStandardOutput()).trimmed();
+        if (output.startsWith("installed=")) {
+            const auto newline = output.indexOf(u'\n');
+            const auto line = newline < 0 ? output : output.left(newline);
+            installedVersion_ = line.mid(10).trimmed();
+            output = newline < 0 ? QString() : output.mid(newline + 1).trimmed();
+        }
+        if (status == QProcess::NormalExit && code == 0) {
+            static const QRegularExpression tag(QStringLiteral(R"(^v[0-9]+\.[0-9]+\.[0-9]+$)"));
+            availableVersion_ = tag.match(output).hasMatch() ? output : QString();
+            lastUpdateCheck_ = QDateTime::currentDateTime();
+            QSettings().setValue("updates/lastSuccessfulCheck", lastUpdateCheck_);
+            updateCheckError_.clear();
+        } else {
+            updateCheckError_ = output.isEmpty() ? QStringLiteral("無法檢查更新。") : output;
+        }
+        emit updateChanged();
+    });
+#endif
+}
 
-Backend::~Backend() {
-    ime_client_free(client_);
+bool Backend::refreshInputSettings() {
+    const auto error = loadInputSettings(inputSettingsPath(), inputSettings_);
+    if (!error.isEmpty()) {
+        emit failed(QStringLiteral("無法讀取輸入設定：%1").arg(error));
+        return false;
+    }
+    emit inputSettingsChanged();
+    return true;
+}
+
+bool Backend::saveInputSettings(const QString &rightContext, int preeditChars,
+                                bool wrongTones, bool typoFixing, int llmIdle, int llmThreads,
+                                int gpuLayers, int ghostChars, int pageSize, bool history) {
+    const InputSettings edited{
+        .rightContext = rightContext.toLatin1(),
+        .preeditChars = preeditChars,
+        .wrongTones = wrongTones,
+        .typoFixing = typoFixing,
+        .llmIdle = llmIdle,
+        .llmThreads = llmThreads,
+        .gpuLayers = gpuLayers,
+        .ghostChars = ghostChars,
+        .pageSize = pageSize,
+        .history = history,
+    };
+    InputSettings saved;
+    const auto error = ::saveInputSettings(inputSettingsPath(), inputSettings_, edited, saved);
+    if (!error.isEmpty()) {
+        emit failed(QStringLiteral("無法儲存輸入設定：%1").arg(error));
+        return false;
+    }
+    inputSettings_ = saved;
+    emit inputSettingsChanged();
+    return true;
+}
+
+void Backend::setCandidateTheme([[maybe_unused]] const QString &mode) {
+#ifndef Q_OS_WIN
+    const bool followSystem = mode == QLatin1String("system");
+    const QVariantMap config{
+        {QStringLiteral("Theme"), mode == QLatin1String("dark")
+                                      ? QStringLiteral("chengyi-dark")
+                                      : QStringLiteral("chengyi-light")},
+        {QStringLiteral("DarkTheme"), QStringLiteral("chengyi-dark")},
+        {QStringLiteral("UseDarkTheme"), followSystem ? QStringLiteral("True")
+                                                       : QStringLiteral("False")},
+    };
+    auto message = QDBusMessage::createMethodCall(
+        QStringLiteral("org.fcitx.Fcitx5"), QStringLiteral("/controller"),
+        QStringLiteral("org.fcitx.Fcitx.Controller1"), QStringLiteral("SetConfig"));
+    message << QStringLiteral("fcitx://config/addon/classicui")
+            << QVariant::fromValue(QDBusVariant(config));
+    auto *watcher = new QDBusPendingCallWatcher(QDBusConnection::sessionBus().asyncCall(message), this);
+    connect(watcher, &QDBusPendingCallWatcher::finished, this, [this](QDBusPendingCallWatcher *call) {
+        const QDBusPendingReply<> reply = *call;
+        call->deleteLater();
+        if (reply.isError()) {
+            emit failed(QStringLiteral("無法更新候選字主題，請確認 Fcitx5 已啟動後再選一次。"));
+        }
+    });
+#endif
 }
 
 void Backend::applyColorScheme(const QString &mode) {
@@ -33,37 +199,118 @@ void Backend::applyColorScheme(const QString &mode) {
 }
 
 void Backend::refresh() {
-    QVariantList list;
-    uint32_t total = 0;
-    const bool ok = ime_admin_list(client_, collect, &list, &total) != 0;
-    connected_ = ok;
-    words_ = ok ? list : QVariantList{};
-    total_ = ok ? static_cast<int>(total) : 0;
-    emit wordsChanged();
-    if (!ok) emit failed(QString::fromUtf8(ime_admin_error(client_)));
+    if (busy()) return;
+    struct Result {
+        QVariantList list;
+        uint32_t total = 0;
+        bool ok = false;
+        QString error;
+    };
+    wordsChannel_.run(this, [](ImeClient *client) {
+        Result r;
+        r.ok = ime_admin_list(client, collect, &r.list, &r.total) != 0;
+        if (!r.ok) r.error = QString::fromUtf8(ime_admin_error(client));
+        return r;
+    }, [this](Result r) {
+        connected_ = r.ok;
+        words_ = r.ok ? std::move(r.list) : QVariantList{};
+        total_ = r.ok ? static_cast<int>(r.total) : 0;
+        emit wordsChanged();
+        emit busyChanged();
+        if (!r.ok) emit failed(r.error);
+    });
+    emit busyChanged();
 }
 
-bool Backend::finish(int ok, bool reload) {
-    if (!ok) {
-        emit failed(QString::fromUtf8(ime_admin_error(client_)));
-        return false;
+void Backend::refreshPlugins() {
+    struct Result {
+        QVariantList list;
+        bool ok = false;
+        QString error;
+    };
+    pluginsChannel_.run(this, [](ImeClient *client) {
+        Result r;
+        r.ok = ime_admin_list_plugins(client, collectPlugin, &r.list) != 0;
+        if (!r.ok) r.error = QString::fromUtf8(ime_admin_error(client));
+        return r;
+    }, [this](Result r) {
+        plugins_ = std::move(r.list);
+        pluginsAvailable_ = r.ok;
+        pluginsError_ = r.error;
+        emit pluginsChanged();
+    });
+}
+
+void Backend::openPluginFolder() {
+    const QString data = QStandardPaths::writableLocation(QStandardPaths::GenericDataLocation);
+    const QString path = data + QStringLiteral("/chengyi-ime/plugins");
+    if (data.isEmpty() || !QDir().mkpath(path) || !QDesktopServices::openUrl(QUrl::fromLocalFile(path))) {
+        emit failed(QStringLiteral("無法開啟外掛資料夾"));
     }
-    if (reload) refresh();
-    return true;
 }
 
-bool Backend::addWord(const QString &zhuyin, const QString &text) {
-    return finish(ime_admin_add(client_, zhuyin.toUtf8().constData(), text.toUtf8().constData()), true);
+void Backend::updateWords(std::function<int(ImeClient *)> operation, std::function<void()> onSuccess) {
+    if (busy()) return;
+    wordsChannel_.run(this, [operation](ImeClient *client) {
+        return operation(client) ? QString() : QString::fromUtf8(ime_admin_error(client));
+    }, [this, onSuccess](const QString &error) {
+        if (!error.isNull()) {
+            emit busyChanged();
+            emit failed(error);
+            return;
+        }
+        onSuccess();
+        refresh();
+    });
+    emit busyChanged();
 }
 
-bool Backend::forgetWord(const QString &text) {
-    return finish(ime_admin_forget(client_, text.toUtf8().constData()), true);
+void Backend::addWord(const QString &zhuyin, const QString &text) {
+    updateWords([zhuyin, text](ImeClient *client) {
+        return ime_admin_add(client, zhuyin.toUtf8().constData(), text.toUtf8().constData());
+    }, [this, zhuyin, text] { emit wordAdded(zhuyin, text); });
 }
 
-bool Backend::forgetLearned() {
-    return finish(ime_admin_forget_learned(client_), true);
+void Backend::forgetWord(const QString &text) {
+    updateWords([text](ImeClient *client) {
+        return ime_admin_forget(client, text.toUtf8().constData());
+    }, [this, text] { emit notice(QStringLiteral("已忘記「%1」").arg(text)); });
 }
 
-bool Backend::clearHistory() {
-    return finish(ime_admin_clear_history(client_), true);
+void Backend::forgetLearned() {
+    updateWords(ime_admin_forget_learned, [this] { emit notice(QStringLiteral("已清除所有已學到的詞")); });
+}
+
+void Backend::checkForUpdates() {
+    if (!updatesSupported() || updating() || checkingUpdate()) return;
+    if (!startUpdateScript(updateCheck_, true)) {
+        updateCheckError_ = QStringLiteral("無法讀取更新程式。");
+        emit updateChanged();
+    }
+}
+
+void Backend::updateSoftware() {
+    if (!updatesSupported() || updating() || checkingUpdate() || reloadPending_) return;
+    updateStatus_ = QStringLiteral("正在檢查 GitHub 正式版…");
+    if (!startUpdateScript(updater_, false)) {
+        updateStatus_ = QStringLiteral("無法讀取更新程式。");
+        emit updateChanged();
+        emit failed(updateStatus_);
+    }
+}
+
+void Backend::retryReload() {
+    if (updating() || !reloadPending_) return;
+    retryingReload_ = true;
+    updateStatus_ = QStringLiteral("正在重新載入輸入法。");
+    prepareUpdateProcess(updater_);
+    updater_.start("/usr/bin/bash", {"/usr/lib/chengyi-ime/reload-session"});
+}
+
+void Backend::clearActivity() {
+    updateWords(ime_admin_clear_activity, [this] { emit notice(QStringLiteral("已清除輸入紀錄，保留手動新增的詞")); });
+}
+
+void Backend::clearHistory() {
+    updateWords(ime_admin_clear_history, [this] { emit notice(QStringLiteral("已清除全部輸入紀錄")); });
 }

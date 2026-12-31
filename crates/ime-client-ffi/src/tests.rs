@@ -297,7 +297,7 @@ fn drain_emits_flat_action_sequences() {
         (2, Action::Notice("提示".into())),
     ]);
     let mut out: Vec<(u32, u64, String, u32)> = Vec::new();
-    let n = unsafe { ime_client_drain(&mut c, collect, (&raw mut out).cast()) };
+    let n = unsafe { ime_client_drain(&mut c, Some(collect), (&raw mut out).cast()) };
     assert_eq!(n, 3);
     let kinds: Vec<u32> = out.iter().map(|a| a.0).collect();
     assert_eq!(
@@ -372,7 +372,7 @@ fn admin_server(
             tx.send(req.clone()).ok();
             for f in answer(req) {
                 let f = match f {
-                    Frame::AdminReply { reply, .. } => Frame::AdminReply { id, reply },
+                    Frame::AdminReply { id: 0, reply } => Frame::AdminReply { id, reply },
                     other => other,
                 };
                 write_frame(&mut s, &f).ok();
@@ -469,6 +469,7 @@ fn admin_times_out_when_the_daemon_stays_silent() {
     let started = Instant::now();
     assert!(c.admin(AdminReq::ListWords).is_err());
     assert!(started.elapsed() < Duration::from_secs(2));
+    assert!(!c.is_connected());
 }
 
 extern "C" fn collect_word(
@@ -495,12 +496,24 @@ fn c_api_lists_words_and_exposes_the_last_error() {
         AdminReq::ListWords => vec![Frame::AdminReply {
             id: 0,
             reply: AdminReply::Words {
-                total: 7,
+                total: 2,
                 words: vec![WordInfo {
                     zhuyin: "ㄌㄧˇ".into(),
                     text: "李".into(),
                     count: 2,
                     manual: false,
+                }],
+            },
+        }],
+        AdminReq::ListWordsFrom { offset: 1 } => vec![Frame::AdminReply {
+            id: 0,
+            reply: AdminReply::Words {
+                total: 2,
+                words: vec![WordInfo {
+                    zhuyin: "ㄨㄤˊ".into(),
+                    text: "王".into(),
+                    count: 1,
+                    manual: true,
                 }],
             },
         }],
@@ -518,14 +531,20 @@ fn c_api_lists_words_and_exposes_the_last_error() {
         assert_eq!(
             ime_admin_list(
                 c,
-                collect_word,
+                Some(collect_word),
                 (&mut got as *mut Vec<_>).cast(),
                 &mut total
             ),
             1
         );
-        assert_eq!(total, 7);
-        assert_eq!(got, vec![("ㄌㄧˇ".to_string(), "李".to_string(), 2, false)]);
+        assert_eq!(total, 2);
+        assert_eq!(
+            got,
+            vec![
+                ("ㄌㄧˇ".to_string(), "李".to_string(), 2, false),
+                ("ㄨㄤˊ".to_string(), "王".to_string(), 1, true)
+            ]
+        );
         assert_eq!(ime_admin_clear_history(c), 0);
         assert_eq!(
             CStr::from_ptr(ime_admin_error(c)).to_str().unwrap(),
@@ -534,6 +553,7 @@ fn c_api_lists_words_and_exposes_the_last_error() {
         let text = CString::new("李").unwrap();
         assert_eq!(ime_admin_forget(c, text.as_ptr()), 1);
         assert_eq!(ime_admin_forget_learned(c), 1);
+        assert_eq!(ime_admin_clear_activity(c), 1);
         ime_client_free(c);
     }
     assert_eq!(unsafe { ime_admin_forget_learned(std::ptr::null_mut()) }, 0);
@@ -585,7 +605,7 @@ fn c_api_reports_and_switches_the_model() {
         let c = ime_client_new(ep_c.as_ptr());
         let mut got = ModelSeen::new();
         assert_eq!(
-            ime_admin_model_status(c, collect_model, (&mut got as *mut ModelSeen).cast()),
+            ime_admin_model_status(c, Some(collect_model), (&mut got as *mut ModelSeen).cast()),
             1
         );
         assert_eq!(
@@ -613,5 +633,448 @@ fn c_api_reports_and_switches_the_model() {
         AdminReq::SetModel {
             path: "/m/other.gguf".into()
         }
+    );
+}
+
+#[test]
+fn inactive_contexts_are_not_replayed() {
+    let mut c = ImeClient::new("/nonexistent/x.sock");
+    c.request(
+        ShellMsg::FocusIn {
+            ctx: 1,
+            program: "test".into(),
+            caps: 0,
+        },
+        1,
+    );
+    c.request(ShellMsg::FocusOut { ctx: 1 }, 1);
+    assert!(c.contexts.is_empty());
+}
+
+#[test]
+fn incomplete_word_pages_stop_without_a_retry_loop() {
+    let d = Dir::new();
+    let ep = d.endpoint();
+    let seen = admin_server(&ep, |_| {
+        vec![Frame::AdminReply {
+            id: 0,
+            reply: AdminReply::Words {
+                total: 1,
+                words: Vec::new(),
+            },
+        }]
+    });
+    let mut c = client_for(&ep);
+    assert!(c.list_words().is_err());
+    assert_eq!(seen.try_iter().count(), 1);
+}
+
+#[test]
+fn changing_fields_drops_in_flight_preedit_for_that_context_only() {
+    let d = Dir::new();
+    let ep = d.endpoint();
+    let _rx = server(
+        &ep,
+        1,
+        Box::new(|s, id, _| {
+            for ctx in [2, 3] {
+                write_frame(
+                    s,
+                    &Frame::Push {
+                        ctx,
+                        actions: vec![Action::Candidates {
+                            items: vec!["舊文字".into()],
+                            selected: 0,
+                        }],
+                    },
+                )
+                .unwrap();
+            }
+            reply(
+                s,
+                id,
+                false,
+                vec![Action::Candidates {
+                    items: vec![],
+                    selected: 0,
+                }],
+            );
+        }),
+    );
+    let mut c = client_for(&ep);
+    c.request(
+        ShellMsg::FocusIn {
+            ctx: 3,
+            program: "editor".into(),
+            caps: ime_protocol::caps::SENSITIVE,
+        },
+        3,
+    );
+    let actions = c.take_actions();
+    assert_eq!(actions.len(), 2);
+    assert_eq!(actions[0].0, 2);
+    assert!(matches!(&actions[1], (3, Action::Candidates {items, ..}) if items.is_empty()));
+}
+
+#[test]
+fn null_callbacks_are_rejected_without_ub() {
+    unsafe {
+        let c = ime_client_new(c"/nonexistent/x.sock".as_ptr());
+        let u = std::ptr::null_mut();
+        assert_eq!(ime_client_drain(c, None, u), 0);
+        assert_eq!(ime_admin_list(c, None, u, std::ptr::null_mut()), 0);
+        assert_eq!(ime_admin_list_plugins(c, None, u), 0);
+        assert_eq!(ime_admin_model_status(c, None, u), 0);
+        ime_client_free(c);
+    }
+}
+
+#[test]
+fn stale_admin_replies_do_not_overwrite_the_current_one() {
+    let d = Dir::new();
+    let ep = d.endpoint();
+    admin_server(&ep, |_| {
+        vec![
+            Frame::AdminReply {
+                id: 9999,
+                reply: AdminReply::Error("stale".into()),
+            },
+            done(),
+        ]
+    });
+    let mut c = client_for(&ep);
+    assert!(matches!(
+        c.admin(AdminReq::ClearHistory),
+        Ok(AdminReply::Done)
+    ));
+}
+
+#[test]
+fn surrounding_sends_only_bounded_utf8_before_cursor() {
+    let d = Dir::new();
+    let ep = d.endpoint();
+    let rx = server(&ep, 1, Box::new(|s, id, _| reply(s, id, true, vec![])));
+    let mut c = client_for(&ep);
+    let tail = "😀".repeat(ime_protocol::SURROUNDING_CHARS);
+    let prefix = "字".repeat(90_000) + &tail;
+    let doc = CString::new(format!("{prefix}右邊")).unwrap();
+    for (cursor, expected) in [(prefix.len() + 1, tail.as_str()), (0, ""), (3, "字")] {
+        assert_eq!(
+            unsafe { ime_surrounding(&mut c, 2, doc.as_ptr(), cursor as u32) },
+            1
+        );
+        assert_eq!(
+            rx.recv().unwrap().1,
+            ShellMsg::Surrounding {
+                ctx: 2,
+                text: expected.to_owned(),
+                cursor: expected.len() as u32,
+            }
+        );
+    }
+}
+
+#[test]
+fn sized_surrounding_handles_nonterminated_utf8_and_embedded_nuls() {
+    let d = Dir::new();
+    let ep = d.endpoint();
+    let rx = server(&ep, 1, Box::new(|s, id, _| reply(s, id, true, vec![])));
+    let mut c = client_for(&ep);
+    let text = "左\0😀右";
+    let tail = "😀".repeat(ime_protocol::SURROUNDING_CHARS);
+    let prefix = "字".repeat(90_000) + &tail;
+    let doc = format!("{prefix}{}", "右".repeat(90_000));
+    for (input, cursor, expected) in [
+        (text, 0, ""),
+        (text, "左\0".len() + 1, "左\0"),
+        (text, usize::MAX, text),
+        (doc.as_str(), prefix.len(), tail.as_str()),
+    ] {
+        assert_eq!(
+            unsafe { ime_surrounding_n(&mut c, 2, input.as_ptr().cast(), input.len(), cursor) },
+            1
+        );
+        assert_eq!(
+            rx.recv().unwrap().1,
+            ShellMsg::Surrounding {
+                ctx: 2,
+                text: expected.to_owned(),
+                cursor: expected.len() as u32,
+            }
+        );
+    }
+}
+
+#[test]
+fn opt_in_surrounding_bounds_both_sides_and_preserves_the_byte_cursor() {
+    let d = Dir::new();
+    let ep = d.endpoint();
+    let rx = server(&ep, 1, Box::new(|s, id, _| reply(s, id, true, vec![])));
+    let mut c = client_for(&ep);
+    assert_eq!(unsafe { ime_focus_in(&mut c, 2, c"kate".as_ptr(), 0) }, 1);
+    assert!(matches!(rx.recv().unwrap().1, ShellMsg::FocusIn { .. }));
+    let left = "字".repeat(ime_protocol::SURROUNDING_CHARS);
+    let right = "右😀\0右😀123";
+    assert_eq!(right.chars().count(), ime_protocol::RIGHT_CONTEXT_CHARS);
+    let prefix = "a".repeat(90_000) + &left;
+    let right_doc = format!("{right}{}", "無".repeat(90_000));
+    let doc = format!("{prefix}{right_doc}");
+    for (input, cursor, expected_left, expected_right) in [
+        (doc.as_str(), prefix.len(), left.as_str(), right),
+        (right_doc.as_str(), 0, "", right),
+        ("左😀右", "左".len() + 1, "左", ""),
+        ("左😀右", usize::MAX, "左😀右", ""),
+        ("", 0, "", ""),
+    ] {
+        assert_eq!(
+            unsafe {
+                ime_surrounding_with_right_n(&mut c, 2, input.as_ptr().cast(), input.len(), cursor)
+            },
+            1
+        );
+        assert_eq!(
+            rx.recv().unwrap().1,
+            ShellMsg::Surrounding {
+                ctx: 2,
+                text: format!("{expected_left}{expected_right}"),
+                cursor: expected_left.len() as u32,
+            }
+        );
+    }
+}
+
+#[test]
+fn opt_in_surrounding_does_not_send_text_for_private_or_inactive_contexts() {
+    let d = Dir::new();
+    let ep = d.endpoint();
+    let rx = server(&ep, 1, Box::new(|s, id, _| reply(s, id, true, vec![])));
+    let mut c = client_for(&ep);
+    let snapshot = |c: &mut ImeClient| unsafe {
+        ime_surrounding_with_right_n(c, 2, c"秘密".as_ptr(), "秘密".len(), 0)
+    };
+    assert_eq!(snapshot(&mut c), 0);
+    for (program, flags) in [
+        (c"org.keepassxc.KeePassXC", 0),
+        (c"org.kde.konsole", 0),
+        (c"kate", caps::PASSWORD),
+        (c"kate", caps::SENSITIVE),
+        (c"kate", caps::TERMINAL),
+    ] {
+        assert_eq!(
+            unsafe { ime_focus_in(&mut c, 2, program.as_ptr(), flags) },
+            1
+        );
+        assert!(matches!(rx.recv().unwrap().1, ShellMsg::FocusIn { .. }));
+        assert_eq!(snapshot(&mut c), 0);
+    }
+    assert_eq!(unsafe { ime_focus_out(&mut c, 2) }, 1);
+    assert!(matches!(rx.recv().unwrap().1, ShellMsg::FocusOut { .. }));
+    assert_eq!(snapshot(&mut c), 0);
+}
+
+#[test]
+fn synced_surrounding_deduplicates_bounded_text_and_preserves_cursor_and_selection() {
+    let d = Dir::new();
+    let ep = d.endpoint();
+    let rx = server(&ep, 1, Box::new(|s, id, _| reply(s, id, false, vec![])));
+    let mut c = client_for(&ep);
+    c.request(
+        ShellMsg::FocusIn {
+            ctx: 2,
+            program: "kate".into(),
+            caps: 0,
+        },
+        2,
+    );
+    assert!(matches!(rx.recv().unwrap().1, ShellMsg::FocusIn { .. }));
+
+    let left = "字".repeat(ime_protocol::SURROUNDING_CHARS - 1) + "a";
+    let mut doc = "無".repeat(90_000) + &left + "右😀末";
+    let cursor = doc.len() - "右😀末".len();
+    let sync = |c: &mut ImeClient, doc: &str, cursor, right| unsafe {
+        ime_sync_surrounding_n(c, 2, doc.as_ptr().cast(), doc.len(), cursor, right)
+    };
+    sync(&mut c, &doc, cursor, 2);
+    for _ in 0..1_000 {
+        sync(&mut c, &doc, cursor, 2);
+    }
+    doc.replace_range(.."無".len(), "外");
+    sync(&mut c, &doc, cursor, 2);
+    doc.replace_range(cursor..cursor + "右".len(), "新");
+    sync(&mut c, &doc, cursor, 2);
+    sync(&mut c, &doc, cursor, 0);
+    sync(&mut c, "左😀", "左".len(), 2);
+    sync(&mut c, "左😀", "左😀".len(), 2);
+    sync(&mut c, "", 0, 0);
+    sync(&mut c, "", 0, 0);
+    assert_eq!(c.contexts[&2].surrounding.as_ref().unwrap().text.len(), 0);
+    c.request(key(2, 'x'), 2);
+
+    for (left, right) in [
+        (left.as_str(), "右😀"),
+        (left.as_str(), "新😀"),
+        (left.as_str(), ""),
+        ("左", "😀"),
+        ("左😀", ""),
+        ("", ""),
+    ] {
+        assert_eq!(
+            rx.recv().unwrap().1,
+            ShellMsg::Surrounding {
+                ctx: 2,
+                text: format!("{left}{right}"),
+                cursor: left.len() as u32,
+            }
+        );
+    }
+    assert_eq!(rx.recv().unwrap().1, key(2, 'x'));
+}
+
+#[test]
+fn synced_surrounding_replays_latest_before_keys_and_resends_after_a_commit() {
+    let d = Dir::new();
+    let ep = d.endpoint();
+    let rx = server(
+        &ep,
+        2,
+        Box::new(|s, id, msg| match msg {
+            ShellMsg::Surrounding { text, .. } if text == "失敗" => {
+                s.shutdown(std::net::Shutdown::Both).ok();
+            }
+            ShellMsg::Key { key, .. } if key.ch == Some('a') => {
+                reply(s, id, true, vec![Action::Commit("提交".into())]);
+            }
+            _ => reply(s, id, false, vec![]),
+        }),
+    );
+    let mut c = client_for(&ep);
+    let focus = ShellMsg::FocusIn {
+        ctx: 2,
+        program: "kate".into(),
+        caps: 0,
+    };
+    let snapshot = |text: &str| ShellMsg::Surrounding {
+        ctx: 2,
+        text: text.into(),
+        cursor: text.len() as u32,
+    };
+    c.request(focus.clone(), 2);
+    let epoch = unsafe { ime_client_connection_epoch(&mut c) };
+    c.sync_surrounding(2, "成功".as_bytes(), "成功".len(), 0);
+    c.request(key(2, 'a'), 2);
+    c.sync_surrounding(2, "成功".as_bytes(), "成功".len(), 0);
+    c.sync_surrounding(2, "失敗".as_bytes(), "失敗".len(), 0);
+    assert_eq!(unsafe { ime_client_connection_epoch(&mut c) }, 0);
+    c.reconnect_interval = Duration::MAX;
+    c.sync_surrounding(2, "最新".as_bytes(), "最新".len(), 0);
+    c.reconnect_interval = Duration::ZERO;
+    c.request(key(2, 'b'), 2);
+    assert_ne!(unsafe { ime_client_connection_epoch(&mut c) }, epoch);
+    c.sync_surrounding(2, "最新".as_bytes(), "最新".len(), 0);
+    c.request(key(2, 'c'), 2);
+
+    for expected in [
+        (0, focus.clone()),
+        (0, snapshot("成功")),
+        (0, key(2, 'a')),
+        (0, snapshot("成功")),
+        (0, snapshot("失敗")),
+        (1, focus),
+        (1, snapshot("最新")),
+        (1, key(2, 'b')),
+        (1, key(2, 'c')),
+    ] {
+        assert_eq!(rx.recv().unwrap(), expected);
+    }
+}
+
+#[test]
+fn synced_surrounding_drops_the_snapshot_on_privacy_and_focus_boundaries() {
+    let d = Dir::new();
+    let ep = d.endpoint();
+    let rx = server(&ep, 1, Box::new(|s, id, _| reply(s, id, false, vec![])));
+    let mut c = client_for(&ep);
+    c.sync_surrounding(2, b"secret", 0, usize::MAX);
+    for (program, flags, is_private) in [
+        ("kate", 0, false),
+        ("kate", caps::PASSWORD, true),
+        ("org.kde.konsole", 0, true),
+        ("org.keepassxc.KeePassXC", 0, true),
+        ("kate", caps::SENSITIVE, true),
+        ("kate", caps::TERMINAL, true),
+        ("kate", 0, false),
+    ] {
+        let focus = ShellMsg::FocusIn {
+            ctx: 2,
+            program: program.into(),
+            caps: flags,
+        };
+        c.request(focus.clone(), 2);
+        c.sync_surrounding(2, b"public", 3, 2);
+        assert_eq!(rx.recv().unwrap().1, focus);
+        if is_private {
+            assert!(c.contexts[&2].surrounding.is_none());
+        } else {
+            assert_eq!(
+                rx.recv().unwrap().1,
+                ShellMsg::Surrounding {
+                    ctx: 2,
+                    text: "publi".into(),
+                    cursor: 3
+                }
+            );
+        }
+    }
+    c.request(ShellMsg::FocusOut { ctx: 2 }, 2);
+    c.sync_surrounding(2, b"secret", 0, usize::MAX);
+    c.request(key(3, 'x'), 3);
+    assert_eq!(rx.recv().unwrap().1, ShellMsg::FocusOut { ctx: 2 });
+    assert_eq!(rx.recv().unwrap().1, key(3, 'x'));
+}
+
+#[test]
+fn surrounding_response_replaces_earlier_push_with_stale_preedit() {
+    let d = Dir::new();
+    let ep = d.endpoint();
+    let preedit = |text: &str| Action::Preedit {
+        segments: vec![PreeditSeg {
+            text: text.into(),
+            style: 0,
+        }],
+        cursor: 0,
+    };
+    let _rx = server(
+        &ep,
+        1,
+        Box::new(move |s, id, msg| {
+            let actions = if matches!(msg, ShellMsg::Surrounding { .. }) {
+                write_frame(
+                    s,
+                    &Frame::Push {
+                        ctx: 2,
+                        actions: vec![preedit("舊"), Action::Notice("保留".into())],
+                    },
+                )
+                .unwrap();
+                vec![preedit("新")]
+            } else {
+                vec![]
+            };
+            reply(s, id, false, actions);
+        }),
+    );
+    let mut c = client_for(&ep);
+    c.request(
+        ShellMsg::FocusIn {
+            ctx: 2,
+            program: "kate".into(),
+            caps: 0,
+        },
+        2,
+    );
+    c.sync_surrounding(2, b"new", 1, 2);
+    assert_eq!(
+        c.take_actions(),
+        [(2, Action::Notice("保留".into())), (2, preedit("新"))]
     );
 }

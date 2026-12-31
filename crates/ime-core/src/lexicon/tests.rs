@@ -18,6 +18,25 @@ fn preferred_spelling_is_ranked_first_without_hiding_the_variant() {
     );
 }
 
+#[test]
+fn preferred_spelling_shares_the_word_pairs_of_its_variants() {
+    let lex = MemLexicon::from_tsv(
+        "明天\tㄇㄧㄥˊ ㄊㄧㄢ\t10\n公布\tㄍㄨㄥ ㄅㄨˋ\t10\n公佈\tㄍㄨㄥ ㄅㄨˋ\t10\n\
+         #! prefer-spelling 公佈 公布\n",
+    )
+    .unwrap()
+    .with_corpus_bigrams_tsv("明天\t公佈\t4\n今天\t公佈\t1\n今天\t公布\t3\n")
+    .unwrap();
+    assert!((lex.bigram("明天", "公布") - 4.0).abs() < 1e-3);
+    assert!((lex.bigram("明天", "公佈") - 4.0).abs() < 1e-3);
+    assert!((lex.bigram("今天", "公布") - 3.0).abs() < 1e-3);
+    assert!((lex.bigram("今天", "公佈") - 1.0).abs() < 1e-3);
+    assert!(lex.bigram_cap("明天").unwrap() >= lex.bigram("明天", "公布"));
+
+    let own = lex.with_bigrams([(("明天".into(), "公佈".into()), 5.0)].into());
+    assert!(own.bigram("明天", "公佈") > own.bigram("明天", "公布"));
+}
+
 fn syl(s: &str) -> Syllable {
     Syllable::parse(s).unwrap()
 }
@@ -217,7 +236,7 @@ fn english_list_is_case_insensitive_and_keeps_max_freq() {
     assert!(lex.contains("HELLO"));
     assert!(lex.contains("world"));
     assert!(!lex.contains("nope"));
-    assert_eq!(lex.words["hello"], 5.0);
+    assert_eq!(lex.freq("hello"), Some(5.0));
 }
 
 #[test]
@@ -243,11 +262,11 @@ fn english_list_rejects_bad_rows() {
 fn english_add_trims_and_keeps_existing_frequency() {
     let mut lex = EnglishLexicon::from_list("rust\t9\n").unwrap();
     lex.add("  Rust  ");
-    assert_eq!(lex.words["rust"], 9.0);
+    assert_eq!(lex.freq("rust"), Some(9.0));
     lex.add("Tokio");
     assert!(lex.contains("tokio"));
     lex.add("   ");
-    assert_eq!(lex.words.len(), 2);
+    assert_eq!(lex.ends.len(), 2);
 }
 
 #[test]
@@ -381,10 +400,10 @@ fn bigrams_are_looked_up_by_previous_and_next_word() {
 }
 
 #[test]
-fn learned_words_come_first_for_their_reading() {
+fn a_single_learned_word_keeps_a_common_homophone_first() {
     let base =
         MemLexicon::from_tsv("王曉明\tㄨㄤˊ ㄒㄧㄠˇ ㄇㄧㄥˊ\t900\n王\tㄨㄤˊ\t500\n").unwrap();
-    let words = vec![
+    let mut words = vec![
         ("ㄨㄤˊ ㄒㄧㄠˇ ㄇㄧㄥˊ".to_string(), "王小明".to_string(), 1),
         (
             "ㄨㄤˊ ㄉㄚˋ ㄇㄧㄥˊ ㄖㄣˊ".to_string(),
@@ -396,7 +415,7 @@ fn learned_words_come_first_for_their_reading() {
     let lex = base.with_user_words(&words);
     assert_eq!(
         texts(&lex.lookup(&syls("ㄨㄤˊ ㄒㄧㄠˇ ㄇㄧㄥˊ"))),
-        vec!["王小明", "王曉明"]
+        vec!["王曉明", "王小明"]
     );
     assert_eq!(
         texts(&lex.lookup(&syls("ㄨㄤˊ ㄉㄚˋ ㄇㄧㄥˊ ㄖㄣˊ"))),
@@ -409,6 +428,43 @@ fn learned_words_come_first_for_their_reading() {
         vec!["王曉明"]
     );
     assert!(Arc::ptr_eq(&base.index, &lex.index));
+
+    words[0].2 = 2;
+    let confirmed = lex.with_user_words(&words);
+    assert_eq!(
+        texts(&confirmed.lookup(&syls("ㄨㄤˊ ㄒㄧㄠˇ ㄇㄧㄥˊ"))),
+        ["王小明", "王曉明"]
+    );
+
+    words[0].2 = 1;
+    let plugin = base.with_plugin_words(&words);
+    assert_eq!(
+        texts(&plugin.lookup(&syls("ㄨㄤˊ ㄒㄧㄠˇ ㄇㄧㄥˊ"))),
+        ["王小明", "王曉明"]
+    );
+}
+
+#[test]
+fn refreshing_personal_words_keeps_plugin_words_and_completions() {
+    let base = MemLexicon::from_tsv("王\tㄨㄤˊ\t500\n")
+        .unwrap()
+        .with_plugin_words(&[("ㄨㄤˊ ㄒㄧㄠˇ ㄇㄧㄥˊ".into(), "王小明".into(), 5)]);
+    let learned = base.with_user_words(&[
+        ("ㄨㄤˊ ㄒㄧㄠˇ ㄇㄧㄥˊ".into(), "王曉明".into(), 1),
+        ("ㄨㄤˊ ㄒㄧㄠˇ ㄇㄧㄥˊ".into(), "王小明".into(), 1),
+    ]);
+    assert_eq!(
+        texts(&learned.lookup(&syls("ㄨㄤˊ ㄒㄧㄠˇ ㄇㄧㄥˊ"))),
+        ["王小明", "王曉明"]
+    );
+
+    let cleared = learned.with_user_words(&[]);
+    assert_eq!(
+        texts(&cleared.lookup(&syls("ㄨㄤˊ ㄒㄧㄠˇ ㄇㄧㄥˊ"))),
+        ["王小明"]
+    );
+    assert_eq!(cleared.completions(&syls("ㄨㄤˊ"), "", 1)[0].text, "王小明");
+    assert!(Arc::ptr_eq(&base.plugins, &cleared.plugins));
 }
 
 #[test]
@@ -571,4 +627,138 @@ fn other_neutral_tone_words_keep_the_full_penalty() {
         "{}",
         de.cost
     );
+}
+
+#[test]
+fn compiled_lexicon_round_trips_byte_for_byte_and_behaves_the_same() {
+    let src = "你\tㄋㄧˇ\t10\n妳\tㄋㄧˇ\t5\n好\tㄏㄠˇ\t100\n你好\tㄋㄧˇ ㄏㄠˇ\t50\n\
+               台灣\tㄊㄞˊ ㄨㄢ\t10\n臺灣\tㄊㄞˊ ㄨㄢ\t2\n\
+               #! word-penalty 0.5\n#! prefer-spelling 台灣 臺灣\n";
+    let lex = MemLexicon::from_tsv(src).unwrap();
+    let bytes = lex.to_bytes();
+    let back = MemLexicon::from_bytes(&bytes).unwrap();
+
+    assert_eq!(bytes, back.to_bytes());
+
+    assert_eq!(lex.len(), back.len());
+    assert_eq!(lex.total, back.total);
+    assert_eq!(
+        texts(&lex.lookup(&syls("ㄋㄧˇ ㄏㄠˇ"))),
+        texts(&back.lookup(&syls("ㄋㄧˇ ㄏㄠˇ")))
+    );
+    assert_eq!(texts(&back.lookup(&syls("ㄋㄧˇ"))), ["你", "妳"]);
+    assert_eq!(back.preferred_spelling("台灣"), Some("臺灣"));
+    assert!(back.is_preferred_spelling("臺灣"));
+    assert_eq!(
+        back.is_common_syllable(&syl("ㄏㄠˇ")),
+        lex.is_common_syllable(&syl("ㄏㄠˇ"))
+    );
+}
+
+#[test]
+fn from_bytes_rejects_corrupt_input() {
+    assert!(MemLexicon::from_bytes(b"").is_err());
+    assert!(MemLexicon::from_bytes(b"not a lexicon bin file").is_err());
+    let mut good = MemLexicon::from_tsv("好\tㄏㄠˇ\t1\n").unwrap().to_bytes();
+    good.truncate(good.len() - 1);
+    assert!(MemLexicon::from_bytes(&good).is_err(), "截斷的檔案應被拒絕");
+}
+
+#[test]
+fn candidate_buffer_replaces_results_and_reuses_capacity() {
+    let lex = MemLexicon::from_tsv("他\tㄊㄚ\t10\n她\tㄊㄚ\t5\n").unwrap();
+    let hit = [Syllable::parse("ㄊㄚ").unwrap()];
+    let mut buf = LookupBuffer::default();
+    lex.candidates_into(&hit, &mut buf);
+    assert_eq!(buf.entries.len(), 2);
+    let capacity = (buf.entries.capacity(), buf.best.capacity());
+    lex.candidates_into(&[Syllable::parse("ㄇㄚ").unwrap()], &mut buf);
+    assert!(buf.entries.is_empty());
+    assert_eq!((buf.entries.capacity(), buf.best.capacity()), capacity);
+    lex.candidates_into(&hit, &mut buf);
+    assert_eq!(owned_entries(buf.entries), lex.lookup(&hit));
+}
+
+#[test]
+fn mapped_lexicon_owns_backing_and_rejects_truncation() {
+    let lex = MemLexicon::from_tsv("𠮷\tㄐㄧˊ\t8\n吉\tㄐㄧˊ\t4\n你好\tㄋㄧˇ ㄏㄠˇ\t10\n").unwrap();
+    let bytes = Arc::new(lex.to_bytes());
+    for n in 0..bytes.len() {
+        assert!(MemLexicon::from_mapped(Arc::new(bytes[..n].to_vec())).is_err());
+    }
+    let weak = Arc::downgrade(&bytes);
+    let mapped = MemLexicon::from_mapped(bytes).unwrap();
+    assert!(weak.upgrade().is_some());
+    assert_eq!(mapped.to_bytes(), lex.to_bytes());
+    assert_eq!(mapped.lookup(&syls("ㄐㄧˊ")), lex.lookup(&syls("ㄐㄧˊ")));
+    drop(mapped);
+    assert!(weak.upgrade().is_none());
+}
+
+#[test]
+fn english_pool_keeps_boundaries_and_frequency_after_insertions() {
+    let mut lex = EnglishLexicon::from_list("Zoo\t5\nCAFÉ\t7\ncafé\t8\ncafeteria\t8\n").unwrap();
+    for word in ["éclair", "aardvark", "middle", "ZOO", "cafe", "can't"] {
+        lex.add(word);
+    }
+    assert_eq!(lex.freq("Café"), Some(8.0));
+    assert_eq!(lex.freq("zoo"), Some(5.0));
+    assert_eq!(lex.freq("ÉCLAIR"), Some(1.0));
+    assert_eq!(lex.completions("ca", 2), ["cafeteria", "café"]);
+    assert_eq!(
+        lex.completions("ca", 4),
+        ["cafeteria", "café", "cafe", "can't"]
+    );
+    assert!(lex.completions("ca", 0).is_empty());
+    assert_eq!(lex.corrections("cant", 1), ["can't"]);
+    for i in 0..lex.ends.len() {
+        assert_eq!(lex.find(lex.word(i)), Some(i));
+    }
+}
+
+#[test]
+fn repeated_edit_paths_do_not_consume_the_correction_limit() {
+    let lex = EnglishLexicon::from_list("a\t10\naba\t5\naaa\t2\n").unwrap();
+    assert_eq!(lex.corrections("aa", 2), ["a", "aba"]);
+}
+
+#[test]
+fn compact_hash_table_has_room_for_unsuccessful_probes() {
+    for n in 1..=4096 {
+        let size = hash_capacity(n);
+        assert!(size.is_power_of_two());
+        assert!(size * 2 >= n * 3);
+    }
+    assert_eq!(hash_capacity(138_459), 262_144);
+    let list: String = (0..2700).map(|i| format!("item{i}\t{}\n", i + 1)).collect();
+    let lex = EnglishLexicon::from_list(&list).unwrap();
+    assert_eq!(lex.slots.len(), 4096);
+    for i in 0..2700 {
+        assert_eq!(lex.freq(&format!("ITEM{i}")), Some((i + 1) as f32));
+        assert_eq!(lex.freq(&format!("item{i}x")), None);
+    }
+}
+
+#[test]
+fn shared_partner_requires_both_orders_and_discounts_common_characters() {
+    let mut rows = String::from("甲丙\tㄐㄧㄚˇ ㄅㄧㄥˇ\t1\n乙丙\tㄧˇ ㄅㄧㄥˇ\t1\n");
+    let score = |text: &str| {
+        MemLexicon::from_tsv(text)
+            .unwrap()
+            .partner_bonus('甲', '乙')
+    };
+    // Keep the number of distinct heads constant as the partner becomes common.
+    for ch in "天地玄黃宇宙洪荒".chars() {
+        rows.push_str(&format!("{ch}丁\tㄧˉ ㄉㄧㄥˉ\t1\n"));
+    }
+    assert_eq!(score(&rows), 0.0);
+    rows.push_str("丙乙\tㄅㄧㄥˇ ㄧˇ\t1\n");
+    let rare = score(&rows);
+    assert!(rare > 0.0);
+    let packed = MemLexicon::from_tsv(&rows).unwrap().to_bytes();
+    let mapped = MemLexicon::from_bytes(&packed).unwrap();
+    assert_eq!(mapped.partner_bonus('甲', '乙'), rare);
+    assert_eq!(mapped.partner_bonus('乙', '甲'), 0.0);
+    rows.push_str("天丙\tㄊㄧㄢˉ ㄅㄧㄥˇ\t1\n");
+    assert!(score(&rows) < rare);
 }

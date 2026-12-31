@@ -2,7 +2,7 @@ use super::*;
 
 fn push_payload(body: &[u8]) -> Vec<u8> {
     let mut v = vec![3u8];
-    v.extend_from_slice(&0u64.to_le_bytes()); // ctx
+    v.extend_from_slice(&0u64.to_le_bytes());
     v.extend_from_slice(body);
     v
 }
@@ -66,7 +66,6 @@ fn roundtrip() {
 
 #[test]
 fn huge_count_rejected() {
-    // 動作數量 u32::MAX：超過 MAX_ITEMS，不應配置記憶體
     let p = push_payload(&u32::MAX.to_le_bytes());
     assert!(matches!(
         Frame::decode(&p),
@@ -76,7 +75,6 @@ fn huge_count_rejected() {
 
 #[test]
 fn count_larger_than_payload_is_truncated() {
-    // 數量在上限內，但剩餘位元組不夠放這麼多元素
     let p = push_payload(&500u32.to_le_bytes());
     assert!(matches!(
         Frame::decode(&p),
@@ -86,8 +84,8 @@ fn count_larger_than_payload_is_truncated() {
 
 #[test]
 fn huge_string_len_rejected() {
-    let mut body = 1u32.to_le_bytes().to_vec(); // 1 個動作
-    body.push(1); // Commit
+    let mut body = 1u32.to_le_bytes().to_vec();
+    body.push(1);
     body.extend_from_slice(&0x7FFF_FFFFu32.to_le_bytes());
     assert!(matches!(
         Frame::decode(&push_payload(&body)),
@@ -125,18 +123,22 @@ fn bad_utf8_rejected() {
 #[test]
 fn surrogate_char_rejected() {
     let mut p = vec![1u8];
-    p.extend_from_slice(&0u32.to_le_bytes()); // id
-    p.push(3); // Key
-    p.extend_from_slice(&0u64.to_le_bytes()); // ctx
+    p.extend_from_slice(&0u32.to_le_bytes());
+    p.push(3);
+    p.extend_from_slice(&0u64.to_le_bytes());
     p.extend_from_slice(&0xD800u32.to_le_bytes());
-    p.extend_from_slice(&0u32.to_le_bytes()); // named
-    p.extend_from_slice(&0u32.to_le_bytes()); // mods
+    p.extend_from_slice(&0u32.to_le_bytes());
+    p.extend_from_slice(&0u32.to_le_bytes());
     assert_eq!(Frame::decode(&p), Err(ProtoError::BadChar(0xD800)));
 }
 
 #[test]
 fn admin_frames_roundtrip() {
     let frames = vec![
+        Frame::Admin {
+            id: 99,
+            req: AdminReq::ListWordsFrom { offset: 4096 },
+        },
         Frame::Admin {
             id: 1,
             req: AdminReq::ListWords,
@@ -163,6 +165,10 @@ fn admin_frames_roundtrip() {
             req: AdminReq::ClearHistory,
         },
         Frame::Admin {
+            id: 10,
+            req: AdminReq::ClearActivity,
+        },
+        Frame::Admin {
             id: 6,
             req: AdminReq::ModelStatus,
         },
@@ -171,6 +177,10 @@ fn admin_frames_roundtrip() {
             req: AdminReq::SetModel {
                 path: "/tmp/模型.gguf".into(),
             },
+        },
+        Frame::Admin {
+            id: 8,
+            req: AdminReq::ListPlugins,
         },
         Frame::AdminReply {
             id: 1,
@@ -202,6 +212,16 @@ fn admin_frames_roundtrip() {
                 locked: true,
             }),
         },
+        Frame::AdminReply {
+            id: 8,
+            reply: AdminReply::Plugins(vec![PluginInfo {
+                name: "常用符號".into(),
+                description: "符號與片語".into(),
+                words: 1,
+                phrases: 2,
+                abbrevs: 3,
+            }]),
+        },
     ];
     for f in frames {
         let bytes = f.encode().unwrap();
@@ -212,7 +232,7 @@ fn admin_frames_roundtrip() {
 #[test]
 fn admin_frames_reject_bad_input() {
     assert!(matches!(
-        Frame::decode(&[4, 0, 0, 0, 0, 9]),
+        Frame::decode(&[4, 0, 0, 0, 0, 255]),
         Err(ProtoError::UnknownTag { .. })
     ));
     assert!(matches!(
@@ -265,8 +285,8 @@ fn unknown_named_key_rejected() {
     p.extend_from_slice(&0u32.to_le_bytes());
     p.push(3);
     p.extend_from_slice(&0u64.to_le_bytes());
-    p.extend_from_slice(&0u32.to_le_bytes()); // ch = none
-    p.extend_from_slice(&99u32.to_le_bytes()); // named
+    p.extend_from_slice(&0u32.to_le_bytes());
+    p.extend_from_slice(&99u32.to_le_bytes());
     p.extend_from_slice(&0u32.to_le_bytes());
     assert_eq!(Frame::decode(&p), Err(ProtoError::UnknownNamedKey(99)));
 }
@@ -294,7 +314,6 @@ fn encode_rejects_oversize_string() {
 
 #[test]
 fn read_frame_rejects_oversize_before_alloc() {
-    // 只給長度前綴，沒有任何內容；應在配置前就拒絕，而不是等待 EOF
     let prefix = ((MAX_FRAME_LEN + 1) as u32).to_le_bytes();
     let mut src: &[u8] = &prefix;
     let err = read_frame(&mut src).unwrap_err();
@@ -313,9 +332,8 @@ fn framebuf_poisons_on_oversize_prefix() {
 
 #[test]
 fn framebuf_recovers_after_bad_content() {
-    // 邊界正確、內容錯誤的 frame 不應讓後續 frame 失效
     let mut fb = FrameBuf::default();
-    fb.push(&[1, 0, 0, 0, 9]).unwrap(); // 長度 1，未知標籤 9
+    fb.push(&[1, 0, 0, 0, 9]).unwrap();
     let good = Frame::Push {
         ctx: 5,
         actions: vec![],
@@ -376,4 +394,24 @@ fn model_reply_rejects_unknown_state() {
             tag: 9
         })
     );
+}
+
+#[test]
+fn word_pages_fit_the_wire_limit_for_learned_sentences() {
+    let item = WordInfo {
+        zhuyin: "ㄒㄧㄤˇ ".repeat(20),
+        text: "想".repeat(20),
+        count: 1,
+        manual: false,
+    };
+    let words = word_page(std::iter::repeat_n(item, MAX_WORDS));
+    assert!(!words.is_empty() && words.len() < MAX_WORDS);
+    let frame = Frame::AdminReply {
+        id: 1,
+        reply: AdminReply::Words {
+            total: MAX_WORDS as u32,
+            words,
+        },
+    };
+    assert!(frame.encode().unwrap().len() <= MAX_FRAME_LEN + 4);
 }

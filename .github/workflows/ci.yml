@@ -1,7 +1,10 @@
 name: ci
 
 on:
+  workflow_call:
   push:
+    branches: ['**']
+    tags-ignore: ['v*']
   pull_request:
 
 permissions:
@@ -45,6 +48,41 @@ jobs:
           done
           prepare_data
           check_data
+
+          export IME_LEXICON="$srcdir/lexicon.bin" IME_ENGLISH="$srcdir/english.txt"
+          export IME_BIGRAM="$srcdir/bigram.bin" IME_UNIGRAM="$_root/data/zh/unigram.tsv"
+          export IME_LLAMA_MODEL="$srcdir/$_model-${_model_rev:0:7}.gguf"
+          echo '### Challenge set (eval/hard.tsv)' >> "$GITHUB_STEP_SUMMARY"
+          measure_accuracy() {
+            local label=$1
+            shift
+            # Exit status 1 means at least one known miss. Other errors must fail CI.
+            target/release/ime-cli eval "$@" eval/hard.tsv > "$srcdir/results" || [[ $? == 1 ]]
+            echo "- $label $(tail -1 "$srcdir/results")" >> "$GITHUB_STEP_SUMMARY"
+          }
+          measure_accuracy Decoder
+          target/release/ime-cli eval --candidates eval/hard.tsv >> "$GITHUB_STEP_SUMMARY"
+          measure_accuracy "$_model" --llm
+
+          echo '### Public corpus accuracy and data checksums' >> "$GITHUB_STEP_SUMMARY"
+          eval/bench/accuracy.sh | tee -a "$GITHUB_STEP_SUMMARY"
+
+          cargo build --release --locked -p ime-daemon --features llama
+          cargo build --release --locked -p ime-client-ffi --example latency
+          export XDG_DATA_HOME="$srcdir/data" XDG_CONFIG_HOME="$srcdir/config"
+          sock="$srcdir/test.sock"
+          target/release/chengyi-ime-daemon --endpoint "$sock" --no-history \
+            --lexicon "$IME_LEXICON" --english "$IME_ENGLISH" \
+            --bigram "$IME_BIGRAM" --unigram "$IME_UNIGRAM" &
+          pid=$!
+          trap 'kill "$pid" 2>/dev/null || true' EXIT
+          for _ in {1..300}; do
+            [[ -S $sock ]] && break
+            kill -0 "$pid"
+            sleep 0.1
+          done
+          echo '### IPC latency (informational)' >> "$GITHUB_STEP_SUMMARY"
+          target/release/examples/latency "$sock" 5 | tee -a "$GITHUB_STEP_SUMMARY"
 
   windows-tsf:
     strategy:
@@ -143,7 +181,7 @@ jobs:
     steps:
       - uses: actions/checkout@v5
       - uses: dtolnay/rust-toolchain@stable
-      - run: sudo apt-get update && sudo apt-get install -y cmake libfcitx5core-dev fcitx5-modules-dev
+      - run: sudo apt-get update && sudo apt-get install -y cmake libfcitx5core-dev fcitx5-modules-dev librsvg2-bin
       - run: cmake -S shells/fcitx5 -B build/fcitx5 -DRUST_PROFILE=release
       - run: cmake --build build/fcitx5
 
@@ -153,13 +191,16 @@ jobs:
       - uses: actions/checkout@v5
       - uses: dtolnay/rust-toolchain@stable
       - run: sudo apt-get update && sudo apt-get install -y cmake qt6-base-dev qt6-declarative-dev qt6-declarative-dev-tools
-      - run: cmake -S shells/manager -B build/manager -DRUST_PROFILE=release
+      - run: cmake -S shells/manager -B build/manager -DRUST_PROFILE=release -DBUILD_TESTING=ON
       - run: cmake --build build/manager
+      - run: ctest --test-dir build/manager --output-on-failure
 
   scripts:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v5
-      - run: python3 -I -m py_compile scripts/*.py eval/bench/compare.py
-      - run: shellcheck scripts/*.sh eval/bench/run.sh eval/lm/run.sh
+      - run: python3 -I -m py_compile scripts/*.py eval/bench/*.py
+      - run: python3 -I scripts/test_pipeline.py
+      - run: python3 -I -m unittest discover -s eval/bench -p 'test_*.py'
+      - run: shellcheck install.sh scripts/*.sh eval/bench/*.sh eval/lm/run.sh
       - run: bash -n dist/arch/PKGBUILD

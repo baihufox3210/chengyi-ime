@@ -1,6 +1,5 @@
 pragma ComponentBehavior: Bound
 import QtQuick
-import QtCore
 import ChengyiManager
 import QtQuick.Controls.Basic
 import QtQuick.Layouts
@@ -10,9 +9,10 @@ ApplicationWindow {
 
     required property Backend backend
     required property Models models
+    property bool openPlugins: false
 
-    width: 900
-    height: 720
+    width: Theme.windowWidth
+    height: 800
     minimumWidth: 720
     minimumHeight: 540
     visible: true
@@ -20,26 +20,37 @@ ApplicationWindow {
     color: Theme.bg
     font.pixelSize: Theme.sizeBody
 
+    // Index into `sections` and the StackLayout below.
+    readonly property var sections: [
+        { title: "首頁", icon: "home" },
+        { title: "詞彙", icon: "words" },
+        { title: "模型", icon: "model" },
+        { title: "外掛", icon: "plugins" },
+        { title: "設定", icon: "settings" }
+    ]
+    readonly property int pluginsIndex: 3
+
+    onClosing: close => {
+        if (backend.updating) {
+            close.accepted = false
+            toast("更新進行中，請稍候再關閉視窗。")
+        }
+    }
+
     readonly property string themeMode: Theme.mode
     onThemeModeChanged: backend.applyColorScheme(themeMode)
     Component.onCompleted: {
         backend.applyColorScheme(themeMode)
-        pages.currentIndex = launch.opened ? 0 : 2
-        launch.opened = true
+        pages.currentIndex = openPlugins ? window.pluginsIndex : 0
+        backend.checkForUpdates()
         Qt.callLater(pages.activate)
     }
 
-    readonly property var sections: [
-        { title: "個人詞彙", icon: "words" },
-        { title: "語言模型", icon: "model" },
-        { title: "輸入測試", icon: "keyboard" }
-    ]
-    readonly property bool online: backend.connected || models.connected
-
-    Settings {
-        id: launch
-        category: "startup"
-        property bool opened: false
+    Timer {
+        interval: 6 * 60 * 60 * 1000
+        running: true
+        repeat: true
+        onTriggered: window.backend.checkForUpdates()
     }
 
     function toast(message, error) {
@@ -49,9 +60,24 @@ ApplicationWindow {
         toastTimer.restart()
     }
 
+    // Every notice and failure from the backends is shown here, once.
     Connections {
         target: window.backend
         function onFailed(message) { window.toast(message.length > 0 ? message : "操作失敗", true) }
+        function onNotice(message) { window.toast(message) }
+        function onWordAdded(zhuyin, text) { window.toast("已新增「" + text + "」") }
+    }
+
+    Connections {
+        target: window.models
+        function onFailed(message) { window.toast(message.length > 0 ? message : "操作失敗", true) }
+        function onNotice(message) { window.toast(message) }
+    }
+
+    SettingsWriter {
+        id: settingsWriter
+        backend: window.backend
+        onSaved: window.toast("已儲存。重啟輸入法背景服務後套用模型設定。")
     }
 
     Rectangle {
@@ -59,7 +85,7 @@ ApplicationWindow {
         anchors.top: parent.top
         anchors.bottom: parent.bottom
         anchors.left: parent.left
-        width: 216
+        width: Theme.sidebarWidth
         color: Theme.sidebar
 
         Rectangle {
@@ -71,24 +97,26 @@ ApplicationWindow {
 
         ColumnLayout {
             anchors.fill: parent
-            anchors.margins: 12
-            anchors.rightMargin: 13
-            spacing: 2
+            anchors.margins: 16
+            anchors.topMargin: Theme.gutter
+            anchors.rightMargin: 17
+            anchors.bottomMargin: Theme.gutter
+            spacing: 4
 
             RowLayout {
                 Layout.fillWidth: true
                 Layout.leftMargin: 6
-                Layout.topMargin: 8
-                Layout.bottomMargin: 20
-                spacing: 10
+                Layout.preferredHeight: 44
+                Layout.bottomMargin: Theme.gap - parent.spacing
+                spacing: 12
 
-                Logo { size: 32 }
+                Logo { size: 44 }
                 ColumnLayout {
                     spacing: 0
                     Text {
                         text: "澄意注音"
                         color: Theme.text
-                        font.pixelSize: Theme.sizeHeading
+                        font.pixelSize: 18
                         font.weight: Font.DemiBold
                     }
                     Text {
@@ -107,14 +135,14 @@ ApplicationWindow {
                     required property int index
                     readonly property bool current: pages.currentIndex === index
                     Layout.fillWidth: true
-                    implicitHeight: 36
+                    implicitHeight: 48
                     activeFocusOnTab: true
 
                     Accessible.role: Accessible.PageTab
-                    Accessible.name: modelData.title
-                    Accessible.onPressAction: pages.currentIndex = index
-                    Keys.onSpacePressed: pages.currentIndex = index
-                    Keys.onReturnPressed: pages.currentIndex = index
+                    Accessible.name: item.modelData.title
+                    Accessible.onPressAction: pages.currentIndex = item.index
+                    Keys.onSpacePressed: pages.currentIndex = item.index
+                    Keys.onReturnPressed: pages.currentIndex = item.index
 
                     HoverHandler { id: hover; cursorShape: Qt.PointingHandCursor }
                     TapHandler { onTapped: pages.currentIndex = item.index }
@@ -129,22 +157,32 @@ ApplicationWindow {
                         Behavior on color { ColorAnimation { duration: 120 } }
                     }
 
+                    Rectangle {
+                        visible: item.current
+                        x: 0
+                        anchors.verticalCenter: parent.verticalCenter
+                        width: 3
+                        height: 18
+                        radius: 1.5
+                        color: Theme.brandOrange
+                    }
+
                     RowLayout {
                         anchors.fill: parent
-                        anchors.leftMargin: 10
-                        anchors.rightMargin: 10
-                        spacing: 10
+                        anchors.leftMargin: 16
+                        anchors.rightMargin: 16
+                        spacing: 14
 
                         Icon {
                             name: item.modelData.icon
-                            size: 18
+                            size: 20
                             color: item.current ? Theme.accent : Theme.textDim
                         }
                         Text {
                             Layout.fillWidth: true
                             text: item.modelData.title
                             color: item.current ? Theme.text : Theme.textDim
-                            font.pixelSize: Theme.sizeBody
+                            font.pixelSize: 15
                             font.weight: item.current ? Font.DemiBold : Font.Normal
                         }
                     }
@@ -153,37 +191,32 @@ ApplicationWindow {
 
             Item { Layout.fillHeight: true }
 
-            RowLayout {
+            Rectangle {
                 Layout.fillWidth: true
-                Layout.leftMargin: 8
-                Layout.bottomMargin: 10
-                spacing: 8
-
-                Rectangle {
-                    implicitWidth: 8
-                    implicitHeight: 8
-                    radius: 4
-                    color: window.online ? Theme.success : Theme.danger
-
-                    Rectangle {
-                        anchors.centerIn: parent
-                        width: 16
-                        height: 16
-                        radius: 8
-                        color: parent.color
-                        opacity: 0.18
-                    }
-                }
-                Text {
-                    Layout.fillWidth: true
-                    text: window.online ? "輸入法服務執行中" : "輸入法服務未連線"
-                    color: Theme.textDim
-                    font.pixelSize: Theme.sizeCaption
-                    elide: Text.ElideRight
-                }
+                Layout.bottomMargin: 12
+                implicitHeight: 1
+                color: Theme.border
             }
 
-            ThemeToggle { Layout.fillWidth: true }
+            UpdatePanel {
+                backend: window.backend
+                Layout.bottomMargin: 12
+            }
+
+            Segmented {
+                Layout.fillWidth: true
+                iconOnly: true
+                value: Theme.mode
+                options: [
+                    { value: "light", label: "淺色", icon: "sun" },
+                    { value: "dark", label: "深色", icon: "moon" },
+                    { value: "system", label: "跟隨系統", icon: "monitor" }
+                ]
+                onSelected: mode => {
+                    Theme.setMode(mode)
+                    window.backend.setCandidateTheme(mode)
+                }
+            }
         }
     }
 
@@ -201,16 +234,25 @@ ApplicationWindow {
 
         onCurrentIndexChanged: Qt.callLater(activate)
 
+        HomePage {
+            backend: window.backend
+            models: window.models
+            writer: settingsWriter
+            onPageRequested: index => pages.currentIndex = index
+        }
         WordsPage {
             backend: window.backend
-            onNotify: message => window.toast(message)
         }
         ModelsPage {
             models: window.models
-            onNotify: message => window.toast(message)
-            onFailure: message => window.toast(message, true)
         }
-        TestPage {}
+        PluginsPage {
+            backend: window.backend
+        }
+        SettingsPage {
+            backend: window.backend
+            writer: settingsWriter
+        }
     }
 
     Elevated {
@@ -219,12 +261,12 @@ ApplicationWindow {
         property bool error: false
         anchors.horizontalCenter: pages.horizontalCenter
         anchors.bottom: parent.bottom
-        anchors.bottomMargin: (pages.currentIndex === 2 ? 96 : 28) - (shown ? 0 : 12)
+        anchors.bottomMargin: 28 - (shown ? 0 : 12)
         width: Math.min(toastRow.implicitWidth + 36, pages.width - 48)
         height: 40
         radius: Theme.radius
-        color: Theme.dark ? Theme.raised : Theme.brandInk
-        border.width: Theme.dark ? 1 : 0
+        color: Theme.raised
+        border.width: 1
         depth: 1.4
         opacity: shown ? 1 : 0
         visible: opacity > 0
@@ -242,14 +284,14 @@ ApplicationWindow {
                 name: toastBox.error ? "alert" : "check"
                 size: 16
                 weight: 1.6
-                color: toastBox.error ? "#ff7a93" : Theme.brandGlow
+                color: toastBox.error ? Theme.danger : Theme.success
             }
             Text {
                 id: toastText
                 anchors.verticalCenter: parent.verticalCenter
                 width: Math.min(implicitWidth, pages.width - 100)
                 elide: Text.ElideRight
-                color: Theme.dark ? Theme.text : Theme.brandCream
+                color: Theme.text
                 font.pixelSize: 13
                 font.weight: Font.Medium
             }

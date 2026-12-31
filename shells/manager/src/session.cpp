@@ -1,6 +1,8 @@
 #include "session.h"
 
 #include <QVariantMap>
+#include <algorithm>
+#include "textedit.h"
 
 namespace {
 
@@ -117,6 +119,13 @@ void ImeSession::clearComposition() {
 }
 
 void ImeSession::focusIn() {
+    InputSettings settings;
+    if (!loadInputSettings(inputSettingsPath(), settings).isEmpty()) settings.rightContext = "off";
+    rightContextChars_ = settings.rightContext == "fast" ? 2 : settings.rightContext == "full" ? 8 : 0;
+    if (pageSize_ != settings.pageSize) {
+        pageSize_ = settings.pageSize;
+        emit pageSizeChanged();
+    }
     focused_ = true;
     ime_focus_in(client_, kCtx, kProgram, IME_CAP_PREEDIT | IME_CAP_SURROUNDING_TEXT);
     apply();
@@ -150,16 +159,38 @@ bool ImeSession::handleKey(int qtKey, const QString &text, int modifiers) {
 }
 
 void ImeSession::pickCandidate(int index) {
-    if (index < 0 || index >= 9) return;
+    if (index < 0 || index >= pageSize_) return;
     ime_key(client_, kCtx, static_cast<uint32_t>('1' + index), IME_KEY_NONE, 0);
     apply();
 }
 
-void ImeSession::setSurrounding(const QString &text, int cursorChars) {
-    const QByteArray utf8 = text.toUtf8();
-    const int bytes = text.left(cursorChars).toUtf8().size();
-    ime_surrounding(client_, kCtx, utf8.constData(), static_cast<uint32_t>(bytes));
+void ImeSession::setSurrounding(const QString &text, int cursorPosition) {
+    if (!focused_) return;
+    // Two UTF-16 units per scalar at most. The FFI trims to the exact scalar count.
+    auto cursor = std::clamp<qsizetype>(cursorPosition, 0, text.size());
+    if (cursor > 0 && cursor < text.size() && text.at(cursor).isLowSurrogate()) --cursor;
+    const auto maxPrefix = static_cast<qsizetype>(2 * ime_surrounding_chars());
+    auto start = std::max<qsizetype>(0, cursor - maxPrefix);
+    if (start > 0 && start < cursor && text.at(start).isLowSurrogate()) ++start;
+    auto utf8 = QStringView(text).sliced(start, cursor - start).toUtf8();
+    const auto cursorBytes = static_cast<size_t>(utf8.size());
+    if (rightContextChars_ == 0) {
+        ime_surrounding_n(client_, kCtx, utf8.constData(), cursorBytes, cursorBytes);
+    } else {
+        auto end = cursor;
+        for (int i = 0; i < rightContextChars_ && end < text.size(); ++i) {
+            if (text.at(end++).isHighSurrogate() && end < text.size() && text.at(end).isLowSurrogate()) {
+                ++end;
+            }
+        }
+        utf8 += QStringView(text).sliced(cursor, end - cursor).toUtf8();
+        ime_surrounding_with_right_n(client_, kCtx, utf8.constData(), static_cast<size_t>(utf8.size()), cursorBytes);
+    }
     apply();
+}
+
+int ImeSession::boundary(const QString &text, int cursor, bool forward) const {
+    return graphemeBoundary(text, cursor, forward);
 }
 
 void ImeSession::apply() {

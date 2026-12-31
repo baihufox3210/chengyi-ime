@@ -9,8 +9,36 @@ pub use pairs::PairTable;
 mod complements;
 mod index;
 mod pairs;
+mod serial;
 
 use index::{Index, Rows};
+use serial::{Reader, Writer};
+
+/// A missing preference leaves the original dictionary ranking intact.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct SpellingStyle {
+    pub short_tai: bool,
+    pub inner: Option<char>,
+    pub understand: Option<&'static str>,
+}
+
+impl SpellingStyle {
+    pub(crate) fn twin(self, word: &str) -> Option<String> {
+        if self.short_tai && word.contains('台') && word.chars().nth(1).is_some() {
+            return Some(word.replace('台', "臺"));
+        }
+        if let Some(preferred) = self.inner
+            && word.contains(preferred)
+        {
+            return Some(word.replace(preferred, if preferred == '裏' { "裡" } else { "裏" }));
+        }
+        match (self.understand, word) {
+            (Some("瞭解"), "瞭解") => Some("了解".into()),
+            (Some("了解"), "了解") => Some("瞭解".into()),
+            _ => None,
+        }
+    }
+}
 
 pub const BOUNDARY: &str = "。";
 
@@ -18,15 +46,13 @@ const PENDING_PENALTY: f32 = 0.3;
 const FUZZY_TONE_PENALTY: f32 = 8.0;
 const LONE_TONE_PENALTY: f32 = 14.0;
 const NEUTRAL_TONE_PENALTY: f32 = 2.0;
-/// Sentence-final particles are written with the neutral tone (嗎 ㄇㄚ˙), but people often type
-/// them with the tone of the full syllable (ㄇㄚˇ) or without one (ㄇㄚ). A lone syllable may reach
-/// a particle's neutral-tone reading for this much instead of `LONE_TONE_PENALTY`; the particle
-/// then only wins where the corpus pairs it with the end of a sentence, so 馬上 or 那匹馬 keep 馬.
 const PARTICLE_TONE_PENALTY: f32 = 4.0;
 const PARTICLES: &[&str] = &[
     "嗎", "呢", "吧", "啊", "啦", "呀", "喔", "哦", "嘛", "囉", "耶", "欸", "唷", "咧", "唄",
 ];
 const USER_WORD_FREQ: f64 = 1000.0;
+const NEW_USER_WORD_FREQ: f64 = 600.0;
+const CONFIRMED_USER_WORD_COUNT: u32 = 2;
 const COMMON_CHAR_FREQ: f64 = 100.0;
 const WORD_PENALTY: &str = "word-penalty";
 const SPELLING_PENALTY: f32 = 2.5;
@@ -35,11 +61,32 @@ const CHAR_PRIOR_CAP: f32 = 4.0;
 const CONTEXT_WORD_CHARS: usize = 4;
 const COMPLETION_CONTEXT_WEIGHT: f32 = 0.6;
 const FREQ_ERR: &str = "頻率必須是大於 0 的有限數字";
+const BIN_MAGIC: &[u8; 8] = b"CYLEXBIN";
+const BIN_VERSION: u32 = 2;
 
 #[derive(Debug, Clone, PartialEq)]
-pub struct Entry {
-    pub text: String,
+pub struct Entry<T = String> {
+    pub text: T,
     pub cost: f32,
+}
+
+pub type LookupEntry<'a> = Entry<std::borrow::Cow<'a, str>>;
+
+/// Temporary storage for a sequence of lookups against the same dictionary.
+#[derive(Default)]
+pub struct LookupBuffer<'a> {
+    pub entries: Vec<LookupEntry<'a>>,
+    best: FxHashMap<&'a str, f32>,
+}
+
+pub(crate) fn owned_entries(entries: Vec<LookupEntry<'_>>) -> Vec<Entry> {
+    entries
+        .into_iter()
+        .map(|e| Entry {
+            text: e.text.into_owned(),
+            cost: e.cost,
+        })
+        .collect()
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -101,6 +148,13 @@ fn parse_freq(s: &str) -> Option<f64> {
     s.parse::<f64>().ok().filter(|f| f.is_finite() && *f > 0.0)
 }
 
+fn parse_reading(zhuyin: &str) -> Option<Vec<Syllable>> {
+    zhuyin
+        .split_whitespace()
+        .map(|s| Syllable::parse(s).map(|y| y.with_tone(y.tone.unwrap_or(Tone::T1))))
+        .collect()
+}
+
 fn data_lines(src: &str) -> impl Iterator<Item = (usize, &str)> {
     src.lines()
         .enumerate()
@@ -111,12 +165,9 @@ fn data_lines(src: &str) -> impl Iterator<Item = (usize, &str)> {
         })
 }
 
-/// 詞庫開頭的 `#! word-penalty <ln>`：每個詞的成本都加上這個值（等於把總頻率乘上 e^值）。
-/// 內插式 bigram 的資料（P = μ·P(詞|前詞) + (1−μ)·P(詞)）需要每個詞多付 ln(1/(1−μ))，
-/// 舊版讀到這行只會當成註解略過。
 fn lexicon_directives(src: &str) -> Result<(f64, PreferredSpellings), LexiconError> {
     let mut penalty = 0.0;
-    let mut preferred = PreferredSpellings::default();
+    let mut variants: FxHashMap<Box<str>, Box<str>> = FxHashMap::default();
     for (i, raw) in src.lines().enumerate() {
         let Some(rest) = raw.trim().strip_prefix("#!") else {
             continue;
@@ -139,19 +190,35 @@ fn lexicon_directives(src: &str) -> Result<(f64, PreferredSpellings), LexiconErr
                 if variant == standard {
                     return Err(bad(i + 1, "prefer-spelling 的兩種寫法不能相同"));
                 }
-                preferred.variants.insert(variant.into(), standard.into());
+                variants.insert(variant.into(), standard.into());
             }
             _ => {}
         }
     }
-    preferred.standard = preferred.variants.values().cloned().collect();
-    Ok((penalty, preferred))
+    Ok((penalty, PreferredSpellings::new(variants)))
 }
 
 #[derive(Debug, Default)]
 struct PreferredSpellings {
     variants: FxHashMap<Box<str>, Box<str>>,
-    standard: HashSet<Box<str>>,
+    standard: FxHashMap<Box<str>, Vec<Box<str>>>,
+}
+
+impl PreferredSpellings {
+    fn new(variants: FxHashMap<Box<str>, Box<str>>) -> Self {
+        let mut standard: FxHashMap<Box<str>, Vec<Box<str>>> = FxHashMap::default();
+        for (variant, word) in &variants {
+            standard
+                .entry(word.clone())
+                .or_default()
+                .push(variant.clone());
+        }
+        PreferredSpellings { variants, standard }
+    }
+
+    fn variants_of(&self, word: &str) -> &[Box<str>] {
+        self.standard.get(word).map_or(&[], Vec::as_slice)
+    }
 }
 
 fn parse_row(line_no: usize, line: &str) -> Result<(&str, Vec<Syllable>, f64), LexiconError> {
@@ -162,18 +229,7 @@ fn parse_row(line_no: usize, line: &str) -> Result<(&str, Vec<Syllable>, f64), L
         .filter(|w| !w.is_empty())
         .ok_or_else(|| bad(line_no, "詞不可為空"))?;
     let zhuyin = cols.next().ok_or_else(|| bad(line_no, "缺少注音欄"))?;
-    let syls = zhuyin
-        .split_whitespace()
-        .map(|s| {
-            Syllable::parse(s).map(|y| {
-                if y.is_pending() {
-                    y.with_tone(Tone::T1)
-                } else {
-                    y
-                }
-            })
-        })
-        .collect::<Option<Vec<_>>>()
+    let syls = parse_reading(zhuyin)
         .filter(|v| !v.is_empty())
         .ok_or_else(|| bad(line_no, "注音音節無效"))?;
     let freq = match cols.next() {
@@ -188,10 +244,42 @@ fn parse_row(line_no: usize, line: &str) -> Result<(&str, Vec<Syllable>, f64), L
 
 pub trait Lexicon: Send + Sync {
     fn lookup(&self, syls: &[Syllable]) -> Vec<Entry>;
+
+    /// Let the decoder rank dictionary slices before copying the surviving words.
+    fn candidates(&self, syls: &[Syllable]) -> Vec<LookupEntry<'_>> {
+        let mut buf = LookupBuffer::default();
+        self.candidates_into(syls, &mut buf);
+        buf.entries
+    }
+
+    /// Replace the previous results, retaining storage where possible.
+    fn candidates_into<'a>(&'a self, syls: &[Syllable], buf: &mut LookupBuffer<'a>) {
+        buf.entries.clear();
+        buf.entries
+            .extend(self.lookup(syls).into_iter().map(|e| Entry {
+                text: e.text.into(),
+                cost: e.cost,
+            }));
+    }
+
     fn max_word_len(&self) -> usize;
 
     fn has_prefix(&self, _syls: &[Syllable]) -> bool {
         true
+    }
+
+    /// Counts at the beginning, interior and end of words of similar length.
+    fn compound_counts(&self, _ch: char, _len: usize) -> [u32; 3] {
+        [0; 3]
+    }
+
+    /// Evidence that two characters share a productive, reversible partner.
+    fn partner_bonus(&self, _a: char, _b: char) -> f32 {
+        0.0
+    }
+
+    fn primary_reading(&self, _ch: char) -> Option<Syllable> {
+        None
     }
 
     fn is_common_syllable(&self, _syl: &Syllable) -> bool {
@@ -206,8 +294,6 @@ pub trait Lexicon: Send + Sync {
         Some(f32::INFINITY)
     }
 
-    /// Back-off cost of an interpolated bigram model: `-ln` of the probability mass `prev` leaves
-    /// to the lower-order distribution, paid by every word that follows `prev`.
     fn backoff(&self, _prev: &str) -> f32 {
         0.0
     }
@@ -220,11 +306,19 @@ pub trait Lexicon: Send + Sync {
         true
     }
 
+    fn spelling_style(&self) -> SpellingStyle {
+        SpellingStyle::default()
+    }
+
     fn preferred_spelling(&self, _text: &str) -> Option<&str> {
         None
     }
 
     fn is_preferred_spelling(&self, _text: &str) -> bool {
+        false
+    }
+
+    fn is_user_word(&self, _text: &str, _typed: &[Syllable]) -> bool {
         false
     }
 }
@@ -236,7 +330,7 @@ pub struct Completion {
     pub conf: f32,
 }
 
-fn is_han(c: char) -> bool {
+pub(crate) fn is_han(c: char) -> bool {
     matches!(c, '\u{4e00}'..='\u{9fff}' | '\u{3400}'..='\u{4dbf}' | '\u{f900}'..='\u{faff}')
 }
 
@@ -274,6 +368,10 @@ pub struct MemLexicon {
     index: Arc<Index>,
     complements: Arc<Index>,
     common: Arc<HashSet<Syllable>>,
+    followers: Arc<FxHashMap<char, Vec<char>>>,
+    positions: Arc<FxHashMap<(char, usize), [u32; 3]>>,
+    primary: Arc<FxHashMap<char, Syllable>>,
+    style: SpellingStyle,
     boost: HashMap<String, f32>,
     weights: Arc<HashMap<String, f32>>,
     corpus_unigrams: Arc<FxHashMap<Box<str>, f32>>,
@@ -282,6 +380,7 @@ pub struct MemLexicon {
     corpus_bigrams: Arc<PairTable>,
     total: f64,
     user: Arc<Index>,
+    plugins: Arc<Index>,
     exact_tones: bool,
 }
 
@@ -298,6 +397,84 @@ impl MemLexicon {
         let mut lexicon = Self::build(rows, penalty);
         lexicon.preferred_spellings = Arc::new(preferred_spellings);
         Ok(lexicon)
+    }
+
+    pub fn to_bytes(&self) -> Vec<u8> {
+        let mut w = Writer::new();
+        w.raw(BIN_MAGIC);
+        w.u32(BIN_VERSION);
+        self.index.write(&mut w);
+        self.complements.write(&mut w);
+        let mut common: Vec<u32> = self.common.iter().map(Syllable::pack).collect();
+        common.sort_unstable();
+        w.slice_u32(&common);
+        let mut variants: Vec<(&str, &str)> = self
+            .preferred_spellings
+            .variants
+            .iter()
+            .map(|(k, v)| (&**k, &**v))
+            .collect();
+        variants.sort_unstable();
+        w.len(variants.len());
+        for (k, v) in variants {
+            w.string(k);
+            w.string(v);
+        }
+        w.f64(self.total);
+        w.into_bytes()
+    }
+
+    pub fn from_bytes(bytes: &[u8]) -> Result<Self, String> {
+        Self::read_binary(bytes, None)
+    }
+
+    /// Retain the file mapping for aligned V2 index sections.
+    pub fn from_mapped(data: Arc<dyn AsRef<[u8]> + Send + Sync>) -> Result<Self, String> {
+        Self::read_binary((*data).as_ref(), Some(&data))
+    }
+
+    fn read_binary(bytes: &[u8], backing: Option<&pairs::Bytes>) -> Result<Self, String> {
+        let mut r = Reader::new(bytes);
+        if r.take(BIN_MAGIC.len())? != BIN_MAGIC {
+            return Err("不是詞庫編譯檔".to_string());
+        }
+        let version = r.u32()?;
+        if version != 1 && version != BIN_VERSION {
+            return Err(format!(
+                "詞庫編譯檔版本是 {version}，但這個程式需要 {BIN_VERSION}，請重新編譯"
+            ));
+        }
+        let index = Index::read(&mut r, version, backing)?;
+        let complements = Index::read(&mut r, version, backing)?;
+        let common: HashSet<Syllable> = r.vec_u32()?.into_iter().map(Syllable::unpack).collect();
+        let variant_count = r.len(16)?;
+        let mut variants: FxHashMap<Box<str>, Box<str>> = FxHashMap::default();
+        for _ in 0..variant_count {
+            let k = r.string()?.into_boxed_str();
+            let v = r.string()?.into_boxed_str();
+            variants.insert(k, v);
+        }
+        let total = r.f64()?;
+        r.finish()?;
+        Ok(MemLexicon {
+            followers: Arc::new(Self::followers(&index)),
+            positions: Arc::new(Self::positions(&index)),
+            primary: Arc::new(Self::primary_readings(&index)),
+            index: Arc::new(index),
+            complements: Arc::new(complements),
+            common: Arc::new(common),
+            style: SpellingStyle::default(),
+            boost: HashMap::new(),
+            weights: Arc::default(),
+            corpus_unigrams: Arc::default(),
+            preferred_spellings: Arc::new(PreferredSpellings::new(variants)),
+            bigrams: Arc::default(),
+            corpus_bigrams: Arc::default(),
+            total,
+            user: Arc::default(),
+            plugins: Arc::default(),
+            exact_tones: false,
+        })
     }
 
     fn build(mut rows: Rows, penalty: f64) -> Self {
@@ -324,9 +501,13 @@ impl MemLexicon {
             },
         );
         MemLexicon {
+            followers: Arc::new(Self::followers(&index)),
+            positions: Arc::new(Self::positions(&index)),
+            primary: Arc::new(Self::primary_readings(&index)),
             index: Arc::new(index),
             complements: Arc::new(complements),
             common: Arc::new(common),
+            style: SpellingStyle::default(),
             boost: HashMap::new(),
             weights: Arc::default(),
             corpus_unigrams: Arc::default(),
@@ -335,6 +516,7 @@ impl MemLexicon {
             corpus_bigrams: Arc::default(),
             total,
             user: Arc::default(),
+            plugins: Arc::default(),
             exact_tones: false,
         }
     }
@@ -393,30 +575,130 @@ impl MemLexicon {
             .collect()
     }
 
-    pub fn readings(&self, text: &str) -> Option<Vec<Syllable>> {
-        let wanted: HashSet<char> = text.chars().collect();
+    fn followers(index: &Index) -> FxHashMap<char, Vec<char>> {
+        let mut graph = FxHashMap::default();
+        for g in 0..index.group_count() {
+            if index.key(g).len() != 2 {
+                continue;
+            }
+            for (text, _) in index.entries(g) {
+                let mut chars = text.chars();
+                if let (Some(a), Some(b), None) = (chars.next(), chars.next(), chars.next())
+                    && a != b
+                    && is_han(a)
+                    && is_han(b)
+                {
+                    graph.entry(a).or_insert_with(Vec::new).push(b);
+                }
+            }
+        }
+        for row in graph.values_mut() {
+            row.sort_unstable();
+            row.dedup();
+        }
+        graph
+    }
+
+    fn positions(index: &Index) -> FxHashMap<(char, usize), [u32; 3]> {
+        let mut counts = FxHashMap::default();
+        for g in 0..index.group_count() {
+            let len = index.key(g).len();
+            if len < 2 {
+                continue;
+            }
+            for (word, _) in index.entries(g) {
+                if word.chars().count() == len {
+                    for (pos, ch) in word.chars().enumerate() {
+                        let role = if pos == 0 {
+                            0
+                        } else if pos + 1 == len {
+                            2
+                        } else {
+                            1
+                        };
+                        counts.entry((ch, len)).or_insert([0; 3])[role] += 1;
+                        if len > 2 {
+                            // Pool evidence for lengths unseen in the dictionary.
+                            counts.entry((ch, 0)).or_insert([0; 3])[role] += 1;
+                        }
+                    }
+                }
+            }
+        }
+        counts
+    }
+
+    fn primary_readings(index: &Index) -> FxHashMap<char, Syllable> {
         let mut best: HashMap<char, (f32, u32)> = HashMap::new();
-        for g in 0..self.index.group_count() {
-            let &[syl] = self.index.key(g) else {
+        for g in 0..index.group_count() {
+            let &[syl] = index.key(g) else {
                 continue;
             };
-            for (word, cost) in self.index.entries(g) {
+            for (word, cost) in index.entries(g) {
                 let mut cs = word.chars();
                 let (Some(c), None) = (cs.next(), cs.next()) else {
                     continue;
                 };
-                if wanted.contains(&c) && best.get(&c).is_none_or(|(best, _)| cost < *best) {
+                if best.get(&c).is_none_or(|(best, _)| cost < *best) {
                     best.insert(c, (cost, syl));
                 }
             }
         }
-        text.chars()
-            .map(|c| best.get(&c).map(|&(_, syl)| Syllable::unpack(syl)))
+        best.into_iter()
+            .map(|(c, (_, code))| (c, Syllable::unpack(code)))
             .collect()
+    }
+
+    pub fn readings(&self, text: &str) -> Option<Vec<Syllable>> {
+        text.chars().map(|c| self.primary_reading(c)).collect()
     }
 
     pub fn is_empty(&self) -> bool {
         self.index.is_empty()
+    }
+
+    /// Require repeated deliberate choices. Ignore unrelated words containing 台.
+    pub fn learn_spelling_style(&mut self, choices: &HashMap<String, f32>) {
+        let mut short = 0.0;
+        let mut long = 0.0;
+        let (mut inner, mut alternate) = (0.0, 0.0);
+        for (word, n) in choices {
+            if word.contains('裡') {
+                inner += n;
+            } else if word.contains('裏') {
+                alternate += n;
+            }
+            if word == "台"
+                || (word.contains('台')
+                    && self.preferred_spelling(word) == Some(&word.replace('台', "臺")))
+            {
+                short += n;
+            } else if word == "臺"
+                || (word.contains('臺')
+                    && self.preferred_spelling(&word.replace('臺', "台")) == Some(word))
+            {
+                long += n;
+            }
+        }
+        fn preference<T>(a: T, b: T, x: f32, y: f32) -> Option<T> {
+            if x >= 2.5 && x >= 2.0 * y {
+                Some(a)
+            } else if y >= 2.5 && y >= 2.0 * x {
+                Some(b)
+            } else {
+                None
+            }
+        }
+        self.style = SpellingStyle {
+            short_tai: preference(true, false, short, long).unwrap_or_default(),
+            inner: preference('裡', '裏', inner, alternate),
+            understand: preference(
+                "了解",
+                "瞭解",
+                choices.get("了解").copied().unwrap_or_default(),
+                choices.get("瞭解").copied().unwrap_or_default(),
+            ),
+        };
     }
 
     pub fn set_boost(&mut self, boost: HashMap<String, f32>) {
@@ -448,9 +730,6 @@ impl MemLexicon {
         }
     }
 
-    /// Corpus word-pair bonuses (`前詞<TAB>後詞<TAB>加分`, natural-log units, `#` comments).
-    /// They are kept apart from the user's own pairs (`with_bigrams`), which are refreshed while
-    /// typing, and the two are added when looked up.
     pub fn with_corpus_unigrams_tsv(&self, text: &str) -> Result<Self, String> {
         let mut table: FxHashMap<Box<str>, f32> = FxHashMap::default();
         for (i, line) in text.lines().enumerate() {
@@ -486,39 +765,58 @@ impl MemLexicon {
     }
 
     pub fn with_user_words(&self, words: &[(String, String, u32)]) -> Self {
+        MemLexicon {
+            user: Arc::new(
+                self.index_custom_words(words, |count| count >= CONFIRMED_USER_WORD_COUNT),
+            ),
+            ..self.clone()
+        }
+    }
+
+    pub fn with_plugin_words(&self, words: &[(String, String, u32)]) -> Self {
+        MemLexicon {
+            plugins: Arc::new(self.index_custom_words(words, |_| true)),
+            ..self.clone()
+        }
+    }
+
+    fn index_custom_words(
+        &self,
+        words: &[(String, String, u32)],
+        preferred: impl Fn(u32) -> bool,
+    ) -> Index {
         let mut rows = Rows::default();
         for (zhuyin, text, n) in words {
-            let Some(key) = zhuyin
-                .split_whitespace()
-                .map(Syllable::parse)
-                .collect::<Option<Vec<_>>>()
-            else {
+            let Some(key) = parse_reading(zhuyin) else {
                 continue;
             };
             if key.is_empty() || key.len() != text.chars().count() {
                 continue;
             }
-            let own = (self.total.max(1.0) / (USER_WORD_FREQ * f64::from(*n))).ln();
-            let top = self
-                .index
-                .get(&index::pack(&key))
-                .and_then(|g| self.index.entries(g).next())
-                .map(|(_, cost)| f64::from(cost) - 0.1);
-            let cost = top.map_or(own, |t| t.min(own));
+            let total = self.total.max(1.0);
+            let cost = if preferred(*n) {
+                let own = (total / (USER_WORD_FREQ * f64::from(*n))).ln();
+                self.index
+                    .get(&index::pack(&key))
+                    .and_then(|g| self.index.entries(g).next())
+                    .map_or(own, |(_, top)| (f64::from(top) - 0.1).min(own))
+            } else if *n > 0 {
+                // Keep the first learned spelling available at an ordinary frequency.
+                (total / NEW_USER_WORD_FREQ).ln()
+            } else {
+                continue;
+            };
             rows.push(&key, text, cost);
         }
         rows.merge(f64::min);
-        MemLexicon {
-            user: Arc::new(rows.into_index(|cost| cost as f32, |_, _| {})),
-            ..self.clone()
-        }
+        rows.into_index(|cost| cost as f32, |_, _| {})
     }
 
     fn accumulate<'a>(
         &self,
         entries: impl Iterator<Item = (&'a str, f32)>,
         penalty: f32,
-        best: &mut HashMap<&'a str, f32>,
+        best: &mut FxHashMap<&'a str, f32>,
     ) {
         for (text, entry_cost) in entries {
             let boost = self.boost.get(text).copied().unwrap_or(0.0);
@@ -536,12 +834,64 @@ impl MemLexicon {
         }
     }
 
-    fn candidate_indexes(&self) -> [&Index; 3] {
-        [&self.index, &self.user, &self.complements]
+    fn word_indexes(&self) -> [&Index; 3] {
+        [&self.index, &self.user, &self.plugins]
+    }
+
+    fn candidate_indexes(&self) -> [&Index; 4] {
+        let [base, user, plugins] = self.word_indexes();
+        [base, user, plugins, &self.complements]
     }
 }
 
 impl Lexicon for MemLexicon {
+    fn partner_bonus(&self, a: char, b: char) -> f32 {
+        let (Some(left), Some(right)) = (self.followers.get(&a), self.followers.get(&b)) else {
+            return 0.0;
+        };
+        if a == b {
+            return 0.0;
+        }
+        // AX, BX and XB supply two distinct links from A to B. Weight the
+        // most specific partner by inverse document frequency.
+        left.iter()
+            .filter(|x| right.binary_search(x).is_ok())
+            .filter_map(|x| {
+                let row = self.followers.get(x)?;
+                if row.binary_search(&b).is_err() {
+                    return None;
+                }
+                let degree = self.positions.get(&(*x, 2))?[2];
+                Some((self.followers.len() as f32 / (1 + degree) as f32).ln())
+            })
+            .fold(0.0, f32::max)
+    }
+
+    fn compound_counts(&self, ch: char, len: usize) -> [u32; 3] {
+        self.positions
+            .get(&(ch, len))
+            .filter(|v| v.iter().sum::<u32>() >= 5)
+            .or_else(|| self.positions.get(&(ch, 0)))
+            .copied()
+            .unwrap_or_default()
+    }
+
+    fn primary_reading(&self, ch: char) -> Option<Syllable> {
+        self.primary.get(&ch).copied()
+    }
+
+    fn is_user_word(&self, text: &str, typed: &[Syllable]) -> bool {
+        !self.user.is_empty()
+            && self
+                .user
+                .get(&index::pack(typed))
+                .is_some_and(|g| self.user.entries(g).any(|(word, _)| word == text))
+    }
+
+    fn spelling_style(&self) -> SpellingStyle {
+        self.style
+    }
+
     fn preferred_spelling(&self, text: &str) -> Option<&str> {
         self.preferred_spellings
             .variants
@@ -550,7 +900,7 @@ impl Lexicon for MemLexicon {
     }
 
     fn is_preferred_spelling(&self, text: &str) -> bool {
-        self.preferred_spellings.standard.contains(text)
+        !self.preferred_spellings.variants_of(text).is_empty()
     }
 
     fn reads_as_typed(&self, text: &str, typed: &[Syllable]) -> bool {
@@ -564,14 +914,19 @@ impl Lexicon for MemLexicon {
     }
 
     fn lookup(&self, syls: &[Syllable]) -> Vec<Entry> {
+        owned_entries(self.candidates(syls))
+    }
+
+    fn candidates_into<'a>(&'a self, syls: &[Syllable], buf: &mut LookupBuffer<'a>) {
+        let LookupBuffer { entries: out, best } = buf;
+        out.clear();
         let typed = index::pack(syls);
-        let mut best: HashMap<&str, f32> = HashMap::new();
         for index in self.candidate_indexes() {
             for g in index.sounding(&typed) {
                 let Some(penalty) = self.tone_penalty(syls, index.key(g)) else {
                     continue;
                 };
-                self.accumulate(index.entries(g), penalty, &mut best);
+                self.accumulate(index.entries(g), penalty, best);
             }
         }
         if let [typed] = syls
@@ -584,25 +939,21 @@ impl Lexicon for MemLexicon {
                 ..*typed
             }];
             let key = index::pack(&neutral);
-            for index in [&*self.index, &*self.user] {
+            for index in self.word_indexes() {
                 if let Some(g) = index.get(&key) {
                     let particles = index
                         .entries(g)
                         .filter(|(text, _)| PARTICLES.contains(text));
-                    self.accumulate(particles, PARTICLE_TONE_PENALTY, &mut best);
+                    self.accumulate(particles, PARTICLE_TONE_PENALTY, best);
                 }
             }
         }
 
-        let mut out: Vec<Entry> = best
-            .into_iter()
-            .map(|(text, cost)| Entry {
-                text: text.to_owned(),
-                cost,
-            })
-            .collect();
-        out.sort_by(|a, b| a.cost.total_cmp(&b.cost).then_with(|| a.text.cmp(&b.text)));
-        out
+        out.extend(best.drain().map(|(text, cost)| Entry {
+            text: text.into(),
+            cost,
+        }));
+        out.sort_unstable_by(|a, b| a.cost.total_cmp(&b.cost).then_with(|| a.text.cmp(&b.text)));
     }
 
     fn max_word_len(&self) -> usize {
@@ -631,13 +982,13 @@ impl Lexicon for MemLexicon {
         }
         let base = index::pack(typed);
         let mut best: HashMap<&str, (f32, usize)> = HashMap::new();
-        for index in [&*self.index, &*self.user] {
+        for index in self.word_indexes() {
             for g in index.longer(&base) {
                 let key = index.key(g);
                 let Some(penalty) = self.tone_penalty(typed, key) else {
                     continue;
                 };
-                let mut costs: HashMap<&str, f32> = HashMap::new();
+                let mut costs: FxHashMap<&str, f32> = FxHashMap::default();
                 self.accumulate(index.entries(g), penalty, &mut costs);
                 for (text, cost) in costs {
                     if text.chars().count() == key.len()
@@ -677,7 +1028,13 @@ impl Lexicon for MemLexicon {
             .and_then(|m| m.get(next))
             .copied()
             .unwrap_or(0.0);
-        user + self.corpus_bigrams.get(prev, next)
+        let corpus = self
+            .preferred_spellings
+            .variants_of(next)
+            .iter()
+            .map(|variant| self.corpus_bigrams.get(prev, variant))
+            .fold(self.corpus_bigrams.get(prev, next), f32::max);
+        user + corpus
     }
 
     fn bigram_cap(&self, prev: &str) -> Option<f32> {
@@ -696,27 +1053,40 @@ impl Lexicon for MemLexicon {
     }
 }
 
+// Linear probing requires an empty slot. Limit occupancy to two thirds.
+fn hash_capacity(words: usize) -> usize {
+    (words + words.div_ceil(2)).next_power_of_two()
+}
+
 const COMMON_RANK: usize = 2000;
 const EDIT_ALPHABET: &str = "abcdefghijklmnopqrstuvwxyz'";
 
 #[derive(Debug, Default)]
 pub struct EnglishLexicon {
-    words: HashMap<String, f32>,
-    sorted: Vec<String>,
+    // Sorted UTF-8 spellings share a buffer. Word IDs are in lexical order.
+    text: String,
+    ends: Vec<usize>,
+    frequencies: Vec<f32>,
+    id_mask: u32,
+    slots: Vec<u32>,
     common: f32,
 }
 
 impl EnglishLexicon {
     pub fn from_list(src: &str) -> Result<Self, LexiconError> {
-        let mut words: HashMap<String, f32> = HashMap::new();
+        let mut words = Vec::new();
         for (line_no, line) in data_lines(src) {
             let mut cols = line.split('\t');
             let word = cols
                 .next()
                 .map(str::trim)
                 .filter(|w| !w.is_empty())
-                .ok_or_else(|| bad(line_no, "詞不可為空"))?
-                .to_lowercase();
+                .ok_or_else(|| bad(line_no, "詞不可為空"))?;
+            let word = if word.is_ascii() && !word.bytes().any(|b| b.is_ascii_uppercase()) {
+                std::borrow::Cow::Borrowed(word)
+            } else {
+                std::borrow::Cow::Owned(word.to_lowercase())
+            };
             let freq = match cols.next() {
                 None => 1.0,
                 Some(f) => parse_freq(f.trim()).ok_or_else(|| bad(line_no, FREQ_ERR))? as f32,
@@ -724,37 +1094,115 @@ impl EnglishLexicon {
             if cols.next().is_some() {
                 return Err(bad(line_no, "欄位過多"));
             }
-            words
-                .entry(word)
-                .and_modify(|f| *f = f.max(freq))
-                .or_insert(freq);
+            words.push((word, freq));
         }
+        words.sort_unstable_by(|a, b| a.0.cmp(&b.0));
+        words.dedup_by(|later, earlier| {
+            if later.0 != earlier.0 {
+                return false;
+            }
+            earlier.1 = earlier.1.max(later.1);
+            true
+        });
         let mut lex = EnglishLexicon {
-            words,
+            text: String::with_capacity(words.iter().map(|(word, _)| word.len()).sum()),
+            ends: Vec::with_capacity(words.len()),
+            frequencies: Vec::with_capacity(words.len()),
             ..Default::default()
         };
+        for (word, freq) in words {
+            lex.text.push_str(&word);
+            lex.ends.push(lex.text.len());
+            lex.frequencies.push(freq);
+        }
         lex.reindex();
         Ok(lex)
     }
 
+    fn start(&self, id: usize) -> usize {
+        if id == 0 { 0 } else { self.ends[id - 1] }
+    }
+
+    fn word(&self, id: usize) -> &str {
+        &self.text[self.start(id)..self.ends[id]]
+    }
+
     fn reindex(&mut self) {
-        self.sorted = self.words.keys().cloned().collect();
-        self.sorted.sort_unstable();
-        self.common = if self.words.len() <= COMMON_RANK {
+        let count = self.ends.len();
+        self.slots.clear();
+        if let Ok(n) = u32::try_from(count)
+            && n > 0
+        {
+            let size = hash_capacity(count);
+            self.slots.resize(size, 0);
+            self.id_mask = u32::MAX >> n.leading_zeros();
+            for i in 0..count {
+                let hash = Self::hash(self.word(i));
+                let mut slot = hash as usize & (size - 1);
+                while self.slots[slot] != 0 {
+                    slot = (slot + 1) & (size - 1);
+                }
+                self.slots[slot] = ((hash >> 32) as u32 & !self.id_mask) | (i as u32 + 1);
+            }
+        }
+        self.common = if count <= COMMON_RANK {
             0.0
         } else {
-            let mut f: Vec<f32> = self.words.values().copied().collect();
+            let mut f = self.frequencies.clone();
             let (_, nth, _) = f.select_nth_unstable_by(COMMON_RANK - 1, |a, b| b.total_cmp(a));
             *nth
         };
     }
 
-    pub fn freq(&self, w: &str) -> Option<f32> {
-        if w.chars().any(char::is_uppercase) {
-            self.words.get(&w.to_lowercase()).copied()
-        } else {
-            self.words.get(w).copied()
+    fn position(&self, w: &str) -> Result<usize, usize> {
+        let mut lo = 0;
+        let mut hi = self.ends.len();
+        while lo < hi {
+            let mid = lo + (hi - lo) / 2;
+            match self.word(mid).cmp(w) {
+                std::cmp::Ordering::Less => lo = mid + 1,
+                std::cmp::Ordering::Greater => hi = mid,
+                std::cmp::Ordering::Equal => return Ok(mid),
+            }
         }
+        Err(lo)
+    }
+
+    fn hash(word: &str) -> u64 {
+        use std::hash::BuildHasher;
+        rustc_hash::FxBuildHasher.hash_one(word)
+    }
+
+    fn find(&self, w: &str) -> Option<usize> {
+        if self.slots.is_empty() {
+            return self.position(w).ok();
+        }
+        let mask = self.slots.len() - 1;
+        let h = Self::hash(w);
+        let tag = (h >> 32) as u32 & !self.id_mask;
+        let mut slot = h as usize & mask;
+        loop {
+            let v = self.slots[slot];
+            if v == 0 {
+                return None;
+            }
+            if v & !self.id_mask == tag {
+                let id = ((v & self.id_mask) - 1) as usize;
+                if self.word(id) == w {
+                    return Some(id);
+                }
+            }
+            slot = (slot + 1) & mask;
+        }
+    }
+
+    pub fn freq(&self, w: &str) -> Option<f32> {
+        let found = if w.chars().any(char::is_uppercase) {
+            self.find(&w.to_lowercase())
+        } else {
+            self.find(w)
+        };
+        found.map(|i| self.frequencies[i])
     }
 
     pub fn contains(&self, w: &str) -> bool {
@@ -769,30 +1217,31 @@ impl EnglishLexicon {
         self.freq(w).map(|f| f >= self.common)
     }
 
-    fn by_freq(&self, mut words: Vec<String>, n: usize) -> Vec<String> {
-        words.sort_by(|a, b| {
-            let fa = self.words.get(a).copied().unwrap_or(0.0);
-            let fb = self.words.get(b).copied().unwrap_or(0.0);
-            fb.total_cmp(&fa).then_with(|| a.cmp(b))
-        });
-        words.dedup();
-        words.truncate(n);
-        words
+    fn by_freq(&self, mut hits: Vec<usize>, n: usize) -> Vec<String> {
+        let rank = |&a: &usize, &b: &usize| {
+            self.frequencies[b]
+                .total_cmp(&self.frequencies[a])
+                .then_with(|| a.cmp(&b))
+        };
+        if hits.len() > n {
+            hits.select_nth_unstable_by(n, rank);
+            hits.truncate(n);
+        }
+        hits.sort_unstable_by(rank);
+        hits.into_iter().map(|i| self.word(i).to_owned()).collect()
     }
 
     pub fn completions(&self, prefix: &str, n: usize) -> Vec<String> {
-        let prefix = prefix.to_lowercase();
-        if prefix.is_empty() {
+        if prefix.is_empty() || n == 0 {
             return Vec::new();
         }
-        let from = self
-            .sorted
-            .partition_point(|w| w.as_str() < prefix.as_str());
-        let hits = self.sorted[from..]
-            .iter()
-            .take_while(|w| w.starts_with(&prefix))
-            .filter(|w| **w != prefix)
-            .cloned()
+        let prefix = prefix.to_lowercase();
+        let from = match self.position(&prefix) {
+            Ok(i) => i + 1,
+            Err(i) => i,
+        };
+        let hits = (from..self.ends.len())
+            .take_while(|&i| self.word(i).starts_with(&prefix))
             .collect();
         self.by_freq(hits, n)
     }
@@ -802,8 +1251,10 @@ impl EnglishLexicon {
         let chars: Vec<char> = word.chars().collect();
         let mut hits = Vec::new();
         let mut keep = |cand: String| {
-            if cand != word && self.words.contains_key(&cand) {
-                hits.push(cand);
+            if cand != word
+                && let Some(found) = self.find(&cand)
+            {
+                hits.push(found);
             }
         };
         for i in 0..=chars.len() {
@@ -825,6 +1276,9 @@ impl EnglishLexicon {
                 keep(format!("{l}{c}{r}"));
             }
         }
+        // Different single edits may produce the same word.
+        hits.sort_unstable();
+        hits.dedup();
         self.by_freq(hits, n)
     }
 
@@ -833,8 +1287,17 @@ impl EnglishLexicon {
         if w.is_empty() {
             return;
         }
-        self.words.entry(w.to_lowercase()).or_insert(1.0);
-        self.reindex();
+        let w = w.to_lowercase();
+        if let Err(i) = self.position(&w) {
+            let start = self.start(i);
+            self.text.insert_str(start, &w);
+            for end in &mut self.ends[i..] {
+                *end += w.len();
+            }
+            self.ends.insert(i, start + w.len());
+            self.frequencies.insert(i, 1.0);
+            self.reindex();
+        }
     }
 }
 

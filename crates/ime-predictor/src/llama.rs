@@ -1,3 +1,6 @@
+#[cfg(all(target_os = "linux", target_env = "gnu"))]
+mod affinity;
+
 use crate::softmax::{log_sum_exp, max_and_log_sum_exp};
 use crate::{LanguageModel, STOP_AFTER, drop_partial_word, trim_prediction};
 use llama_cpp_2::context::LlamaContext;
@@ -23,7 +26,12 @@ pub type LoadError = Box<dyn std::error::Error + Send + Sync>;
 
 const MIN_CTX: u32 = 64;
 const TOKENS_PER_CHAR: usize = 4;
-const UBATCH: u32 = 64;
+const TOKEN_CACHE_ENTRIES: usize = 64;
+const TOKEN_CACHE_MAX_TEXT_BYTES: usize = 4096;
+// Bound CPU graph scratch and the dense logits of a short right-context
+// batch separately. llama.cpp reserves output rows for the entire decode.
+const CPU_BATCH: usize = 32;
+const GPU_BATCH: u32 = 64;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LlamaConfig {
@@ -79,8 +87,6 @@ fn log_prob_with(logits: &[f32], lse: f32, token: LlamaToken) -> Option<f32> {
     lp.is_finite().then_some(lp)
 }
 
-/// log P(next token is any of `set`): used for the last token of a candidate, so a character that
-/// usually merges with what follows (並 → 並不、並且) is not penalised for being typed on its own.
 fn log_prob_set(logits: &[f32], lse: f32, set: &[LlamaToken]) -> Option<f32> {
     if let [token] = set {
         return log_prob_with(logits, lse, *token);
@@ -92,24 +98,30 @@ fn log_prob_set(logits: &[f32], lse: f32, set: &[LlamaToken]) -> Option<f32> {
     if vals.is_empty() {
         return None;
     }
+    // A subset cannot carry more than unit probability. Roundoff in the
+    // two reductions must not break the upper bound used during selection.
     let lp = log_sum_exp(&vals) - lse;
-    lp.is_finite().then_some(lp)
+    lp.is_finite().then_some(lp.min(0.0))
 }
 
 struct TokenPieces {
-    pieces: Vec<Vec<u8>>,
+    bytes: Vec<u8>,
+    offsets: Vec<usize>,
     ascii_heads: [Vec<LlamaToken>; 128],
     byte_pairs: HashMap<[u8; 2], Vec<LlamaToken>>,
 }
 
 impl TokenPieces {
-    fn new(pieces: Vec<Vec<u8>>) -> Self {
+    fn new(pieces: impl IntoIterator<Item = Vec<u8>>) -> Self {
         let mut index = Self {
-            pieces,
+            bytes: Vec::new(),
+            offsets: vec![0],
             ascii_heads: std::array::from_fn(|_| Vec::new()),
             byte_pairs: HashMap::new(),
         };
-        for (id, piece) in (0..).zip(&index.pieces) {
+        for (id, piece) in (0..).zip(pieces) {
+            index.bytes.extend_from_slice(&piece);
+            index.offsets.push(index.bytes.len());
             let token = LlamaToken(id);
             if let [first @ 0..=127, ..] = piece.as_slice() {
                 index.ascii_heads[usize::from(*first)].push(token);
@@ -125,12 +137,17 @@ impl TokenPieces {
         index
     }
 
-    /// Match complete UTF-8 prefixes. Keep token ID order for the probability sum.
+    fn piece(&self, id: usize) -> &[u8] {
+        match self.offsets.get(id..) {
+            Some([start, end, ..]) => &self.bytes[*start..*end],
+            _ => &[],
+        }
+    }
+
     fn matching(&self, token: LlamaToken) -> Arc<[LlamaToken]> {
         let piece = usize::try_from(token.0)
             .ok()
-            .and_then(|id| self.pieces.get(id))
-            .map_or(&[][..], Vec::as_slice);
+            .map_or(&[][..], |id| self.piece(id));
         if std::str::from_utf8(piece).is_err() {
             return Arc::new([token]);
         }
@@ -139,7 +156,7 @@ impl TokenPieces {
             [first, second, ..] => self.byte_pairs[&[*first, *second]]
                 .iter()
                 .copied()
-                .filter(|t| self.pieces[t.0 as usize].starts_with(piece))
+                .filter(|t| self.piece(t.0 as usize).starts_with(piece))
                 .collect(),
             [] => Arc::new([token]),
         }
@@ -170,7 +187,10 @@ struct Group {
     members: Vec<usize>,
 }
 
-fn split_by_token(items: &[usize], key: impl Fn(usize) -> Option<LlamaToken>) -> Vec<Vec<usize>> {
+fn split_by_token(
+    items: &[usize],
+    mut key: impl FnMut(usize) -> Option<LlamaToken>,
+) -> Vec<Vec<usize>> {
     let mut out: Vec<(LlamaToken, Vec<usize>)> = Vec::new();
     for &i in items {
         let Some(tok) = key(i) else { continue };
@@ -182,9 +202,72 @@ fn split_by_token(items: &[usize], key: impl Fn(usize) -> Option<LlamaToken>) ->
     out.into_iter().map(|(_, v)| v).collect()
 }
 
+// Lexicographically sorted paths that end here or extend the previous
+// path share a sequence. Charge only the extension in that case. For a
+// fork reserve the entire path, even though the tree shares its prefix.
+fn tree_batch_len(
+    items: &[usize],
+    tails: &[&[LlamaToken]],
+    branches: usize,
+    budget: usize,
+) -> usize {
+    let mut previous: &[LlamaToken] = &[];
+    let mut leaves = 0;
+    let mut available = budget;
+    for (index, &id) in items.iter().enumerate() {
+        // The last token is scored from logits, never fed to the decoder.
+        let path = &tails[id][..tails[id].len() - 1];
+        let cost = if !previous.is_empty() && path.starts_with(previous) {
+            path.len() - previous.len()
+        } else {
+            leaves += 1;
+            path.len()
+        };
+        if leaves > branches || cost > available {
+            return index;
+        }
+        available -= cost;
+        previous = path;
+    }
+    items.len()
+}
+
+struct TreeControl<'a> {
+    stop: &'a dyn Fn() -> bool,
+    // A completed baseline and a test for whether a partial score loses.
+    bound: Option<(f32, Loses<'a>)>,
+    // Scores for prefixes of candidates in later batches.
+    preview: &'a mut [f32],
+    later: &'a [usize],
+}
+
+impl TreeControl<'_> {
+    // Filter before reserving a scratch sequence or copying its state.
+    fn keep(&self, i: usize, score: &mut f32) -> bool {
+        let Some((base, loses)) = self.bound else {
+            return true;
+        };
+        // Different batch shapes can slightly change quantized logits.
+        // Give cross-batch estimates the same slack as the score parity tests.
+        if loses(i, score.min(self.preview[i] + 0.25), base) {
+            *score = f32::NEG_INFINITY;
+            return false;
+        }
+        true
+    }
+}
+
+type Loses<'a> = &'a dyn Fn(usize, f32, f32) -> bool;
+
 const MAIN: i32 = 0;
 const SCRATCH: i32 = 1;
 const MAX_BRANCHES: usize = 7;
+const RECURRENT_CPU_BRANCHES: usize = 5;
+// Each recurrent sequence reserves state even if no candidate uses it.
+// Keep the larger CPU and GPU policies independent of the small IME model.
+const SMALL_RECURRENT_PARAMS: u64 = 200_000_000;
+const SMALL_RECURRENT_BRANCHES: usize = 3;
+const SMALL_RECURRENT_BATCH: usize = 16;
 const MAX_OUTPUTS: usize = 64;
 const SMALL_BATCH: usize = 8;
 
@@ -195,14 +278,27 @@ pub struct LlamaModel {
     last_logits: Vec<f32>,
     last_lse: Option<f32>,
     n_ctx: usize,
+    branches: usize,
+    cpu_batch: usize,
+    max_outputs: usize,
     on_gpu: bool,
+    #[cfg(all(target_os = "linux", target_env = "gnu"))]
+    placement: Option<affinity::Placement>,
     device: String,
+    token_cache: HashMap<String, Arc<[LlamaToken]>>,
     pieces: Option<TokenPieces>,
     prefix_sets: HashMap<LlamaToken, Arc<[LlamaToken]>>,
 }
 
 impl LlamaModel {
     pub fn load(cfg: &LlamaConfig) -> Result<Self, LoadError> {
+        let branches = std::env::var("IME_LLAMA_BRANCHES")
+            .ok()
+            .and_then(|value| value.parse().ok());
+        Self::load_with_branches(cfg, branches)
+    }
+
+    fn load_with_branches(cfg: &LlamaConfig, branches: Option<usize>) -> Result<Self, LoadError> {
         if !cfg.model_path.is_file() {
             return Err(format!("找不到模型檔：{}", cfg.model_path.display()).into());
         }
@@ -214,19 +310,39 @@ impl LlamaModel {
             .with_use_mmap(gpu.is_none());
         let model = Box::new(Model::load_from_file(backend, &cfg.model_path, &params)?);
 
+        // Recurrent state is allocated for every sequence, even if idle.
+        let recurrent_cpu = gpu.is_none() && (model.is_recurrent() || model.is_hybrid());
+        let compact = recurrent_cpu && model.n_params() < SMALL_RECURRENT_PARAMS;
+        let default_branches = if compact {
+            SMALL_RECURRENT_BRANCHES
+        } else if recurrent_cpu {
+            RECURRENT_CPU_BRANCHES
+        } else {
+            MAX_BRANCHES
+        };
+        let branches = branches
+            .filter(|n| (1..=MAX_BRANCHES).contains(n))
+            .unwrap_or(default_branches);
+        let cpu_batch = if compact {
+            SMALL_RECURRENT_BATCH
+        } else {
+            CPU_BATCH
+        };
         let n_ctx = cfg.n_ctx.max(MIN_CTX);
         let threads = cfg.n_threads.max(1);
         let ctx_params = LlamaContextParams::default()
             .with_n_ctx(NonZeroU32::new(n_ctx))
             .with_n_batch(n_ctx)
-            .with_n_ubatch(UBATCH.min(n_ctx))
-            .with_n_seq_max(1 + MAX_BRANCHES as u32)
+            .with_n_ubatch(if gpu.is_none() {
+                cpu_batch as u32
+            } else {
+                GPU_BATCH.min(n_ctx)
+            })
+            .with_n_seq_max(1 + branches as u32)
             .with_kv_unified(true)
             .with_n_threads(threads)
             .with_n_threads_batch(threads);
         let ctx = model.new_context(backend, ctx_params)?;
-        // SAFETY: `ctx` 借用 `*model`；Box 的內容不會移動，`Drop` 先釋放 ctx 再釋放 model，
-        // 而且 model 之後不會再被取得可變參考。
         let ctx: LlamaContext<'static> = unsafe { std::mem::transmute(ctx) };
 
         Ok(LlamaModel {
@@ -236,8 +352,22 @@ impl LlamaModel {
             last_logits: Vec::new(),
             last_lse: None,
             n_ctx: n_ctx as usize,
+            branches,
+            cpu_batch,
+            // Bound dense logits independently of llama.cpp's internal microbatch.
+            max_outputs: if compact {
+                SMALL_RECURRENT_BATCH
+            } else {
+                MAX_OUTPUTS
+            },
             on_gpu: gpu.is_some(),
+            #[cfg(all(target_os = "linux", target_env = "gnu"))]
+            placement: gpu
+                .is_none()
+                .then(|| affinity::Placement::detect(threads))
+                .flatten(),
             device: gpu.unwrap_or_else(|| "CPU".into()),
+            token_cache: HashMap::new(),
             pieces: None,
             prefix_sets: HashMap::new(),
         })
@@ -260,26 +390,48 @@ impl LlamaModel {
         Some(tokens)
     }
 
+    fn cached_tokens(&mut self, text: &str) -> Option<Arc<[LlamaToken]>> {
+        // Tokenize the complete text so merges across edit boundaries are preserved.
+        if let Some(tokens) = self.token_cache.get(text) {
+            return Some(Arc::clone(tokens));
+        }
+        let tokens: Arc<_> = self.prefix_tokens(text)?.into();
+        if text.len() <= TOKEN_CACHE_MAX_TEXT_BYTES {
+            if self.token_cache.len() >= TOKEN_CACHE_ENTRIES {
+                self.token_cache.clear();
+            }
+            self.token_cache
+                .insert(text.to_owned(), Arc::clone(&tokens));
+        }
+        Some(tokens)
+    }
+
     fn last_set(&mut self, tok: LlamaToken) -> Arc<[LlamaToken]> {
         let pieces = self.pieces.get_or_insert_with(|| {
             let vocab = self.model.vocab();
-            let tokens = (0..vocab.n_tokens())
-                .map(|i| {
-                    let t = LlamaToken(i);
-                    if vocab.is_control(t) || vocab.is_eog(t) {
-                        Vec::new()
-                    } else {
-                        vocab.token_to_piece(t, false, None)
-                    }
-                })
-                .collect();
+            let tokens = (0..vocab.n_tokens()).map(|i| {
+                let t = LlamaToken(i);
+                if vocab.is_control(t) || vocab.is_eog(t) {
+                    Vec::new()
+                } else {
+                    vocab.token_to_piece(t, false, None)
+                }
+            });
             TokenPieces::new(tokens)
         });
-        Arc::clone(
-            self.prefix_sets
-                .entry(tok)
-                .or_insert_with(|| pieces.matching(tok)),
-        )
+        if let Some(set) = self.prefix_sets.get(&tok) {
+            return Arc::clone(set);
+        }
+        let set = pieces.matching(tok);
+        // Bound retained prefix sets independently of vocabulary size.
+        // Oversized sets are cheap slices of the ASCII index.
+        if set.len() <= 128 {
+            if self.prefix_sets.len() >= 1024 {
+                self.prefix_sets.clear();
+            }
+            self.prefix_sets.insert(tok, Arc::clone(&set));
+        }
+        set
     }
 
     fn reset(&mut self) {
@@ -287,6 +439,7 @@ impl LlamaModel {
         self.cached.clear();
         self.last_logits.clear();
         self.last_lse = None;
+        self.token_cache.clear();
     }
 
     fn clear_seq(&mut self, seq: i32) -> bool {
@@ -346,8 +499,9 @@ impl LlamaModel {
         let rest = &tokens[keep..];
         let last = rest.len() - 1;
         self.decode(MAIN, keep, rest, |i| i == last)?;
-        self.last_logits = self.ctx.get_logits_ith(i32::try_from(last).ok()?).to_vec();
-        self.cached = tokens.to_vec();
+        self.last_logits
+            .extend_from_slice(self.ctx.get_logits_ith(i32::try_from(last).ok()?));
+        self.cached.extend_from_slice(rest);
         Some(())
     }
 
@@ -355,18 +509,23 @@ impl LlamaModel {
         &mut self,
         start: usize,
         items: &[usize],
-        tails: &[Vec<LlamaToken>],
+        tails: &[&[LlamaToken]],
         sets: &[Arc<[LlamaToken]>],
         scores: &mut [f32],
-        stop: &dyn Fn() -> bool,
+        control: TreeControl<'_>,
     ) -> Option<()> {
         let path = |i: usize| &tails[i][..tails[i].len() - 1];
-        let mut free: Vec<i32> = (0..MAX_BRANCHES as i32)
+        let mut free: Vec<i32> = (0..self.branches as i32)
             .rev()
             .map(|b| SCRATCH + b)
             .collect();
         let mut groups: Vec<Group> = Vec::new();
-        for members in split_by_token(items, |i| path(i).first().copied()) {
+        for members in split_by_token(items, |i| {
+            path(i)
+                .first()
+                .copied()
+                .filter(|_| control.keep(i, &mut scores[i]))
+        }) {
             let seq = free.pop()?;
             self.clear_seq(seq);
             self.ctx.copy_kv_cache_seq(MAIN, seq, None, None).ok()?;
@@ -377,10 +536,14 @@ impl LlamaModel {
             });
         }
         while !groups.is_empty() {
-            if stop() {
+            if (control.stop)() {
                 return None;
             }
-            let share = (MAX_OUTPUTS / groups.len()).max(1);
+            let mut share = (self.max_outputs / groups.len()).max(1);
+            if control.bound.is_some() {
+                // Revisit the bound before decoding a long suffix.
+                share = share.min(2);
+            }
             let runs: Vec<usize> = groups
                 .iter()
                 .map(|g| {
@@ -407,7 +570,7 @@ impl LlamaModel {
                 self.reset();
                 return None;
             }
-            if stop() {
+            if (control.stop)() {
                 return None;
             }
             let mut next = Vec::new();
@@ -415,8 +578,21 @@ impl LlamaModel {
                 for k in 0..run {
                     let logits = self.ctx.get_logits_ith(offset + i32::try_from(k).ok()?);
                     let lse = log_sum_exp(logits);
+                    let next = g.depth + k + 1;
+                    // This row also scores the first differing token of any
+                    // later path sharing the prefix. Keep only an upper bound,
+                    // never add it to that path's own accumulated score.
+                    let leader = g.members[0];
+                    for &i in control.later {
+                        if tails[i].len() > next + 1
+                            && tails[i][next] != tails[leader][next]
+                            && tails[i][..next] == tails[leader][..next]
+                            && let Some(lp) = log_prob_with(logits, lse, tails[i][next])
+                        {
+                            control.preview[i] = control.preview[i].min(scores[leader] + lp);
+                        }
+                    }
                     for &m in &g.members {
-                        let next = g.depth + k + 1;
                         scores[m] += if next + 1 == tails[m].len() {
                             log_prob_set(logits, lse, &sets[m])?
                         } else {
@@ -426,7 +602,12 @@ impl LlamaModel {
                 }
                 let depth = g.depth + run;
                 let mut seq = Some(g.seq);
-                for members in split_by_token(&g.members, |i| path(i).get(depth).copied()) {
+                for members in split_by_token(&g.members, |i| {
+                    path(i)
+                        .get(depth)
+                        .copied()
+                        .filter(|_| control.keep(i, &mut scores[i]))
+                }) {
                     let child = match seq.take() {
                         Some(s) => s,
                         None => {
@@ -456,9 +637,10 @@ impl LlamaModel {
         &mut self,
         start: usize,
         items: &[usize],
-        tails: &[Vec<LlamaToken>],
+        tails: &[&[LlamaToken]],
         sets: &[Arc<[LlamaToken]>],
         scores: &mut [f32],
+        stop: &dyn Fn() -> bool,
     ) -> Option<()> {
         let path = |i: usize| &tails[i][..tails[i].len() - 1];
         let total: usize = items.iter().map(|&i| path(i).len()).sum();
@@ -476,6 +658,9 @@ impl LlamaModel {
         }
         if self.ctx.decode(&mut batch).is_err() {
             self.reset();
+            return None;
+        }
+        if stop() {
             return None;
         }
         for (&i, &offset) in items.iter().zip(&offsets) {
@@ -496,48 +681,55 @@ impl LlamaModel {
         self.clear_seq(SCRATCH);
         self.ctx.copy_kv_cache_seq(MAIN, SCRATCH, None, None).ok()
     }
-}
 
-impl LanguageModel for LlamaModel {
-    fn score(&mut self, context: &str, candidates: &[String]) -> Option<Vec<f32>> {
-        self.score_until(context, candidates, &|| false)
-    }
-
-    fn score_until(
+    fn score_candidates(
         &mut self,
         context: &str,
         candidates: &[String],
+        right: &str,
+        stop: &dyn Fn() -> bool,
+    ) -> Option<Vec<f32>> {
+        self.score_batch(context, candidates, right, None, stop)
+    }
+
+    fn score_batch(
+        &mut self,
+        context: &str,
+        candidates: &[String],
+        right: &str,
+        loses: Option<Loses<'_>>,
         stop: &dyn Fn() -> bool,
     ) -> Option<Vec<f32>> {
         if stop() {
             return None;
         }
-        // Left edge: tokenize context + candidate together and score from the first token that
-        // differs from the context's own tokenization ("，並且" is one token, so "，" then "並" is
-        // never seen in training). The shared part stays in the main sequence.
-        let prefix = self.prefix_tokens(context)?;
-        if candidates.iter().all(String::is_empty) {
+        let prefix = self.cached_tokens(context)?;
+        if right.is_empty() && candidates.iter().all(String::is_empty) {
             self.sync_main(&prefix)?;
             return (!stop()).then(|| vec![0.0; candidates.len()]);
         }
         let mut text = context.to_owned();
-        let mut tails: Vec<Vec<LlamaToken>> = candidates
+        let joints: Vec<Arc<[LlamaToken]>> = candidates
             .iter()
             .map(|c| {
-                if c.is_empty() {
-                    return Some(prefix.clone());
+                if c.is_empty() && right.is_empty() {
+                    return Some(Arc::clone(&prefix));
                 }
                 text.truncate(context.len());
                 text.push_str(c);
-                let mut joint = self.prefix_tokens(&text)?;
-                // prefix_tokens adds BOS by hand when the context alone tokenizes to nothing
+                text.push_str(right);
+                let joint = self.cached_tokens(&text)?;
                 if prefix.first() != joint.first() && prefix.len() == 1 {
-                    joint.insert(0, prefix[0]);
+                    return Some(
+                        std::iter::once(prefix[0])
+                            .chain(joint.iter().copied())
+                            .collect(),
+                    );
                 }
                 Some(joint)
             })
             .collect::<Option<_>>()?;
-        let keep = tails
+        let keep = joints
             .iter()
             .map(|j| common_prefix(&prefix, j))
             .min()
@@ -545,15 +737,12 @@ impl LanguageModel for LlamaModel {
             .max(1)
             .min(prefix.len());
         let base = &prefix[..keep];
-        if tails.iter().any(|j| !j.starts_with(base)) {
+        if joints.iter().any(|j| !j.starts_with(base)) {
             return None;
         }
         self.sync_main(base)?;
         let start = keep;
-        for tail in &mut tails {
-            tail.drain(..keep);
-        }
-        // Right edge: the last token counts every token that starts with its text.
+        let tails: Vec<_> = joints.iter().map(|joint| &joint[keep..]).collect();
         let sets: Vec<Arc<[LlamaToken]>> = tails
             .iter()
             .map(|t| t.last().map(|&l| self.last_set(l)).unwrap_or_default())
@@ -571,8 +760,15 @@ impl LanguageModel for LlamaModel {
         }
 
         let mut pending: Vec<usize> = (0..tails.len()).filter(|&i| tails[i].len() > 1).collect();
-        if !self.on_gpu && pending.len() > MAX_BRANCHES {
-            // Neighbouring token paths share more decoded tokens within each batch.
+        let branches = self.branches;
+        let short_edit = !self.on_gpu
+            && !right.is_empty()
+            && candidates.iter().all(|c| c.chars().nth(2).is_none());
+        // Group similar-length branches without changing candidate indices.
+        // Longer edits benefit more from sharing prefixes in the tree.
+        if short_edit {
+            pending.sort_unstable_by_key(|&i| tails[i].len());
+        } else if !self.on_gpu && pending.len() > branches {
             let path = |i: usize| tails[i][..tails[i].len() - 1].iter().map(|t| t.0);
             pending.sort_unstable_by(|&a, &b| path(a).cmp(path(b)).then(a.cmp(&b)));
         }
@@ -581,25 +777,32 @@ impl LanguageModel for LlamaModel {
         let fitting = |rest: &[usize], limit: usize| {
             let mut used = 0;
             rest.iter()
-                .take(MAX_BRANCHES)
+                .take(branches)
                 .take_while(|&&i| {
                     used += tails[i].len() - 1;
                     used <= limit
                 })
                 .count()
         };
+        // Keep batch membership stable so the baseline uses the same
+        // numerical path as full scoring, even when it sorts last.
+        let mut batches = Vec::new();
         while !rest.is_empty() {
             if stop() {
                 return None;
             }
             let flat_take = if self.on_gpu {
                 fitting(rest, budget.min(MAX_OUTPUTS))
+            } else if short_edit {
+                fitting(rest, budget.min(self.cpu_batch))
             } else {
                 0
             };
             let flat = flat_take > 0;
             let take = if flat {
                 flat_take
+            } else if !self.on_gpu && !short_edit && rest.len() > branches {
+                tree_batch_len(rest, &tails, branches, budget)
             } else {
                 fitting(rest, budget)
             };
@@ -608,17 +811,106 @@ impl LanguageModel for LlamaModel {
             }
             let (group, tail_rest) = rest.split_at(take);
             rest = tail_rest;
+            batches.push((flat, group));
+        }
+        let loses = loses.filter(|_| !self.on_gpu && batches.len() > 1);
+        let mut preview = if loses.is_some() {
+            vec![f32::INFINITY; tails.len()]
+        } else {
+            Vec::new()
+        };
+        let baseline = batches.iter().position(|(_, group)| group.contains(&0));
+        if let Some(i) = baseline.filter(|_| loses.is_some()) {
+            batches.swap(0, i);
+        }
+        let mut later = Vec::new();
+        for (batch_index, &(flat, group)) in batches.iter().enumerate() {
+            if stop() {
+                return None;
+            }
+            let take = group.len();
+            let bound = loses
+                .filter(|_| batch_index > 0 || baseline.is_none())
+                .map(|test| (scores[0], test));
+            if loses.is_some() {
+                // Bound lookahead even if a caller exceeds the normal 32 candidates.
+                later.clear();
+                later.extend(
+                    batches[batch_index + 1..]
+                        .iter()
+                        .flat_map(|&(_, ids)| ids)
+                        .take(32),
+                );
+            }
             let ok = if flat {
-                self.score_flat(start, group, &tails, &sets, &mut scores)
+                self.score_flat(start, group, &tails, &sets, &mut scores, stop)
             } else {
-                self.score_tree(start, group, &tails, &sets, &mut scores, stop)
+                self.score_tree(
+                    start,
+                    group,
+                    &tails,
+                    &sets,
+                    &mut scores,
+                    TreeControl {
+                        stop,
+                        bound,
+                        preview: &mut preview,
+                        later: &later,
+                    },
+                )
             };
-            for b in 0..MAX_BRANCHES {
+            // Both paths allocate scratch sequence IDs from the low end.
+            for b in 0..take.min(branches) {
                 self.clear_seq(SCRATCH + b as i32);
             }
             ok?;
         }
         (!stop()).then_some(scores)
+    }
+}
+
+impl LanguageModel for LlamaModel {
+    fn cpu_rerank(&self) -> bool {
+        !self.on_gpu
+    }
+
+    fn score(&mut self, context: &str, candidates: &[String]) -> Option<Vec<f32>> {
+        self.score_until(context, candidates, &|| false)
+    }
+
+    fn score_until(
+        &mut self,
+        context: &str,
+        candidates: &[String],
+        stop: &dyn Fn() -> bool,
+    ) -> Option<Vec<f32>> {
+        self.score_candidates(context, candidates, "", stop)
+    }
+
+    fn score_for_pick(
+        &mut self,
+        context: &str,
+        candidates: &[String],
+        loses: Loses<'_>,
+        stop: &dyn Fn() -> bool,
+    ) -> Option<Vec<f32>> {
+        #[cfg(all(target_os = "linux", target_env = "gnu"))]
+        let _placement = if candidates.len() > self.branches && !stop() {
+            self.placement.and_then(|p| p.enter())
+        } else {
+            None
+        };
+        self.score_batch(context, candidates, "", Some(loses), stop)
+    }
+
+    fn score_with_right_until(
+        &mut self,
+        context: &str,
+        candidates: &[String],
+        right: &str,
+        stop: &dyn Fn() -> bool,
+    ) -> Option<Vec<f32>> {
+        self.score_candidates(context, candidates, right, stop)
     }
 
     fn warm_up(&mut self) {
@@ -656,8 +948,6 @@ impl LanguageModel for LlamaModel {
     }
 
     fn wake_up(&mut self) {
-        // GPU warm-up populates kernel caches. On CPU, use the first real job
-        // to initialize the vocabulary and context instead of running a demo.
         if self.on_gpu {
             self.warm_up();
         }
@@ -673,7 +963,7 @@ impl LanguageModel for LlamaModel {
         if max_chars == 0 || stop() {
             return None;
         }
-        let tokens = self.prefix_tokens(text)?;
+        let tokens = self.cached_tokens(text)?;
         if tokens.len() > self.n_ctx {
             return None;
         }
@@ -685,14 +975,20 @@ impl LanguageModel for LlamaModel {
                 [] => top(&self.last_logits),
                 rest => {
                     let last = rest.len() - 1;
-                    self.decode(SCRATCH, common, rest, |i| i == last)?;
+                    if self.decode(SCRATCH, common, rest, |i| i == last).is_none() {
+                        self.clear_seq(SCRATCH);
+                        return None;
+                    }
                     top(self.ctx.get_logits_ith(i32::try_from(last).ok()?))
                 }
             }
         } else {
             self.clear_seq(SCRATCH);
             let last = tokens.len() - 1;
-            self.decode(SCRATCH, 0, &tokens, |i| i == last)?;
+            if self.decode(SCRATCH, 0, &tokens, |i| i == last).is_none() {
+                self.clear_seq(SCRATCH);
+                return None;
+            }
             top(self.ctx.get_logits_ith(i32::try_from(last).ok()?))
         };
 
@@ -773,7 +1069,6 @@ impl LanguageModel for LlamaModel {
 
 impl Drop for LlamaModel {
     fn drop(&mut self) {
-        // SAFETY: ctx 借用 model，必須先釋放；兩者都只在這裡釋放一次。
         unsafe {
             ManuallyDrop::drop(&mut self.ctx);
             ManuallyDrop::drop(&mut self.model);

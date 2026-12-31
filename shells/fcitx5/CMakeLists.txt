@@ -39,6 +39,37 @@ set_target_properties(chengyi-ime PROPERTIES PREFIX "")
 install(TARGETS chengyi-ime DESTINATION "${CMAKE_INSTALL_LIBDIR}/fcitx5")
 install(FILES conf/chengyi-ime-addon.conf RENAME chengyi-ime.conf
         DESTINATION "${CMAKE_INSTALL_DATADIR}/fcitx5/addon")
-install(FILES conf/chengyi-ime.conf
+
+find_program(RSVG_CONVERT rsvg-convert REQUIRED)
+set(ICON_THEME_DIR "${CMAKE_CURRENT_SOURCE_DIR}/icons/hicolor")
+set(ICON_SOURCE "${ICON_THEME_DIR}/scalable/apps/chengyi-ime.svg")
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${ICON_SOURCE}")
+file(SHA256 "${ICON_SOURCE}" ICON_HASH)
+string(SUBSTRING "${ICON_HASH}" 0 16 ICON_HASH)
+
+foreach(SIZE IN ITEMS 16 22 24 32 48 64 128 256)
+  set(ICON_OUTPUT_DIR "${CMAKE_CURRENT_BINARY_DIR}/icons/${SIZE}")
+  set(ICON_PNG "${ICON_OUTPUT_DIR}/chengyi-ime-${ICON_HASH}.png")
+  add_custom_command(OUTPUT "${ICON_PNG}"
+    COMMAND "${CMAKE_COMMAND}" -E make_directory "${ICON_OUTPUT_DIR}"
+    COMMAND "${RSVG_CONVERT}" --width "${SIZE}" --height "${SIZE}"
+            --output "${ICON_PNG}" "${ICON_SOURCE}"
+    DEPENDS "${ICON_SOURCE}"
+    VERBATIM)
+  list(APPEND ICON_PNGS "${ICON_PNG}")
+  install(FILES "${ICON_PNG}" RENAME chengyi-ime.png
+          DESTINATION "${CMAKE_INSTALL_DATADIR}/icons/hicolor/${SIZE}x${SIZE}/apps")
+endforeach()
+add_custom_target(chengyi-icons ALL DEPENDS ${ICON_PNGS})
+
+# Status notifier hosts can load this PNG without a theme lookup. A different
+# filename after an artwork change also invalidates cached tray images.
+set(TRAY_ICON_NAME "chengyi-ime-${ICON_HASH}.png")
+set(TRAY_ICON_PATH "${CMAKE_INSTALL_FULL_DATADIR}/chengyi-ime/icons/${TRAY_ICON_NAME}")
+install(FILES "${CMAKE_CURRENT_BINARY_DIR}/icons/128/${TRAY_ICON_NAME}"
+        DESTINATION "${CMAKE_INSTALL_DATADIR}/chengyi-ime/icons")
+configure_file(conf/chengyi-ime.conf.in chengyi-ime.conf @ONLY)
+install(FILES "${CMAKE_CURRENT_BINARY_DIR}/chengyi-ime.conf"
         DESTINATION "${CMAKE_INSTALL_DATADIR}/fcitx5/inputmethod")
-install(DIRECTORY icons/hicolor DESTINATION "${CMAKE_INSTALL_DATADIR}/icons")
+install(DIRECTORY "${ICON_THEME_DIR}/scalable" DESTINATION "${CMAKE_INSTALL_DATADIR}/icons/hicolor")
+install(DIRECTORY themes/ DESTINATION "${CMAKE_INSTALL_DATADIR}/fcitx5/themes")

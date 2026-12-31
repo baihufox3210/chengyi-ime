@@ -1,6 +1,19 @@
-use crate::lexicon::{BOUNDARY, Entry, Lexicon, bigram_after};
+mod candidates;
+mod nbest;
+use nbest::NbestCache;
+
+mod boundary;
+mod compound;
+pub(crate) use compound::{Join, compound_join};
+mod revision;
+
+use crate::grammar::Agreement;
+use crate::lexicon::{
+    BOUNDARY, Entry, Lexicon, LookupBuffer, LookupEntry, bigram_after, context_tail, is_han,
+};
 use crate::segment::{Span, SpanKind};
 use crate::syllable::Syllable;
+use revision::Revision;
 
 use std::cmp::Ordering;
 use std::collections::{BinaryHeap, HashSet};
@@ -31,6 +44,7 @@ pub struct DecodeConfig {
     pub unknown_syllable_cost: f32,
     pub max_alternatives: usize,
     pub segment_penalty: f32,
+    pub grammar: bool,
 }
 
 impl Default for DecodeConfig {
@@ -39,6 +53,7 @@ impl Default for DecodeConfig {
             unknown_syllable_cost: 30.0,
             max_alternatives: 9,
             segment_penalty: 0.0,
+            grammar: true,
         }
     }
 }
@@ -49,8 +64,6 @@ pub struct Lock {
     pub text: String,
 }
 
-/// Word locks preserve segmentation. Character picks constrain the text at one
-/// syllable and can be included in any matching dictionary word.
 #[derive(Clone, Copy)]
 pub(crate) struct Constraints<'a> {
     pub(crate) locks: &'a [Lock],
@@ -85,20 +98,20 @@ pub struct Decoder {
     runs: Vec<RunCache>,
     lead: String,
     nbest_cache: NbestCache,
+    revision: Revision,
+    agreements: Vec<Agreement>,
 }
 
 impl Decoder {
     pub fn new(cfg: DecodeConfig) -> Self {
-        Decoder {
+        Self {
             cfg,
-            runs: Vec::new(),
-            lead: String::new(),
-            nbest_cache: NbestCache::default(),
+            ..Self::default()
         }
     }
 
     pub fn set_lead(&mut self, lead: &str) {
-        self.lead = lead.to_owned();
+        lead.clone_into(&mut self.lead);
     }
 
     pub fn lead(&self) -> &str {
@@ -116,24 +129,49 @@ impl Decoder {
         }
     }
 
+    pub fn agreements(&self) -> &[Agreement] {
+        &self.agreements
+    }
+
     pub fn invalidate(&mut self) {
         self.runs.clear();
-        self.nbest_cache.runs.clear();
+        self.revision = Revision::default();
+        self.nbest_cache.clear();
     }
 
     pub fn decode(&mut self, spans: &[Span], lex: &dyn Lexicon, locks: &[Lock]) -> Vec<Segment> {
-        self.decode_constrained(spans, lex, Constraints::words(locks))
+        self.decode_inner(
+            spans,
+            lex,
+            Constraints::words(locks),
+            self.cfg.max_alternatives,
+            "",
+        )
     }
 
-    pub(crate) fn decode_constrained(
+    pub(crate) fn decode_without_alternatives(
         &mut self,
         spans: &[Span],
         lex: &dyn Lexicon,
         constraints: Constraints<'_>,
+        right: &str,
+    ) -> Vec<Segment> {
+        self.decode_inner(spans, lex, constraints, 0, right)
+    }
+
+    fn decode_inner(
+        &mut self,
+        spans: &[Span],
+        lex: &dyn Lexicon,
+        constraints: Constraints<'_>,
+        max_alts: usize,
+        right: &str,
     ) -> Vec<Segment> {
         let mut out = Vec::new();
         let mut run_idx = 0;
-        for (gi, group) in spans.chunk_by(|a, b| is_zh(a) == is_zh(b)).enumerate() {
+        self.agreements.clear();
+        let groups: Vec<&[Span]> = spans.chunk_by(|a, b| is_zh(a) == is_zh(b)).collect();
+        for (gi, &group) in groups.iter().enumerate() {
             if !is_zh(&group[0]) {
                 out.extend(group.iter().filter_map(english_segment));
                 continue;
@@ -142,216 +180,42 @@ impl Decoder {
                 self.runs.push(RunCache::default());
             }
             let lead = if gi == 0 { self.lead.as_str() } else { "" };
-            out.extend(self.runs[run_idx].decode(group, lex, &self.cfg, constraints, lead));
+            let before = match gi {
+                0 => self.lead.as_str(),
+                _ => groups[gi - 1].last().map_or("", typed_text),
+            };
+            let suffix = if gi + 1 == groups.len() { right } else { "" };
+            let after = groups
+                .get(gi + 1)
+                .map_or(suffix, |next| typed_text(&next[0]));
+            let alone = !before.ends_with(char::is_alphanumeric)
+                && !after.starts_with(char::is_alphanumeric);
+            let items = run_items(group);
+            let run = Run {
+                spans: group,
+                syls: items.iter().map(|it| it.0).collect(),
+                items,
+                lex,
+                cfg: &self.cfg,
+                lead,
+                right: suffix,
+                alone,
+                max_alts,
+            };
+            let cache = &mut self.runs[run_idx];
+            let words = cache.decode(&run, constraints);
+            if self.cfg.grammar {
+                let (words, agreements) =
+                    self.revision.revise(&run, constraints, cache.cost, words);
+                out.extend(words);
+                self.agreements.extend(agreements);
+            } else {
+                out.extend(words);
+            }
             run_idx += 1;
         }
         self.runs.truncate(run_idx);
         out
-    }
-
-    pub fn candidates_at(
-        &self,
-        spans: &[Span],
-        lex: &dyn Lexicon,
-        raw_pos: usize,
-    ) -> Vec<Candidate> {
-        let Some(i) = spans.iter().position(|s| s.start == raw_pos && is_zh(s)) else {
-            return Vec::new();
-        };
-        let syls: Vec<Syllable> = spans[i..].iter().map_while(zh_syllable).collect();
-        let max_len = lex.max_word_len().min(syls.len());
-
-        let mut out: Vec<Candidate> = Vec::new();
-        let mut seen: HashSet<String> = HashSet::new();
-        for len in (1..=max_len).rev() {
-            let seg = &syls[..len];
-            if !lex.has_prefix(seg) {
-                continue;
-            }
-            let raw = spans[i].start..spans[i + len - 1].end;
-            for e in lex.lookup(seg) {
-                if seen.insert(e.text.clone()) {
-                    out.push(Candidate {
-                        text: e.text,
-                        raw: raw.clone(),
-                        syllables: len,
-                        cost: e.cost,
-                    });
-                }
-            }
-        }
-
-        if out.is_empty() && self.cfg.max_alternatives > 0 {
-            out.push(Candidate {
-                text: syls[0].to_string(),
-                raw: spans[i].start..spans[i].end,
-                syllables: 1,
-                cost: self.cfg.unknown_syllable_cost,
-            });
-        }
-        out
-    }
-
-    pub fn candidates_ending_at(
-        &self,
-        spans: &[Span],
-        lex: &dyn Lexicon,
-        raw_end: usize,
-    ) -> Vec<Candidate> {
-        let Some(j) = spans.iter().position(|s| s.end == raw_end && is_zh(s)) else {
-            return Vec::new();
-        };
-        let first = spans[..j]
-            .iter()
-            .rposition(|s| !is_zh(s))
-            .map_or(0, |p| p + 1);
-        let syls: Vec<Syllable> = spans[first..=j].iter().filter_map(zh_syllable).collect();
-        let m = syls.len();
-        let max_len = lex.max_word_len().min(m);
-
-        let mut out: Vec<Candidate> = Vec::new();
-        let mut seen: HashSet<String> = HashSet::new();
-        for len in (1..=max_len).rev() {
-            let raw = spans[j + 1 - len].start..spans[j].end;
-            for e in lex.lookup(&syls[m - len..]) {
-                if seen.insert(e.text.clone()) {
-                    out.push(Candidate {
-                        text: e.text,
-                        raw: raw.clone(),
-                        syllables: len,
-                        cost: e.cost,
-                    });
-                }
-            }
-        }
-
-        if out.is_empty() && self.cfg.max_alternatives > 0 {
-            out.push(Candidate {
-                text: syls[m - 1].to_string(),
-                raw: spans[j].start..spans[j].end,
-                syllables: 1,
-                cost: self.cfg.unknown_syllable_cost,
-            });
-        }
-        out
-    }
-
-    pub fn nbest(
-        &self,
-        spans: &[Span],
-        lex: &dyn Lexicon,
-        locks: &[Lock],
-        k: usize,
-    ) -> Vec<Vec<Segment>> {
-        self.nbest_scored(spans, lex, locks, k)
-            .into_iter()
-            .map(|(_, sent)| sent)
-            .collect()
-    }
-
-    pub fn nbest_scored(
-        &self,
-        spans: &[Span],
-        lex: &dyn Lexicon,
-        locks: &[Lock],
-        k: usize,
-    ) -> Vec<(f32, Vec<Segment>)> {
-        self.nbest_between(
-            spans,
-            lex,
-            locks,
-            k,
-            Before::lead(&self.lead),
-            Some(BOUNDARY),
-        )
-    }
-
-    /// [`Decoder::nbest_scored`] for repeated queries whose spans or locks change only a little:
-    /// each run's lattice is kept and rebuilt only from the first syllable where the syllables or
-    /// the run's locks differ from the previous query's, so queries with different locks and
-    /// queries on later keystrokes share the work. The result equals `nbest_scored`'s.
-    pub(crate) fn nbest_scored_cached(
-        &mut self,
-        spans: &[Span],
-        lex: &dyn Lexicon,
-        constraints: Constraints<'_>,
-        k: usize,
-    ) -> Vec<(f32, Vec<Segment>)> {
-        let mut cache = std::mem::take(&mut self.nbest_cache);
-        if cache.lead != self.lead {
-            cache.lead.clone_from(&self.lead);
-            cache.runs.clear();
-        }
-        let out = self.nbest_inner(
-            spans,
-            lex,
-            constraints,
-            k,
-            Before::lead(&self.lead),
-            Some(BOUNDARY),
-            Some(&mut cache.runs),
-        );
-        self.nbest_cache = cache;
-        out
-    }
-
-    pub fn nbest_between(
-        &self,
-        spans: &[Span],
-        lex: &dyn Lexicon,
-        locks: &[Lock],
-        k: usize,
-        before: Before,
-        next: Option<&str>,
-    ) -> Vec<(f32, Vec<Segment>)> {
-        self.nbest_inner(spans, lex, Constraints::words(locks), k, before, next, None)
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    fn nbest_inner(
-        &self,
-        spans: &[Span],
-        lex: &dyn Lexicon,
-        constraints: Constraints<'_>,
-        k: usize,
-        before: Before,
-        next: Option<&str>,
-        mut cache: Option<&mut Vec<Vec<NbestRun>>>,
-    ) -> Vec<(f32, Vec<Segment>)> {
-        if k == 0 {
-            return Vec::new();
-        }
-        let groups: Vec<&[Span]> = spans.chunk_by(|a, b| is_zh(a) == is_zh(b)).collect();
-        let last = groups.len().saturating_sub(1);
-        let mut parts: Vec<Vec<Path>> = Vec::new();
-        for (gi, group) in groups.into_iter().enumerate() {
-            if is_zh(&group[0]) {
-                let before = if gi == 0 { before } else { Before::Nothing };
-                let next = if gi == last { next } else { Some(BOUNDARY) };
-                let slot = cache.as_deref_mut().map(|runs| {
-                    if runs.len() <= gi {
-                        runs.resize_with(gi + 1, Vec::new);
-                    }
-                    &mut runs[gi]
-                });
-                parts.push(run_nbest(
-                    group,
-                    lex,
-                    &self.cfg,
-                    constraints,
-                    k,
-                    before,
-                    next,
-                    slot,
-                ));
-            } else {
-                parts.push(vec![Path {
-                    cost: 0.0,
-                    segments: group.iter().filter_map(english_segment).collect(),
-                }]);
-            }
-        }
-        combine(&parts, k)
     }
 
     pub fn prefixes<'a>(
@@ -395,7 +259,7 @@ impl Decoder {
         let mut prev: Option<&str> = None;
         for g in segs {
             let cost = lex
-                .lookup(&g.syllables)
+                .candidates(&g.syllables)
                 .into_iter()
                 .find(|e| e.text == g.text)?
                 .cost;
@@ -414,6 +278,8 @@ impl Decoder {
 }
 
 const SPAN_ENTRIES: usize = 16;
+// Limit extra predecessor searches on the per-keystroke hot path.
+const CONTEXT_PROBES: usize = 4;
 const BEAM: f32 = 24.0;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -440,8 +306,18 @@ impl<'a> Before<'a> {
         }
     }
 
-    fn cap(self) -> Option<f32> {
-        Some(f32::INFINITY)
+    fn cap(self, lex: &dyn Lexicon) -> Option<f32> {
+        match self {
+            Before::Nothing => lex.bigram_cap(BOUNDARY),
+            Before::Word(w) => lex.bigram_cap(w),
+            Before::Text(t) if t.chars().next_back().is_some_and(is_han) => {
+                let tail = context_tail(t);
+                tail.char_indices()
+                    .filter_map(|(i, _)| lex.bigram_cap(&tail[i..]))
+                    .reduce(f32::max)
+            }
+            Before::Text(_) => lex.bigram_cap(BOUNDARY),
+        }
     }
 }
 
@@ -460,9 +336,29 @@ impl Prefixes<'_> {
         k: usize,
         next: Option<&str>,
     ) -> Vec<(f32, Vec<Segment>)> {
+        self.nbest_with_penalty(syllables, k, next, |_| 0.0)
+    }
+
+    // The penalty must be nonnegative so a partial path's decoder cost is
+    // still a lower bound. Returned costs include the penalty.
+    pub(crate) fn nbest_with_penalty(
+        &self,
+        syllables: usize,
+        k: usize,
+        next: Option<&str>,
+        penalty: impl Fn(&[Segment]) -> f32,
+    ) -> Vec<(f32, Vec<Segment>)> {
         let n = syllables.min(self.syls.len());
         self.lattice
-            .kbest(&self.items, &self.syls[..n], self.lex, self.before, next, k)
+            .kbest(
+                &self.items,
+                &self.syls[..n],
+                self.lex,
+                self.before,
+                next,
+                k,
+                penalty,
+            )
             .into_iter()
             .map(|p| (p.cost, p.segments))
             .collect()
@@ -488,12 +384,10 @@ struct Node {
     count: usize,
     back: usize,
     cap: Option<f32>,
-    /// Back-off cost every following word pays (see [`Lexicon::backoff`]).
     out: f32,
 }
 
 impl Node {
-    /// Best cost so far plus the back-off cost of leaving this node.
     fn exit(&self) -> f32 {
         self.best + self.out
     }
@@ -507,6 +401,7 @@ fn better(cost: f32, count: usize, best: f32, best_count: usize) -> bool {
     cost < best - EPS || ((cost - best).abs() <= EPS && count < best_count)
 }
 
+#[derive(Default)]
 struct Order {
     any: usize,
     plain: Option<usize>,
@@ -514,7 +409,7 @@ struct Order {
 }
 
 impl Order {
-    fn new(nodes: &[Node]) -> Order {
+    fn reset(&mut self, nodes: &[Node]) {
         let pick = |it: &mut dyn Iterator<Item = usize>| {
             it.fold(None, |acc: Option<usize>, i| match acc {
                 Some(b) if !nodes[i].beats(nodes[b].exit(), nodes[b].count) => Some(b),
@@ -523,23 +418,56 @@ impl Order {
         };
         let any = pick(&mut (0..nodes.len())).unwrap_or(0);
         let plain = pick(&mut (0..nodes.len()).filter(|&i| nodes[i].cap.is_none()));
-        let mut capped: Vec<usize> = (0..nodes.len())
-            .filter(|&i| nodes[i].cap.is_some())
-            .collect();
+        self.capped.clear();
+        self.capped
+            .extend((0..nodes.len()).filter(|&i| nodes[i].cap.is_some()));
         let bound = |i: usize| nodes[i].exit() - nodes[i].cap.unwrap_or(0.0);
-        capped.sort_by(|&a, &b| bound(a).total_cmp(&bound(b)));
-        Order { any, plain, capped }
+        self.capped.sort_by(|&a, &b| bound(a).total_cmp(&bound(b)));
+        self.any = any;
+        self.plain = plain;
+    }
+
+    fn lower_bound(&self, nodes: &[Node]) -> f32 {
+        let plain = self.plain.map_or(f32::INFINITY, |i| nodes[i].exit());
+        let capped = self.capped.first().map_or(f32::INFINITY, |&i| {
+            nodes[i].exit() - nodes[i].cap.unwrap_or(0.0)
+        });
+        plain.min(capped)
+    }
+}
+
+// A cached lattice outlives the lookup borrow. Pack the retained UTF-8
+// strings together, recording byte ends only at complete word boundaries.
+#[derive(Debug, Clone)]
+struct SpanWords {
+    text: String,
+    ends: Vec<(usize, f32)>,
+}
+
+impl SpanWords {
+    fn new(entries: &[LookupEntry<'_>]) -> Self {
+        let mut text = String::with_capacity(entries.iter().map(|e| e.text.len()).sum());
+        let mut ends = Vec::with_capacity(entries.len());
+        for e in entries {
+            text.push_str(&e.text);
+            ends.push((text.len(), e.cost));
+        }
+        Self { text, ends }
+    }
+
+    fn word(&self, i: usize) -> &str {
+        let start = if i == 0 { 0 } else { self.ends[i - 1].0 };
+        &self.text[start..self.ends[i].0]
     }
 }
 
 #[derive(Debug, Default)]
 struct Lattice {
     nodes: Vec<Vec<Node>>,
-    spans: Vec<Vec<Vec<Entry>>>,
+    spans: Vec<Vec<SpanWords>>,
 }
 
 impl Lattice {
-    /// The nodes ending at or before syllable `p`, which a lattice extended from `p` builds on.
     fn prefix(&self, p: usize) -> Lattice {
         Lattice {
             nodes: self.nodes[..=p].to_vec(),
@@ -551,7 +479,7 @@ impl Lattice {
         if pos == 0 {
             ""
         } else {
-            &self.spans[pos][node.span][node.entry].text
+            self.spans[pos][node.span].word(node.entry)
         }
     }
 
@@ -565,7 +493,6 @@ impl Lattice {
         }
     }
 
-    /// Bonus minus back-off cost for the word after the last node (subtracted from its cost).
     fn tail(&self, lex: &dyn Lexicon, n: usize, node: &Node, next: Option<&str>) -> f32 {
         match next {
             Some(w) if n > 0 && node.cap.is_some() => lex.bigram(self.text(n, node), w) - node.out,
@@ -620,12 +547,20 @@ impl Lattice {
     ) {
         let n = syls.len();
         let max_len = lex.max_word_len();
-        self.nodes.truncate(p + 1);
-        self.spans.truncate(p + 1);
         self.nodes.resize_with(n + 1, Vec::new);
         self.spans.resize_with(n + 1, Vec::new);
+        for row in &mut self.nodes[p + 1..] {
+            row.clear();
+        }
+        for row in &mut self.spans[p + 1..] {
+            row.clear();
+        }
+        if p == n && p > 0 {
+            return;
+        }
         if p == 0 {
-            self.nodes[0] = vec![Node {
+            self.nodes[0].clear();
+            self.nodes[0].push(Node {
                 from: 0,
                 entry: 0,
                 cost: 0.0,
@@ -634,28 +569,18 @@ impl Lattice {
                 best: 0.0,
                 count: 0,
                 back: usize::MAX,
-                cap: before.cap(),
+                cap: before.cap(lex),
                 out: 0.0,
-            }];
+            });
             self.spans[0].clear();
         }
 
-        let mut lock_at: Vec<Option<usize>> = vec![None; n];
-        let mut picks = vec![None; n];
-        for (li, l) in locks.iter().enumerate() {
-            if l.pick {
-                picks[l.start] = Some(l.text.as_str());
-            } else {
-                lock_at[l.start] = Some(li);
+        let mut picks = Vec::new();
+        for l in locks.iter().filter(|l| l.pick) {
+            if picks.is_empty() {
+                picks.resize(n, None);
             }
-        }
-        let mut next_lock = vec![n; n + 1];
-        for k in (0..n).rev() {
-            next_lock[k] = if k + 1 < n && lock_at[k + 1].is_some() {
-                k + 1
-            } else {
-                next_lock[k + 1]
-            };
+            picks[l.start] = Some(l.text.as_str());
         }
         let lo = locks
             .iter()
@@ -663,15 +588,25 @@ impl Lattice {
             .map(|l| l.start)
             .fold(p.saturating_sub(max_len.saturating_sub(1)), usize::min);
 
+        // Locks are sorted and disjoint, so one forward scan supplies both
+        // the lock at k and the next boundary without per-position tables.
+        let mut words = locks.iter().filter(|l| !l.pick && l.start >= lo).peekable();
+        // Scratch storage is local to this extension, never retained by the prefix cache.
+        let mut order = Order::default();
+        let mut made = Vec::new();
+        let mut lookup = LookupBuffer::default();
         for k in lo..n {
-            self.prune(k);
+            if k > p {
+                self.prune(k);
+            }
+            let locked = words.next_if(|l| l.start == k);
+
             if self.nodes[k].is_empty() {
                 continue;
             }
-            let order = Order::new(&self.nodes[k]);
+            order.reset(&self.nodes[k]);
 
-            if let Some(li) = lock_at[k] {
-                let l = &locks[li];
+            if let Some(l) = locked {
                 if l.end > p {
                     let pred = &self.nodes[k][order.any];
                     let node = Node {
@@ -686,26 +621,29 @@ impl Lattice {
                         cap: lex.bigram_cap(&l.text),
                         out: lex.backoff(&l.text),
                     };
-                    self.spans[l.end].push(vec![Entry {
+                    self.spans[l.end].push(SpanWords {
                         text: l.text.clone(),
-                        cost: cfg.segment_penalty,
-                    }]);
+                        ends: vec![(l.text.len(), cfg.segment_penalty)],
+                    });
                     self.nodes[l.end].push(node);
                 }
                 continue;
             }
 
-            for end in (k + 1)..=(k + max_len).min(next_lock[k]) {
-                if end <= p {
-                    continue;
-                }
-                if joins_pending(syls, k, end) && picks[end - 1].is_none() {
+            let next_lock = words.peek().map_or(n, |l| l.start);
+            for end in (k.max(p) + 1)..=(k + max_len).min(next_lock) {
+                if joins_pending(syls, k, end) && picks.get(end - 1).is_none_or(Option::is_none) {
                     break;
                 }
                 let seg = &syls[k..end];
                 let prefix = lex.has_prefix(seg);
-                let mut entries = if prefix { lex.lookup(seg) } else { Vec::new() };
-                let required = &picks[k..end];
+                if prefix {
+                    lex.candidates_into(seg, &mut lookup);
+                } else {
+                    lookup.entries.clear();
+                }
+                let entries = &mut lookup.entries;
+                let required = picks.get(k..end).unwrap_or_default();
                 if required.iter().any(Option::is_some) {
                     entries.retain(|e| {
                         e.text.chars().count() == required.len()
@@ -716,38 +654,67 @@ impl Lattice {
                             })
                     });
                 }
-                entries.truncate(SPAN_ENTRIES.max(cfg.max_alternatives));
                 if entries.is_empty() && seg.len() == 1 {
                     entries.push(Entry {
-                        text: picks[k].map_or_else(|| seg[0].to_string(), str::to_owned),
+                        text: picks
+                            .get(k)
+                            .copied()
+                            .flatten()
+                            .map_or_else(|| seg[0].to_string().into(), Into::into),
                         cost: cfg.unknown_syllable_cost,
                     });
                 }
                 if !entries.is_empty() {
                     let span = self.spans[end].len();
-                    let made: Vec<Node> = entries
-                        .iter()
-                        .enumerate()
-                        .map(|(entry, e)| {
-                            let (back, val, count) =
-                                self.best_pred(&order, k, lex, before, &e.text);
-                            let cost = e.cost + cfg.segment_penalty;
-                            Node {
-                                from: k,
-                                entry,
-                                cost,
-                                locked: false,
-                                span,
-                                best: val + cost,
-                                count: count + 1,
-                                back,
-                                cap: lex.bigram_cap(&e.text),
-                                out: lex.backoff(&e.text),
+                    let make_node = |entry: usize| {
+                        let e = &entries[entry];
+                        let (back, val, count) = self.best_pred(&order, k, lex, before, &e.text);
+                        let cost = e.cost + cfg.segment_penalty;
+                        Node {
+                            from: k,
+                            entry,
+                            cost,
+                            locked: false,
+                            span,
+                            best: val + cost,
+                            count: count + 1,
+                            back,
+                            cap: None,
+                            out: 0.0,
+                        }
+                    };
+                    let limit = entries.len().min(SPAN_ENTRIES.max(cfg.max_alternatives));
+                    made.extend((0..limit).map(make_node));
+                    if limit < entries.len() && !order.capped.is_empty() {
+                        // Keep the original candidates available for later bigram scoring.
+                        let cutoff = made
+                            .iter()
+                            .map(|node| node.best)
+                            .fold(f32::NEG_INFINITY, f32::max);
+                        let bound = order.lower_bound(&self.nodes[k]);
+                        for (entry, e) in
+                            entries.iter().enumerate().skip(limit).take(CONTEXT_PROBES)
+                        {
+                            if bound + (e.cost + cfg.segment_penalty) >= cutoff - EPS {
+                                continue;
                             }
-                        })
-                        .collect();
-                    self.nodes[end].extend(made);
-                    self.spans[end].push(entries);
+                            let node = make_node(entry);
+                            if node.best < cutoff - EPS {
+                                made.push(node);
+                            }
+                        }
+                    }
+                    for (entry, node) in made.iter_mut().enumerate() {
+                        if entry != node.entry {
+                            entries.swap(entry, node.entry);
+                            node.entry = entry;
+                        }
+                        node.cap = lex.bigram_cap(&entries[entry].text);
+                        node.out = lex.backoff(&entries[entry].text);
+                    }
+                    let words = SpanWords::new(&entries[..made.len()]);
+                    self.nodes[end].append(&mut made);
+                    self.spans[end].push(words);
                 }
                 if !prefix {
                     break;
@@ -757,34 +724,37 @@ impl Lattice {
         self.prune(n);
     }
 
-    fn alternatives(
-        &self,
+    fn alternatives<'a>(
+        &'a self,
         pos: usize,
         node: &Node,
         lex: &dyn Lexicon,
         before: Before,
         max_alts: usize,
+        ranked: &mut Vec<(f32, &'a str)>,
     ) -> Vec<String> {
         if max_alts == 0 {
             return Vec::new();
         }
         let prev = &self.nodes[node.from][node.back];
         let text = self.text(pos, node);
-        let mut ranked: Vec<(f32, &str)> = self.spans[pos][node.span]
-            .iter()
-            .filter(|e| e.text != text)
-            .map(|e| {
+        let words = &self.spans[pos][node.span];
+        ranked.clear();
+        ranked.reserve(words.ends.len() - 1);
+        for (i, &(_, cost)) in words.ends.iter().enumerate() {
+            let word = words.word(i);
+            if word != text {
                 let bonus = if node.locked {
                     0.0
                 } else {
-                    self.link(lex, before, node.from, prev, &e.text)
+                    self.link(lex, before, node.from, prev, word)
                 };
-                (e.cost - bonus, e.text.as_str())
-            })
-            .collect();
-        ranked.sort_by(|a, b| a.0.total_cmp(&b.0).then_with(|| a.1.cmp(b.1)));
+                ranked.push((cost - bonus, word));
+            }
+        }
+        ranked.sort_unstable_by(|a, b| a.0.total_cmp(&b.0).then_with(|| a.1.cmp(b.1)));
         std::iter::once(text.to_string())
-            .chain(ranked.into_iter().map(|(_, t)| t.to_string()))
+            .chain(ranked.iter().map(|(_, t)| t.to_string()))
             .take(max_alts)
             .collect()
     }
@@ -815,7 +785,7 @@ impl Lattice {
         lex: &dyn Lexicon,
         before: Before,
         max_alts: usize,
-    ) -> Vec<Segment> {
+    ) -> (f32, Vec<Segment>) {
         let n = syls.len();
         let last = &self.nodes[n];
         let total = |i: usize| last[i].best - self.tail(lex, n, &last[i], Some(BOUNDARY));
@@ -826,102 +796,22 @@ impl Lattice {
                 b
             }
         }) else {
-            return Vec::new();
+            return (f32::INFINITY, Vec::new());
         };
-        let mut words = Vec::new();
+        let cost = total(i);
+        let mut words = Vec::with_capacity(last[i].count);
+        let mut ranked = Vec::new();
         let mut pos = n;
         while pos > 0 {
             let node = &self.nodes[pos][i];
             let mut seg = self.segment(items, syls, pos, node);
-            seg.alternatives = self.alternatives(pos, node, lex, before, max_alts);
+            seg.alternatives = self.alternatives(pos, node, lex, before, max_alts, &mut ranked);
             words.push(seg);
             i = node.back;
             pos = node.from;
         }
         words.reverse();
-        words
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    fn kbest(
-        &self,
-        items: &[(Syllable, usize, usize)],
-        syls: &[Syllable],
-        lex: &dyn Lexicon,
-        before: Before,
-        next: Option<&str>,
-        k: usize,
-    ) -> Vec<Path> {
-        let n = syls.len();
-        let mut arena: Vec<(usize, usize, usize)> = Vec::new();
-        let mut heap = BinaryHeap::new();
-        for (i, node) in self.nodes[n].iter().enumerate() {
-            let tail = self.tail(lex, n, node, next);
-            arena.push((usize::MAX, n, i));
-            heap.push(Ranked {
-                cost: node.best - tail,
-                count: node.count,
-                item: (n, i, -tail, 0usize, arena.len() - 1, true),
-            });
-        }
-        let mut seen: HashSet<String> = HashSet::new();
-        let mut out = Vec::new();
-        let mut pops = 0;
-
-        while let Some(Ranked { item, .. }) = heap.pop() {
-            let (pos, i, g, depth, ptr, exact) = item;
-            if !exact {
-                let p = &self.nodes[pos][i];
-                let (_, end, idx) = arena[arena[ptr].0];
-                let next = self.text(end, &self.nodes[end][idx]);
-                let g = g + p.cap.unwrap_or(0.0) - self.link(lex, before, pos, p, next);
-                heap.push(Ranked {
-                    cost: p.best + g,
-                    count: p.count + depth,
-                    item: (pos, i, g, depth, ptr, true),
-                });
-                continue;
-            }
-            pops += 1;
-            if pops > k * NBEST_POP_FACTOR {
-                break;
-            }
-            if pos == 0 {
-                let mut segments = Vec::new();
-                let mut cur = arena[ptr].0;
-                while cur != usize::MAX {
-                    let (parent, end, idx) = arena[cur];
-                    segments.push(self.segment(items, syls, end, &self.nodes[end][idx]));
-                    cur = parent;
-                }
-                let text: String = segments.iter().map(|g| g.text.as_str()).collect();
-                if seen.insert(text) {
-                    out.push(Path { cost: g, segments });
-                    if out.len() == k {
-                        break;
-                    }
-                }
-                continue;
-            }
-            let node = &self.nodes[pos][i];
-            let text = self.text(pos, node);
-            for (j, p) in self.nodes[node.from].iter().enumerate() {
-                let lazy = !node.locked && node.from > 0 && p.cap.is_some();
-                let bonus = match () {
-                    _ if node.locked => 0.0,
-                    _ if lazy => p.cap.unwrap_or(0.0),
-                    _ => self.link(lex, before, node.from, p, text),
-                };
-                let g2 = g + node.cost - bonus + p.out;
-                arena.push((ptr, node.from, j));
-                heap.push(Ranked {
-                    cost: p.best + g2,
-                    count: p.count + depth + 1,
-                    item: (node.from, j, g2, depth + 1, arena.len() - 1, !lazy),
-                });
-            }
-        }
-        out
+        (cost, words)
     }
 }
 
@@ -932,44 +822,58 @@ struct RunCache {
     locks: Vec<RunLock>,
     max_len: usize,
     lattice: Lattice,
+    cost: f32,
+}
+
+// Immutable input shared by the initial decode and all grammar revisions.
+struct Run<'a> {
+    spans: &'a [Span],
+    items: Vec<(Syllable, usize, usize)>,
+    syls: Vec<Syllable>,
+    lex: &'a dyn Lexicon,
+    cfg: &'a DecodeConfig,
+    lead: &'a str,
+    right: &'a str,
+    alone: bool,
+    max_alts: usize,
+}
+
+fn first_lock_diff(a: &[RunLock], b: &[RunLock], n: usize) -> Option<usize> {
+    let i = a.iter().zip(b).take_while(|(x, y)| x == y).count();
+    match (a.get(i), b.get(i)) {
+        (None, None) => None,
+        (x, y) => Some(x.map_or(n, |l| l.start).min(y.map_or(n, |l| l.start))),
+    }
 }
 
 impl RunCache {
-    fn decode(
-        &mut self,
-        run: &[Span],
-        lex: &dyn Lexicon,
-        cfg: &DecodeConfig,
-        constraints: Constraints<'_>,
-        lead: &str,
-    ) -> Vec<Segment> {
-        let items = run_items(run);
-        let syls: Vec<Syllable> = items.iter().map(|x| x.0).collect();
+    fn decode(&mut self, run: &Run<'_>, constraints: Constraints<'_>) -> Vec<Segment> {
+        let (lex, lead) = (run.lex, run.lead);
+        let (items, syls) = (&run.items, &run.syls);
         let max_len = lex.max_word_len();
-        let run_locks = map_locks(&items, constraints);
+        let run_locks = map_locks(items, constraints);
 
-        let p = if self.max_len == max_len
-            && self.locks == run_locks
-            && self.lead == lead
-            && !self.lattice.nodes.is_empty()
-        {
+        let p = if self.max_len == max_len && self.lead == lead && !self.lattice.nodes.is_empty() {
             self.syls
                 .iter()
-                .zip(&syls)
+                .zip(syls)
                 .take_while(|(a, b)| a == b)
                 .count()
         } else {
             0
         };
 
+        let p = first_lock_diff(&self.locks, &run_locks, syls.len()).map_or(p, |i| p.min(i));
         let before = Before::lead(lead);
-        self.lattice.extend(&syls, &run_locks, p, lex, cfg, before);
-        let words = self
+        self.lattice
+            .extend(syls, &run_locks, p, lex, run.cfg, before);
+        let (cost, words) = self
             .lattice
-            .best_path(&items, &syls, lex, before, cfg.max_alternatives);
+            .best_path(items, syls, lex, before, run.max_alts);
+        self.cost = cost;
 
-        self.syls = syls;
-        self.lead = lead.to_owned();
+        self.syls.clone_from(syls);
+        lead.clone_into(&mut self.lead);
         self.locks = run_locks;
         self.max_len = max_len;
         words
@@ -982,10 +886,6 @@ fn run_items(run: &[Span]) -> Vec<(Syllable, usize, usize)> {
         .collect()
 }
 
-/// A syllable still being typed must not form a word with the finished syllables before it.
-/// Otherwise words that merely start with the right sounds take over the finished text while the
-/// user types: after 並 the half-typed ㄏ matches 病號, so 並 flickers to 病 (and 試試 + ㄐㄧ to
-/// 是世紀). The finished text stays as decoded until the syllable is complete.
 fn joins_pending(syls: &[Syllable], from: usize, end: usize) -> bool {
     end - from > 1 && syls[end - 1].is_pending()
 }
@@ -1011,9 +911,6 @@ fn map_locks(items: &[(Syllable, usize, usize)], constraints: Constraints<'_>) -
         .iter()
         .filter_map(|l| map(l, false))
         .filter(|l| {
-            // Segmentation around a pick can change as the surrounding keys
-            // are parsed again. Only reuse a word lock if its text still
-            // agrees with the pick at the resulting syllable position.
             picks
                 .iter()
                 .filter(|p| l.start <= p.start && p.start < l.end)
@@ -1035,7 +932,6 @@ fn map_locks(items: &[(Syllable, usize, usize)], constraints: Constraints<'_>) -
         }
     }
     for pick in picks {
-        // A compatible word lock already enforces the pick.
         if !kept
             .iter()
             .any(|l| l.start <= pick.start && pick.start < l.end)
@@ -1047,194 +943,6 @@ fn map_locks(items: &[(Syllable, usize, usize)], constraints: Constraints<'_>) -
     kept
 }
 
-struct Path {
-    cost: f32,
-    segments: Vec<Segment>,
-}
-
-struct Ranked<T> {
-    cost: f32,
-    count: usize,
-    item: T,
-}
-
-impl<T> PartialEq for Ranked<T> {
-    fn eq(&self, other: &Self) -> bool {
-        self.cmp(other) == Ordering::Equal
-    }
-}
-
-impl<T> Eq for Ranked<T> {}
-
-impl<T> PartialOrd for Ranked<T> {
-    fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
-        Some(self.cmp(other))
-    }
-}
-
-impl<T> Ord for Ranked<T> {
-    fn cmp(&self, other: &Self) -> Ordering {
-        other
-            .cost
-            .total_cmp(&self.cost)
-            .then_with(|| other.count.cmp(&self.count))
-    }
-}
-
-const NBEST_POP_FACTOR: usize = 64;
-
-/// Lattices that [`Decoder::nbest_scored_cached`] keeps between queries.
-#[derive(Debug, Default)]
-struct NbestCache {
-    lead: String,
-    /// For each Chinese run, one lattice per lock set recently queried (the queries for different
-    /// edits each keep theirs, so each is extended keystroke by keystroke), least recent first.
-    runs: Vec<Vec<NbestRun>>,
-}
-
-const NBEST_SLOTS: usize = 8;
-
-#[derive(Debug, Default)]
-struct NbestRun {
-    syls: Vec<Syllable>,
-    locks: Vec<RunLock>,
-    max_len: usize,
-    lattice: Lattice,
-}
-
-/// First syllable at which two runs' locks differ, or `None` if they are the same. Both lists are
-/// sorted by start and do not overlap, so everything before the first mismatch is shared.
-fn first_lock_diff(a: &[RunLock], b: &[RunLock], n: usize) -> Option<usize> {
-    let i = a.iter().zip(b).take_while(|(x, y)| x == y).count();
-    match (a.get(i), b.get(i)) {
-        (None, None) => None,
-        (x, y) => Some(x.map_or(n, |l| l.start).min(y.map_or(n, |l| l.start))),
-    }
-}
-
-#[allow(clippy::too_many_arguments)]
-fn run_nbest(
-    run: &[Span],
-    lex: &dyn Lexicon,
-    cfg: &DecodeConfig,
-    constraints: Constraints<'_>,
-    k: usize,
-    before: Before,
-    next: Option<&str>,
-    slots: Option<&mut Vec<NbestRun>>,
-) -> Vec<Path> {
-    let items = run_items(run);
-    let syls: Vec<Syllable> = items.iter().map(|x| x.0).collect();
-    let run_locks = map_locks(&items, constraints);
-    let Some(slots) = slots else {
-        let mut lattice = Lattice::default();
-        lattice.extend(&syls, &run_locks, 0, lex, cfg, before);
-        return lattice.kbest(&items, &syls, lex, before, next, k);
-    };
-    // Nodes ending at or before syllable p depend only on the first p syllables and on the locks
-    // starting before p, so a kept lattice is valid up to the first syllable or lock that differs
-    // and only the rest is rebuilt. Prefer a lattice with the same locks; failing that, start a new
-    // one from the longest valid prefix among the kept ones.
-    let max_len = lex.max_word_len();
-    let n = syls.len();
-    let mut best: Option<(usize, bool, usize)> = None;
-    for (i, slot) in slots.iter().enumerate() {
-        if slot.max_len != max_len || slot.lattice.nodes.is_empty() {
-            continue;
-        }
-        let same = slot
-            .syls
-            .iter()
-            .zip(&syls)
-            .take_while(|(a, b)| a == b)
-            .count();
-        let diff = first_lock_diff(&slot.locks, &run_locks, n);
-        let p = diff.map_or(same, |d| d.min(same));
-        let key = (diff.is_none(), p);
-        if best.is_none_or(|(_, eq, bp)| key > (eq, bp)) {
-            best = Some((i, diff.is_none(), p));
-        }
-    }
-    let (mut slot, p) = match best {
-        Some((i, false, p)) if i != 0 || slots.len() < NBEST_SLOTS => {
-            let lattice = slots[i].lattice.prefix(p);
-            (
-                NbestRun {
-                    lattice,
-                    ..NbestRun::default()
-                },
-                p,
-            )
-        }
-        Some((i, _, p)) => (slots.remove(i), p),
-        None => (NbestRun::default(), 0),
-    };
-    if p < n || slot.lattice.nodes.len() != n + 1 {
-        slot.lattice.extend(&syls, &run_locks, p, lex, cfg, before);
-    }
-    slot.locks = run_locks;
-    slot.max_len = max_len;
-    let out = slot.lattice.kbest(&items, &syls, lex, before, next, k);
-    slot.syls = syls;
-    if slots.len() >= NBEST_SLOTS {
-        slots.remove(0);
-    }
-    slots.push(slot);
-    out
-}
-
-fn combine(parts: &[Vec<Path>], k: usize) -> Vec<(f32, Vec<Segment>)> {
-    if parts.iter().any(Vec::is_empty) {
-        return Vec::new();
-    }
-    let total = |idx: &[usize]| -> (f32, usize) {
-        parts.iter().zip(idx).fold((0.0, 0), |(c, n), (p, &i)| {
-            (c + p[i].cost, n + p[i].segments.len())
-        })
-    };
-    let start = vec![0; parts.len()];
-    let (cost, count) = total(&start);
-    let mut heap = BinaryHeap::from([Ranked {
-        cost,
-        count,
-        item: start.clone(),
-    }]);
-    let mut seen: HashSet<Vec<usize>> = HashSet::from([start]);
-    let mut out = Vec::new();
-
-    while let Some(Ranked {
-        item: idx, cost, ..
-    }) = heap.pop()
-    {
-        out.push((
-            cost,
-            parts
-                .iter()
-                .zip(&idx)
-                .flat_map(|(p, &i)| p[i].segments.iter().cloned())
-                .collect(),
-        ));
-        if out.len() == k {
-            break;
-        }
-        for r in 0..parts.len() {
-            if idx[r] + 1 < parts[r].len() {
-                let mut next = idx.clone();
-                next[r] += 1;
-                if seen.insert(next.clone()) {
-                    let (cost, count) = total(&next);
-                    heap.push(Ranked {
-                        cost,
-                        count,
-                        item: next,
-                    });
-                }
-            }
-        }
-    }
-    out
-}
-
 fn is_zh(s: &Span) -> bool {
     matches!(s.kind, SpanKind::Zhuyin(_))
 }
@@ -1243,6 +951,13 @@ fn zh_syllable(s: &Span) -> Option<Syllable> {
     match s.kind {
         SpanKind::Zhuyin(y) => Some(y),
         SpanKind::English(_) => None,
+    }
+}
+
+fn typed_text(s: &Span) -> &str {
+    match &s.kind {
+        SpanKind::English(w) => w,
+        SpanKind::Zhuyin(_) => "",
     }
 }
 

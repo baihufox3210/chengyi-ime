@@ -18,6 +18,7 @@ extern "C" {
 #define IME_MOD_CTRL (1u << 1)
 #define IME_MOD_ALT (1u << 2)
 #define IME_MOD_SUPER (1u << 3)
+#define IME_MOD_SYMBOL_GRID (1u << 4)
 
 enum {
     IME_KEY_NONE = 0,
@@ -40,6 +41,7 @@ enum {
 #define IME_STYLE_HIGHLIGHT (1u << 1)
 #define IME_STYLE_AUTO_CORRECTED (1u << 2)
 #define IME_STYLE_GHOST (1u << 3)
+#define IME_STYLE_SYMBOL_PICKER (1u << 4)
 
 #define IME_ACT_COMMIT 1
 #define IME_ACT_PREEDIT_BEGIN 2
@@ -69,6 +71,8 @@ typedef void (*ImeActionFn)(void *user, const ImeAction *action);
 
 typedef void (*ImeWordFn)(void *user, const char *zhuyin, const char *text, uint32_t count,
                           int manual);
+typedef void (*ImePluginFn)(void *user, const char *name, const char *description, uint32_t words,
+                            uint32_t phrases, uint32_t abbrevs);
 
 typedef void (*ImeModelFn)(void *user, const char *path, uint32_t state, const char *device,
                            const char *error, int locked);
@@ -79,6 +83,8 @@ void ime_client_free(ImeClient *c);
 int ime_client_fd(ImeClient *c);
 int ime_client_current_fd(ImeClient *c);
 int ime_client_poll(ImeClient *c);
+/* Identity of the live connection, or zero while disconnected. */
+uint64_t ime_client_connection_epoch(ImeClient *c);
 void ime_client_read_ready(ImeClient *c);
 size_t ime_client_drain(ImeClient *c, ImeActionFn f, void *user);
 
@@ -86,13 +92,27 @@ int ime_focus_in(ImeClient *c, uint64_t ctx, const char *program, uint32_t caps)
 int ime_focus_out(ImeClient *c, uint64_t ctx);
 int ime_reset(ImeClient *c, uint64_t ctx);
 int ime_destroy(ImeClient *c, uint64_t ctx);
+size_t ime_surrounding_chars(void);
 int ime_surrounding(ImeClient *c, uint64_t ctx, const char *text, uint32_t cursor_bytes);
+/* text points to len readable bytes and may contain embedded NULs. */
+int ime_surrounding_n(ImeClient *c, uint64_t ctx, const char *text, size_t len, size_t cursor_bytes);
+/* Opt-in snapshot with bounded text after the cursor for an active, non-private context.
+ * Call only with no selection. text points to len readable bytes. */
+int ime_surrounding_with_right_n(ImeClient *c, uint64_t ctx, const char *text, size_t len,
+                                 size_t cursor_bytes);
+/* Keep the latest bounded snapshot for this active, non-private context and send changes.
+ * text points to len readable bytes. right_chars is capped by the protocol, and must be
+ * zero while text is selected. Use an empty snapshot to clear earlier surrounding text. */
+void ime_sync_surrounding_n(ImeClient *c, uint64_t ctx, const char *text, size_t len,
+                            size_t cursor_bytes, size_t right_chars);
 int ime_key(ImeClient *c, uint64_t ctx, uint32_t unicode, uint32_t named, uint32_t mods);
 
 int ime_admin_list(ImeClient *c, ImeWordFn f, void *user, uint32_t *total);
+int ime_admin_list_plugins(ImeClient *c, ImePluginFn f, void *user);
 int ime_admin_add(ImeClient *c, const char *zhuyin, const char *text);
 int ime_admin_forget(ImeClient *c, const char *text);
 int ime_admin_forget_learned(ImeClient *c);
+int ime_admin_clear_activity(ImeClient *c);
 int ime_admin_clear_history(ImeClient *c);
 int ime_admin_model_status(ImeClient *c, ImeModelFn f, void *user);
 int ime_admin_set_model(ImeClient *c, const char *path);

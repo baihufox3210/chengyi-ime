@@ -55,6 +55,33 @@ fn punctuation_splits_english_words() {
 }
 
 #[test]
+fn prerelease_versions_and_wifi_names_stay_in_one_span() {
+    let en = EnglishLexicon::from_list("alpha\nbeta\nwi\nfi\n").unwrap();
+    for token in ["v2.10.0-beta", "v1.2.3-rc.1", "v1.2.3+build.4", "Wi-Fi"] {
+        let raw = keys(&format!("283d9 {token}"), LangHint::Auto);
+        assert_eq!(texts(&seg(&raw, &en)), ["ㄉㄚˇ", "ㄎㄞ", token]);
+    }
+}
+
+#[test]
+fn structured_numbers_stay_in_one_span_at_token_boundaries() {
+    for token in [
+        "9:03", "24/7", "10.4", "12.7", "-12.7", "+12.7", "1.23e-4", "10:03:45",
+    ] {
+        let raw = keys(&format!("su3，{token}。"), LangHint::Auto);
+        let spans = seg(&raw, &none());
+        assert_eq!(texts(&spans), ["ㄋㄧˇ", "，", token, "。"]);
+        assert_covers(&spans, raw.len());
+    }
+}
+
+#[test]
+fn decimal_shaped_toned_syllables_stay_zhuyin() {
+    let raw = keys("2.4。", LangHint::Auto);
+    assert_eq!(texts(&seg(&raw, &none())), ["ㄉㄡˋ", "。"]);
+}
+
+#[test]
 fn apostrophe_inside_a_known_word_stays_english() {
     let en = EnglishLexicon::from_list("don't\nknow\n").unwrap();
     let raw = keys("don't know", LangHint::Auto);
@@ -219,6 +246,62 @@ fn typo_fixing_is_off_by_default() {
 }
 
 #[test]
+fn contextual_typo_recovery_uses_an_exact_neighbouring_word() {
+    let zh =
+        MemLexicon::from_tsv("你\tㄋㄧˇ\t900\n好\tㄏㄠˇ\t800\n你好\tㄋㄧˇ ㄏㄠˇ\t700\n").unwrap();
+    let en = EnglishLexicon::from_list("hello\nps\n").unwrap();
+    let run = |input: &str| {
+        texts(&segment(
+            &keys(input, LangHint::Auto),
+            &Dachen,
+            &zh,
+            &en,
+            &Costs::default(),
+        ))
+    };
+    assert_eq!(run("hello s3cl3"), vec!["hello", " ", "ㄋㄧˇ", "ㄏㄠˇ"]);
+    assert_eq!(run("hello us3cl3"), vec!["hello", " ", "ㄋㄧˇ", "ㄏㄠˇ"]);
+    assert_eq!(run("hello s3"), vec!["hello", " ", "s3"]);
+    assert_eq!(run("ps4"), vec!["ps4"]);
+}
+
+#[test]
+fn space_tone_repair_does_not_borrow_the_end_of_a_complete_word() {
+    let zh = MemLexicon::from_tsv(
+        "地\tㄉㄧˋ\t1000\n圖\tㄊㄨˊ\t1000\n書\tㄕㄨ\t1000\n館\tㄍㄨㄢˇ\t1000\n地圖\tㄉㄧˋ ㄊㄨˊ\t1000\n圖書館\tㄊㄨˊ ㄕㄨ ㄍㄨㄢˇ\t1000\n",
+    )
+    .unwrap();
+    let run = |input| {
+        texts(&segment(
+            &keys(input, LangHint::Auto),
+            &Dachen,
+            &zh,
+            &none(),
+            &Costs::default(),
+        ))
+    };
+    assert_eq!(run("T wj6jg ej03"), ["T", " ", "ㄊㄨˊ", "ㄕㄨ", "ㄍㄨㄢˇ"]);
+    assert_eq!(
+        run("2u4wj6jg ej03"),
+        ["ㄉㄧˋ", "ㄊㄨˊ", "jg", " ", "ㄍㄨㄢˇ"]
+    );
+
+    let costs = Costs {
+        zh_typo: 0.5,
+        ..Costs::default()
+    };
+    let en = EnglishLexicon::from_list("jg\n").unwrap();
+    for (hint, en) in [(LangHint::Auto, en), (LangHint::En, none())] {
+        let mut raw = keys("wj6", LangHint::Auto);
+        raw.extend(keys("jg", hint));
+        raw.extend(keys(" ej03", LangHint::Auto));
+        let spans = segment(&raw, &Dachen, &zh, &en, &costs);
+        assert_eq!(texts(&spans), ["ㄊㄨˊ", "jg", " ", "ㄍㄨㄢˇ"]);
+        assert_covers(&spans, raw.len());
+    }
+}
+
+#[test]
 fn numbers_followed_by_a_space_stay_numbers() {
     let spans = seg(&keys("2024 ", LangHint::Auto), &none());
     assert_eq!(texts(&spans), vec!["2024", " "]);
@@ -316,4 +399,101 @@ fn mixed_input_covers_every_position() {
     let spans = seg(&raw, &lex);
     assert_eq!(texts(&spans), vec!["ㄍㄢˇ", " ", "hello"]);
     assert_covers(&spans, raw.len());
+}
+
+#[test]
+fn incremental_matches_full_segmentation_after_each_edit() {
+    let zh = MemLexicon::from_tsv(include_str!("../../../../data/zh/lexicon.sample.tsv")).unwrap();
+    let en =
+        EnglishLexicon::from_list(include_str!("../../../../data/en/words.sample.txt")).unwrap();
+    let mut cache = SegmentCache::default();
+    for typo_fix in [false, true] {
+        let costs = Costs {
+            typo_fix,
+            ..Costs::default()
+        };
+        let mut check = |raw: &[RawKey]| {
+            assert_eq!(
+                cache.segment(raw, &Dachen, &zh, &en, &costs, std::iter::empty()),
+                segment(raw, &Dachen, &zh, &en, &costs),
+                "{raw:?}"
+            );
+        };
+        for input in [
+            "hello us3cl3su3",
+            "su3cl3the2024 ",
+            "rup wu0 fu4cp3cl3",
+            "abcde3su3，cl3",
+        ] {
+            let mut raw = Vec::new();
+            for ch in input.chars() {
+                raw.push(RawKey::new(ch));
+                check(&raw);
+            }
+            for i in (0..raw.len()).rev() {
+                raw[i].hint = LangHint::En;
+                check(&raw);
+                raw[i].hint = LangHint::Zh;
+                check(&raw);
+                raw[i].hint = LangHint::Auto;
+                raw.insert(i, RawKey::new('3'));
+                check(&raw);
+                raw.remove(i);
+                check(&raw);
+            }
+            while raw.pop().is_some() {
+                check(&raw);
+            }
+        }
+    }
+}
+
+#[test]
+fn a_pin_changes_the_parse_boundary_and_removing_it_restores_the_full_input() {
+    let zh = MemLexicon::default();
+    let en = EnglishLexicon::default();
+    let costs = Costs::default();
+    let raw = keys("su3cl3hello", LangHint::Auto);
+    let mut cache = SegmentCache::default();
+    let pin = Span {
+        start: 1,
+        end: 5,
+        kind: SpanKind::English("fixed".into()),
+    };
+    for pins in [None, Some(&pin), None] {
+        let cached = cache.segment(&raw, &Dachen, &zh, &en, &costs, pins.into_iter());
+        let full = SegmentCache::default().solve(&raw, &Dachen, &zh, &en, &costs, pins.into_iter());
+        assert_eq!(cached, full);
+    }
+}
+
+#[test]
+fn cached_scores_match_full_search_across_long_tokens_and_setting_changes() {
+    let zh =
+        MemLexicon::from_tsv("你\tㄋㄧˇ\t90\n好\tㄏㄠˇ\t80\n你好\tㄋㄧˇ ㄏㄠˇ\t500\n").unwrap();
+    let en = EnglishLexicon::from_list("internationalization\nhello\n").unwrap();
+    let raw = keys(
+        "s3cl3su3cl3internationalization 2024 su3cl3su3cl3su3cl3",
+        LangHint::Auto,
+    );
+    for max_en_word in [3, 20, 32] {
+        let mut costs = Costs {
+            max_en_word,
+            ..Costs::default()
+        };
+        let mut cache = SegmentCache::default();
+        for end in (1..=raw.len()).chain((1..=raw.len()).rev()) {
+            costs.typo_fix = end > 35;
+            let input = &raw[..end];
+            let got = cache.segment(input, &Dachen, &zh, &en, &costs, std::iter::empty());
+            assert_eq!(
+                got,
+                segment(input, &Dachen, &zh, &en, &costs),
+                "end={end}, limit={max_en_word}"
+            );
+            if end == raw.len() {
+                assert!(cache.lattice.stable > max_en_word);
+            }
+        }
+    }
 }

@@ -9,13 +9,22 @@ def read(name, fname, kind):
     path = ROOT / name / fname
     if not path.is_file():
         return None
-    out = []
-    for line in path.read_text().splitlines():
+    out = {}
+    for n, line in enumerate(path.read_text().splitlines()):
         parts = line.split("\t")
-        if len(parts) == 1:
-            out.append(float(parts[0]))
+        if kind is None:
+            if len(parts) == 1:
+                # Unkeyed legacy rows contribute to totals only.
+                key, value = (name, n), parts[0]
+            else:
+                key, value = parts
         elif parts[0] == kind:
-            out.append((parts[1], float(parts[2])))
+            _, key, value = parts
+        else:
+            continue
+        out[key] = float(value)
+    if any(isinstance(key, tuple) for key in out):
+        print(f"  {name} 舊版重打資料沒有句 ID，只計總分，不做配對")
     return out
 
 
@@ -41,27 +50,16 @@ def mcnemar(a, b):
     return only_a, only_b, min(1.0, 2 * p)
 
 
-def flags(name, fname, kind):
-    rows = read(name, fname, kind)
-    if rows is None:
-        return None
-    if kind is None:
-        return {str(i): v for i, v in enumerate(rows)}
-    return dict(rows)
-
-
-def bpc(name, fname):
-    rows = read(name, fname, "b")
-    if rows is None:
-        return None
-    return {i: v for i, v in rows}
-
-
 def ghost(name):
     path = ROOT / name / "ghost.tsv"
     if not path.is_file():
         return None
-    return [tuple(map(int, line.split("\t"))) for line in path.read_text().splitlines()]
+    out = {}
+    for n, line in enumerate(path.read_text().splitlines()):
+        fields = line.split("\t")
+        key = fields[0] if len(fields) == 3 else (name, n)
+        out[key] = tuple(map(int, fields[-2:]))
+    return out
 
 
 def main():
@@ -80,7 +78,7 @@ def main():
     ]
     print(f"基準：{base}（差值 = 對照 − 基準；p 為配對 McNemar 精確檢定）\n")
     for label, fname, kind in sets:
-        series = {n: flags(n, fname, kind) for n in names}
+        series = {n: read(n, fname, kind) for n in names}
         have = {n: s for n, s in series.items() if s}
         if base not in have:
             continue
@@ -93,6 +91,9 @@ def main():
             if n not in have:
                 continue
             ids = sorted(set(have[n]) & set(have[base]))
+            if not ids:
+                print(f"  {n} 對 {base}：略過（沒有共同的題目 ID）")
+                continue
             dropped = max(len(have[n]), len(have[base])) - len(ids)
             a = [have[n][i] for i in ids]
             b = [have[base][i] for i in ids]
@@ -105,7 +106,7 @@ def main():
     for label, fname in [(f"{s} 每字位元數", f"{s}.tsv") for s in stems] + [
         ("輸入紀錄每字位元數", "history.tsv")
     ]:
-        vals = {n: bpc(n, fname) for n in names}
+        vals = {n: read(n, fname, "b") for n in names}
         if not vals[base]:
             continue
         print(f"## {label}：逐句 nats 的平均差（對照 − 基準），負值表示對照較好")
@@ -113,6 +114,9 @@ def main():
             if not vals[n]:
                 continue
             idx = sorted(set(vals[n]) & set(vals[base]))
+            if not idx:
+                print(f"  {n}：略過（沒有共同的句 ID）")
+                continue
             d = [vals[n][i] - vals[base][i] for i in idx]
             m = sum(d) / len(d)
             sd = math.sqrt(sum((x - m) ** 2 for x in d) / max(len(d) - 1, 1))
@@ -124,12 +128,16 @@ def main():
         print("## 輸入紀錄．幽靈文字淨省鍵率（p 為逐句省鍵多寡的配對符號檢定）")
         for n, r in rows.items():
             if r:
-                saved, keys = sum(s for s, _ in r), sum(k for _, k in r)
+                saved, keys = sum(s for s, _ in r.values()), sum(k for _, k in r.values())
                 print(f"  {n:<28}{100 * saved / max(keys, 1):6.1f}%  省 {saved}/{keys} 鍵  n={len(r)}")
         for n in others:
             if not rows[n]:
                 continue
-            pairs = list(zip(rows[n], rows[base]))
+            ids = sorted(set(rows[n]) & set(rows[base]))
+            if not ids:
+                print(f"  {n} 對 {base}：略過（沒有共同的句 ID）")
+                continue
+            pairs = [(rows[n][i], rows[base][i]) for i in ids]
             more, fewer, p = mcnemar(
                 [a[0] > b[0] for a, b in pairs], [b[0] > a[0] for a, b in pairs]
             )
@@ -138,4 +146,5 @@ def main():
         print()
 
 
-main()
+if __name__ == "__main__":
+    main()

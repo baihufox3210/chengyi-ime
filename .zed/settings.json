@@ -1,0 +1,13 @@
+{
+  "lsp": {
+    "clangd": {
+      "binary": {
+        "path": "/usr/bin/clangd",
+        "arguments": [
+          "--enable-config",
+          "--query-driver=/usr/bin/x86_64-w64-mingw32-g++"
+        ]
+      }
+    }
+  }
+}

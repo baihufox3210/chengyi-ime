@@ -8,5 +8,11 @@ Exec=chengyi-ime-manager
 Icon=chengyi-ime
 Terminal=false
 Categories=Utility;
-Keywords=注音;輸入法;詞庫;Zhuyin;Bopomofo;IME;
+Keywords=注音;輸入法;詞庫;外掛;Zhuyin;Bopomofo;IME;Plugins;
 StartupWMClass=chengyi-ime-manager
+Actions=Plugins;
+
+[Desktop Action Plugins]
+Name=外掛
+Name[en]=Plugins
+Exec=chengyi-ime-manager --plugins

@@ -20,7 +20,6 @@ pub mod paths {
         env_dir("HOME").unwrap_or_else(|| PathBuf::from("."))
     }
 
-    /// 使用者資料（輸入紀錄、個人詞庫）。
     pub fn data_dir() -> PathBuf {
         #[cfg(target_os = "linux")]
         return env_dir("XDG_DATA_HOME")
@@ -43,7 +42,6 @@ pub mod paths {
         data_dir()
     }
 
-    /// 系統安裝的詞庫、模型（唯讀）。
     pub fn system_data_dirs() -> Vec<PathBuf> {
         let mut v = vec![data_dir()];
         #[cfg(windows)]
@@ -65,7 +63,6 @@ pub mod paths {
         v
     }
 
-    /// 找第一個存在的資料檔。
     pub fn find_data(name: &str) -> Option<PathBuf> {
         system_data_dirs()
             .into_iter()
@@ -80,7 +77,6 @@ pub mod paths {
             .find(|p| p.exists())
     }
 
-    /// daemon 監聽的位址。
     pub fn ipc_endpoint() -> String {
         #[cfg(unix)]
         {
@@ -141,6 +137,17 @@ pub mod mapped {
             }
             unsafe { libc::madvise(ptr, len, libc::MADV_RANDOM) };
             Ok(MappedFile { ptr, len })
+        }
+
+        /// Drop page-table entries after a sequential validation pass. Linux
+        /// can fault the read-only mapping back in from its file cache.
+        pub fn release_pages(&self) {
+            #[cfg(target_os = "linux")]
+            if self.len != 0 {
+                // SAFETY: the entire mapping is live, page aligned and read-only.
+                // Failure only leaves the pages resident.
+                unsafe { libc::madvise(self.ptr, self.len, libc::MADV_DONTNEED) };
+            }
         }
 
         #[cfg(windows)]
@@ -227,7 +234,7 @@ pub mod mapped {
 
 pub mod transport {
     #[cfg(windows)]
-    pub use super::windows::{Listener, Stream, bind, connect};
+    pub use super::windows::{Listener, Stream, bind, bind_exclusive, connect};
 
     #[cfg(unix)]
     pub use std::os::unix::net::{UnixListener as Listener, UnixStream as Stream};
@@ -298,6 +305,51 @@ pub mod transport {
         Ok(listener)
     }
 
+    /// Exclusive `flock` on `<endpoint>.lock`, held until dropped (process
+    /// lifetime in the daemon). The lock file is never unlinked.
+    #[cfg(unix)]
+    #[derive(Debug)]
+    #[allow(dead_code)] // held only for its flock
+    pub struct InstanceLock(std::fs::File);
+
+    #[cfg(unix)]
+    pub fn bind_exclusive(endpoint: &str) -> io::Result<(Listener, InstanceLock)> {
+        use std::os::fd::AsRawFd;
+        use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
+        let path = Path::new(endpoint);
+        let dir = parent(path);
+        if !dir.exists() {
+            std::fs::DirBuilder::new()
+                .recursive(true)
+                .mode(0o700)
+                .create(dir)?;
+        }
+        check_private_dir(dir)?;
+        let mut lock_path = path.as_os_str().to_owned();
+        lock_path.push(".lock");
+        let file = std::fs::OpenOptions::new()
+            .create(true)
+            .truncate(false)
+            .write(true)
+            .mode(0o600)
+            .open(&lock_path)?;
+        if unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } != 0 {
+            let e = io::Error::last_os_error();
+            return Err(if e.kind() == io::ErrorKind::WouldBlock {
+                io::Error::new(
+                    io::ErrorKind::AddrInUse,
+                    format!("{endpoint} 已有 daemon 在執行（lock 已被持有）"),
+                )
+            } else {
+                e
+            });
+        }
+        let lock = InstanceLock(file);
+        // Lock held: any socket still present is stale, safe to unlink.
+        let listener = bind(endpoint)?;
+        Ok((listener, lock))
+    }
+
     #[cfg(unix)]
     pub fn connect(endpoint: &str) -> io::Result<Stream> {
         check_private_dir(parent(Path::new(endpoint)))?;
@@ -350,6 +402,25 @@ pub mod transport {
             assert_eq!(mode(Path::new(&ep).parent().unwrap()), 0o700);
             assert_eq!(mode(Path::new(&ep)), 0o600);
             connect(&ep).unwrap();
+        }
+
+        #[test]
+        fn second_instance_cannot_steal_while_lock_held() {
+            let d = Dir::new();
+            let ep = d.sock();
+            let (_l, _lock) = bind_exclusive(&ep).unwrap();
+            // Even a listener whose backlog is unreachable must not be unlinked.
+            let err = bind_exclusive(&ep).unwrap_err();
+            assert_eq!(err.kind(), io::ErrorKind::AddrInUse);
+            assert!(connect(&ep).is_ok());
+        }
+
+        #[test]
+        fn lock_is_released_on_drop() {
+            let d = Dir::new();
+            let ep = d.sock();
+            drop(bind_exclusive(&ep).unwrap());
+            bind_exclusive(&ep).unwrap();
         }
 
         #[test]
@@ -565,6 +636,15 @@ impl FileKeyStore {
             f.sync_all()?;
         }
         let linked = std::fs::hard_link(&tmp, &path);
+        if linked.is_ok() {
+            // Make the new directory entry durable before dropping the temp name.
+            #[cfg(unix)]
+            if let Err(e) = std::fs::File::open(&self.dir).and_then(|d| d.sync_all()) {
+                std::fs::remove_file(&path).ok();
+                std::fs::remove_file(&tmp).ok();
+                return Err(e);
+            }
+        }
         std::fs::remove_file(&tmp)?;
         match linked {
             Ok(()) => Ok(key),
@@ -606,18 +686,15 @@ mod tests {
         std::fs::create_dir_all(&dir.0).unwrap();
         let full = dir.0.join("full");
         std::fs::write(&full, b"chengyi").unwrap();
-        assert_eq!(
-            mapped::MappedFile::open(&full).unwrap().as_ref(),
-            b"chengyi"
-        );
+        let mapping = mapped::MappedFile::open(&full).unwrap();
+        assert_eq!(mapping.as_ref(), b"chengyi");
+        mapping.release_pages();
+        assert_eq!(mapping.as_ref(), b"chengyi");
         let empty = dir.0.join("empty");
         std::fs::write(&empty, b"").unwrap();
-        assert!(
-            mapped::MappedFile::open(&empty)
-                .unwrap()
-                .as_ref()
-                .is_empty()
-        );
+        let empty = mapped::MappedFile::open(&empty).unwrap();
+        empty.release_pages();
+        assert!(empty.as_ref().is_empty());
         assert!(mapped::MappedFile::open(&dir.0.join("missing")).is_err());
     }
 
