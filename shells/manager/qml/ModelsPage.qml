@@ -118,22 +118,19 @@ Item {
             }
         ]
 
-        Card {
+        Panel {
             Layout.fillWidth: true
-            Layout.fillHeight: true
-            Layout.minimumHeight: Math.min(160, Layout.preferredHeight)
-            Layout.preferredHeight: localList.count > 0 ? localList.contentHeight + 12 : 160
-            Layout.maximumHeight: Layout.preferredHeight
-            clip: true
 
             ListView {
                 id: localList
-                anchors.fill: parent
-                anchors.margins: 6
+                readonly property int rowHeight: 62
+                Layout.fillWidth: true
+                implicitHeight: count * rowHeight
+                visible: count > 0
+                interactive: false
                 clip: true
                 model: root.models.local
-                boundsBehavior: Flickable.StopAtBounds
-                ScrollBar.vertical: ScrollBar {}
+                keyNavigationEnabled: false
 
                 delegate: Item {
                     id: localRow
@@ -142,7 +139,7 @@ Item {
                     readonly property bool pickable: modelState.canSwitch && !localRow.modelData.active
                         && !localRow.modelData.wrongSize
                     width: ListView.view.width
-                    height: 62
+                    height: localList.rowHeight
 
                     HoverHandler {
                         id: hover
@@ -155,16 +152,12 @@ Item {
 
                     Rectangle {
                         anchors.fill: parent
-                        anchors.leftMargin: 2
-                        anchors.rightMargin: 2
                         radius: Theme.radius
                         color: hover.hovered && localRow.pickable ? Theme.surfaceHover : "transparent"
                     }
 
                     RowLayout {
                         anchors.fill: parent
-                        anchors.leftMargin: Theme.pad - 6
-                        anchors.rightMargin: Theme.pad - 6
                         spacing: 14
 
                         Radio { on: localRow.modelData.active }
@@ -212,12 +205,10 @@ Item {
                 }
             }
 
-            Text {
-                anchors.centerIn: parent
-                visible: root.models.local.length === 0
+            GroupLabel {
+                Layout.fillWidth: true
+                visible: localList.count === 0
                 text: "找不到任何 .gguf 模型，按「下載模型」取得"
-                color: Theme.textDim
-                font.pixelSize: 13
             }
         }
 
@@ -281,11 +272,6 @@ Item {
                 font.pixelSize: Theme.sizeCaption
                 wrapMode: Text.Wrap
             }
-        }
-
-        Item {
-            Layout.fillHeight: true
-            Layout.preferredHeight: 0
         }
     }
 

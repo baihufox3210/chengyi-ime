@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.15.3 — 2026-12-31
+
+- Match the Vocabulary, Models, Plugins and Settings pages to the home page. Cards follow their content height, with scrolling available when needed.
+
 ## 1.15.2 — 2026-12-31
 
 - Fix the Fcitx5 tray icon on fresh installations. Reloading Fcitx5 after an upgrade now picks up revised artwork.

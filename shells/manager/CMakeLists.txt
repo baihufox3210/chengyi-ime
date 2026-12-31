@@ -86,7 +86,6 @@ qt_add_qml_module(chengyi-ime-manager
     qml/Sheet.qml
     qml/PageHeader.qml
     qml/PageFrame.qml
-    qml/ScrollColumn.qml
     qml/Segmented.qml
     qml/CardTitle.qml
     qml/GroupLabel.qml
