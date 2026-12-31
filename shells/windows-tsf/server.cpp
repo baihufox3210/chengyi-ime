@@ -137,8 +137,10 @@ constexpr GUID kUiElementCategory =
     {0x49d2f9cf, 0x1f5e, 0x11d7, {0xa6, 0xd3, 0x00, 0x06, 0x5b, 0x84, 0x43, 0x5c}};
 constexpr GUID kImmersiveCategory =
     {0x13a016df, 0x560b, 0x46cd, {0x94, 0x7a, 0x4c, 0x3a, 0xf1, 0xe0, 0xe3, 0x5d}};
+constexpr GUID kDisplayAttributeCategory =
+    {0x046b8c80, 0x1647, 0x40f7, {0x9b, 0x21, 0xb9, 0x3b, 0x81, 0xaa, 0xbc, 0x1b}};
 constexpr const GUID *kCategories[] = {
-    &GUID_TFCAT_TIP_KEYBOARD, &kUiElementCategory, &kImmersiveCategory,
+    &GUID_TFCAT_TIP_KEYBOARD, &kUiElementCategory, &kImmersiveCategory, &kDisplayAttributeCategory,
 };
 
 HRESULT registerServer(bool comOnly, bool forwarder) {

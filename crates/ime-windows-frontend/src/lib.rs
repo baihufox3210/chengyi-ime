@@ -8,6 +8,7 @@ use ime_protocol::{
 };
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock};
+use std::time::SystemTime;
 use std::{fs, io, slice};
 
 const CTX: u64 = 1;
@@ -121,14 +122,34 @@ impl Settings {
     }
 }
 
+fn modified(path: &Path) -> Option<SystemTime> {
+    fs::metadata(path).ok()?.modified().ok()
+}
+
+/// Whether `key` asks for a symbol palette, if one is assigned to its letter.
+fn palette_letter(key: &KeyEvent) -> Option<char> {
+    (key.mods == mods::CTRL | mods::ALT)
+        .then_some(key.ch)?
+        .filter(char::is_ascii_alphabetic)
+        .map(|ch| ch.to_ascii_lowercase())
+}
+
 pub struct Frontend {
     engine: Engine,
     remote: Option<ImeClient>,
+    program: String,
     preview: KeyPreview,
     update: Update,
     plugin_roots: Vec<PathBuf>,
+    config: PathBuf,
+    config_stamp: Option<SystemTime>,
     settings: Settings,
     sent_surrounding: bool,
+    /// The composition as last drawn.
+    shown: Vec<u16>,
+    /// Keys that rebuild the composition offline, or `None` if some of them depended on
+    /// the daemon's candidates or predictions.
+    journal: Option<Vec<KeyEvent>>,
 }
 
 impl Frontend {
@@ -145,13 +166,18 @@ impl Frontend {
                 },
             ),
             remote: None,
+            program: String::new(),
             preview: KeyPreview::default(),
             update: Update::default(),
             plugin_roots: std::iter::once(paths::data_dir())
                 .chain(dicts.dirs.iter().cloned())
                 .collect(),
+            config: paths::config_dir().join("config"),
+            config_stamp: None,
             settings: Settings::default(),
             sent_surrounding: false,
+            shown: Vec::new(),
+            journal: Some(Vec::new()),
         };
         frontend.reset();
         frontend
@@ -166,6 +192,8 @@ impl Frontend {
         }
         self.preview = KeyPreview::default();
         self.sent_surrounding = false;
+        self.shown.clear();
+        self.journal = Some(Vec::new());
         self.engine.handle(ShellMsg::Destroy { ctx: CTX });
         self.engine.handle(ShellMsg::FocusIn {
             ctx: CTX,
@@ -176,25 +204,49 @@ impl Frontend {
     }
 
     fn focus(&mut self, program: String, use_daemon: bool) {
-        self.reset();
-        self.preview.caps = caps::PREEDIT | ime_core::privacy::caps_for(&program);
         let endpoint =
             std::env::var("CHENGYI_IME_ENDPOINT").unwrap_or_else(|_| paths::ipc_endpoint());
-        let mut client = ImeClient::new(endpoint);
+        self.focus_at(program, use_daemon.then_some(endpoint));
+    }
+
+    fn focus_at(&mut self, program: String, endpoint: Option<String>) {
+        self.reset();
+        self.preview.caps = caps::PREEDIT | ime_core::privacy::caps_for(&program);
         // Keep the offline engine on the same field policy if the pipe goes away mid-session.
         self.engine.handle(ShellMsg::FocusIn {
             ctx: CTX,
             program: program.clone(),
             caps: self.preview.caps | caps::SENSITIVE,
         });
+        self.program = program;
+        self.remote = endpoint.map(ImeClient::new);
+        self.focus_remote();
+    }
+
+    /// Announces the field, which also makes the daemon read its settings.
+    fn focus_remote(&mut self) {
         let msg = ShellMsg::FocusIn {
             ctx: CTX,
-            program,
+            program: self.program.clone(),
             caps: self.preview.caps,
         };
-        if use_daemon && client.request_result(msg, CTX).is_some() {
-            self.settings = Settings::load(&paths::config_dir().join("config"));
-            self.remote = Some(client);
+        let Some(client) = self.remote.as_mut() else {
+            return;
+        };
+        let stamp = modified(&self.config);
+        if client.request_result(msg, CTX).is_some() {
+            self.config_stamp = stamp;
+            self.settings = Settings::load(&self.config);
+        } else {
+            self.remote = None;
+        }
+    }
+
+    /// Applies settings saved while the field kept the focus. Call it between compositions.
+    fn refresh(&mut self) {
+        let idle = !self.preview.composing && !self.preview.candidates && !self.preview.ghost;
+        if idle && self.remote.is_some() && modified(&self.config) != self.config_stamp {
+            self.focus_remote();
         }
     }
 
@@ -223,81 +275,123 @@ impl Frontend {
         }
     }
 
-    fn update_remote(&mut self) {
+    /// Reads the pending actions and returns whether the daemon is still there.
+    fn update_remote(&mut self) -> bool {
         let Some(client) = self.remote.as_mut() else {
-            return;
+            return false;
         };
-        let mut actions: Vec<_> = client
-            .take_actions()
-            .into_iter()
-            .map(|(_, action)| action)
-            .collect();
-        let disconnected = !client.is_connected();
-        if disconnected {
-            self.remote = None;
-            actions.extend([
-                Action::Preedit {
-                    segments: vec![],
-                    cursor: 0,
-                },
-                Action::Candidates {
-                    items: vec![],
-                    selected: 0,
-                },
-            ]);
-        }
+        let actions = client.take_actions().into_iter().map(|(_, a)| a).collect();
+        let connected = client.is_connected();
         self.update = Update::from(Response {
             handled: false,
             actions,
         });
-        self.update.disconnected = disconnected;
-        if disconnected {
-            self.preview.composing = false;
-            self.preview.ghost = false;
-            self.preview.candidates = false;
-            return;
-        }
-        if let Some(text) = self.update.preedit.as_ref() {
+        if connected && let Some(text) = self.update.preedit.as_ref() {
             self.preview.composing = !text.is_empty();
             self.preview.ghost = !self.update.ghost.is_empty();
             // A palette search without matches still owns the keyboard.
             self.preview.candidates = self.update.picker || !self.update.candidates.is_empty();
+            self.shown.clone_from(text);
         }
+        if !self.preview.composing {
+            self.journal = Some(Vec::new());
+        } else if !self.update.commit.is_empty() || self.preview.candidates {
+            self.journal = None;
+        }
+        connected
     }
 
-    fn key(&mut self, key: KeyEvent) -> bool {
-        if let Some(client) = self.remote.as_mut() {
-            let was_composing = self.preview.composing;
-            let msg = ShellMsg::Key {
-                ctx: CTX,
-                key: key.clone(),
-            };
-            let handled = client.request(msg, CTX);
-            self.update_remote();
-            // Without a composition to close, the offline engine can take the lost key.
-            if handled
-                || !self.update.disconnected
-                || was_composing
-                || !self.update.commit.is_empty()
-            {
-                return handled;
+    /// Carries on with the offline engine after the daemon went away. `lost` is the key
+    /// that it did not answer.
+    fn recover(&mut self, lost: Option<KeyEvent>) -> bool {
+        self.remote = None;
+        let before = std::mem::take(&mut self.preview);
+        self.preview.caps = before.caps;
+        let journal = self.journal.replace(Vec::new());
+        let mut commit = std::mem::take(&mut self.update.commit);
+        let notice = std::mem::take(&mut self.update.notice);
+        let mut actions = Vec::new();
+        let mut closed = !before.composing && before.candidates;
+        if before.composing {
+            match journal.filter(|_| commit.is_empty()) {
+                Some(keys) => {
+                    for key in keys {
+                        actions.extend(self.offline(key).actions);
+                    }
+                }
+                None => {
+                    // The words came from the daemon, so keep them as they were shown.
+                    // A commit that arrived last already covers the start of them.
+                    if let Some(rest) = self.shown.strip_prefix(commit.as_slice()) {
+                        commit.extend_from_slice(rest);
+                    }
+                    closed = true;
+                }
             }
+        }
+        self.shown.clear();
+        let mut handled = false;
+        if let Some(key) = lost {
+            // This key was meant for the text or the list that has just been closed.
+            handled = closed && (before.candidates || key.named != NamedKey::None);
+            if !handled {
+                let response = self.offline(key);
+                handled = response.handled;
+                actions.extend(response.actions);
+            }
+        }
+        self.update = Update::from(Response { handled, actions });
+        commit.append(&mut self.update.commit);
+        self.update.commit = commit;
+        self.update.notice.splice(..0, notice);
+        // Always replace what the daemon last drew.
+        self.update.preedit.get_or_insert_default();
+        handled
+    }
+
+    fn offline(&mut self, key: KeyEvent) -> Response {
+        if palette_letter(&key).is_some() {
+            let plugins = ime_plugin::Plugins::load(&self.plugin_roots);
+            self.engine.set_symbol_palettes(plugins.palettes);
         }
         let response = self.engine.handle(ShellMsg::Key { ctx: CTX, key });
         drop(self.engine.take_effects());
-        let handled = response.handled;
-        self.update = Update::from(response);
+        response
+    }
+
+    fn key(&mut self, key: KeyEvent) -> bool {
+        let Some(client) = self.remote.as_mut() else {
+            let response = self.offline(key);
+            let handled = response.handled;
+            self.update = Update::from(response);
+            return handled;
+        };
+        let msg = ShellMsg::Key {
+            ctx: CTX,
+            key: key.clone(),
+        };
+        let handled = client.request(msg, CTX);
+        let accepts_ghost =
+            self.preview.ghost && matches!(key.named, NamedKey::Right | NamedKey::Tab);
+        if !self.update_remote() {
+            return self.recover(Some(key));
+        }
+        if accepts_ghost && self.preview.composing {
+            self.journal = None;
+        }
+        if self.preview.composing
+            && let Some(journal) = self.journal.as_mut()
+        {
+            journal.push(key);
+        }
         handled
     }
 
     fn test_key(&self, key: &KeyEvent) -> bool {
-        if key.mods == mods::CTRL | mods::ALT
-            && let Some(ch) = key.ch.filter(char::is_ascii_alphabetic)
-        {
-            // The daemon owns the palettes. Leave other Ctrl+Alt shortcuts to the application.
+        if let Some(letter) = palette_letter(key) {
+            // Leave other Ctrl+Alt shortcuts to the application.
             return self.preview.caps & caps::PASSWORD == 0
-                && ime_plugin::palette_shortcuts(&self.plugin_roots)
-                    .contains(&ch.to_ascii_lowercase());
+                && ime_plugin::palette_shortcuts(&self.plugin_roots).contains(&letter);
         }
         if self.remote.is_some() {
             self.preview.would_handle(&Dachen, key)
@@ -318,8 +412,12 @@ impl Frontend {
         if !self.ready() {
             return false;
         }
-        self.update_remote();
-        self.update.preedit.is_some() || !self.update.commit.is_empty()
+        if !self.update_remote() {
+            self.recover(None);
+        }
+        self.update.preedit.is_some()
+            || !self.update.commit.is_empty()
+            || !self.update.notice.is_empty()
     }
 }
 
@@ -327,12 +425,15 @@ impl Frontend {
 struct Update {
     commit: Vec<u16>,
     preedit: Option<Vec<u16>>,
+    segments: Vec<Segment>,
     ghost: Vec<u16>,
+    /// What a symbol palette is searching for.
+    hint: Vec<u16>,
+    notice: Vec<u16>,
     cursor: usize,
     candidates: Vec<Vec<u16>>,
     selected: usize,
     picker: bool,
-    disconnected: bool,
 }
 
 impl From<Response> for Update {
@@ -344,13 +445,21 @@ impl From<Response> for Update {
                 Action::Preedit { segments, cursor } => {
                     let mut text = String::new();
                     update.ghost.clear();
+                    update.hint.clear();
+                    update.segments.clear();
                     update.picker = false;
                     for segment in segments {
-                        update.picker |= segment.style & style::SYMBOL_PICKER != 0;
-                        if segment.style & style::GHOST != 0 {
+                        if segment.style & style::SYMBOL_PICKER != 0 {
+                            update.picker = true;
+                            update.hint.extend(segment.text.encode_utf16());
+                        } else if segment.style & style::GHOST != 0 {
                             update.ghost.extend(segment.text.encode_utf16());
                         } else {
                             text.push_str(&segment.text);
+                            update.segments.push(Segment {
+                                len: segment.text.encode_utf16().count(),
+                                style: segment.style,
+                            });
                         }
                     }
                     let at = text.floor_char_boundary(cursor as usize);
@@ -364,11 +473,24 @@ impl From<Response> for Update {
                         .collect();
                     update.selected = selected as usize;
                 }
-                Action::Notice(_) => {}
+                Action::Notice(text) => {
+                    if !update.notice.is_empty() {
+                        update.notice.push(u16::from(b'\n'));
+                    }
+                    update.notice.extend(text.encode_utf16());
+                }
             }
         }
         update
     }
+}
+
+/// A styled run of the preedit, in UTF-16 units.
+#[repr(C)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+struct Segment {
+    len: usize,
+    style: u32,
 }
 
 #[repr(C)]
@@ -391,11 +513,14 @@ pub struct UpdateView {
     commit: Text,
     preedit: Text,
     ghost: Text,
+    hint: Text,
+    notice: Text,
     cursor: usize,
+    segment_count: usize,
     candidate_count: usize,
     selected: usize,
     page_size: usize,
-    disconnected: bool,
+    picker: bool,
 }
 
 fn key_event(ch: u32, named: u32, mods: u32) -> Option<KeyEvent> {
@@ -474,17 +599,25 @@ fn view_of(frontend: &Frontend) -> UpdateView {
             Text::from,
         ),
         ghost: update.ghost.as_slice().into(),
+        hint: update.hint.as_slice().into(),
+        notice: update.notice.as_slice().into(),
         cursor: update.cursor,
+        segment_count: update.segments.len(),
         candidate_count: update.candidates.len(),
         selected: update.selected,
         page_size: frontend.page_size(),
-        disconnected: update.disconnected,
+        picker: update.picker,
     }
 }
 
 #[unsafe(no_mangle)]
 pub extern "C" fn chengyi_tsf_has_remote(frontend: &Frontend) -> bool {
     frontend.remote.is_some()
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn chengyi_tsf_refresh(frontend: &mut Frontend) {
+    frontend.refresh();
 }
 
 #[unsafe(no_mangle)]
@@ -527,6 +660,12 @@ pub unsafe extern "C" fn chengyi_tsf_focus(
 ) {
     let units = unsafe { slice::from_raw_parts(program, len) };
     frontend.focus(String::from_utf16_lossy(units), use_daemon);
+}
+
+#[unsafe(no_mangle)]
+extern "C" fn chengyi_tsf_segment(frontend: &Frontend, index: usize) -> Segment {
+    let segments = &frontend.update.segments;
+    segments.get(index).copied().unwrap_or_default()
 }
 
 #[unsafe(no_mangle)]

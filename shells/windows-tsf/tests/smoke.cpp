@@ -39,6 +39,11 @@ bool testClassFactory(HMODULE dll) {
     if (!check(factory->CreateInstance(nullptr, IID_ITfTextInputProcessorEx,
                                        reinterpret_cast<void **>(tip.GetAddressOf())) == S_OK && tip,
                "create TSF text service")) return false;
+    ComPtr<ITfDisplayAttributeProvider> attributes;
+    if (!check(tip->QueryInterface(kDisplayAttributeProvider,
+                                   reinterpret_cast<void **>(attributes.GetAddressOf())) == S_OK,
+               "provide display attributes")) return false;
+    attributes.Reset();
     factory.Reset();
     if (!check(canUnload() == S_FALSE, "text service pins DLL")) return false;
     tip.Reset();
@@ -89,6 +94,8 @@ bool testFrontend(bool connectDaemon) {
     }
     if (!check(textView(update.preedit) == u"你好" && update.cursor == 2,
                "preedit text and UTF-16 caret cross the C ABI") ||
+        !check(update.segmentCount > 0 && chengyi_tsf_segment(frontend.get(), 0).len > 0,
+               "read preedit segments across the C ABI") ||
         !check(send(0, NamedKey::Down) && update.candidateCount > 0 &&
                update.selected < update.candidateCount, "open the candidate list") ||
         !check(!textView(chengyi_tsf_candidate(frontend.get(), update.selected)).empty(),
@@ -130,7 +137,8 @@ bool testFrontend(bool connectDaemon) {
     // smoke-daemon.ps1 installs the bundled symbol plugins for the daemon and this client.
     return check(!chengyi_tsf_test_key(frontend.get(), 'l', regular, Ctrl | Alt),
                  "an unassigned Ctrl+Alt shortcut belongs to the application") &&
-           check(send('e', NamedKey::None, Ctrl | Alt) && update.candidateCount > 0,
+           check(send('e', NamedKey::None, Ctrl | Alt) && update.candidateCount > 0 && update.picker &&
+                 !textView(update.hint).empty(),
                  "Ctrl+Alt+E opens the emoji palette") &&
            check(send('q') && send('q') && send('q') && update.candidateCount == 0 &&
                  send(0, NamedKey::Backspace) && send(0, NamedKey::Backspace) &&

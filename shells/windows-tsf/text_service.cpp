@@ -1,6 +1,8 @@
 #include "candidate_ui.h"
-#include "tsf.h"
+#include "display_attributes.h"
 #include "frontend.h"
+#include "popup.h"
+#include "tsf.h"
 
 #include <initguid.h>
 #include <inputscope.h>
@@ -218,117 +220,20 @@ std::wstring wide(Text text) {
     return std::wstring(text.data, text.data + text.len);
 }
 
-std::wstring candidateRows(const std::vector<std::wstring> &items, const UpdateView &update) {
+CandidatePage candidatePage(const std::vector<std::wstring> &items, const UpdateView &update) {
     const auto pageSize = std::max<size_t>(update.pageSize, 1);
-    const auto start = update.selected / pageSize * pageSize;
+    const auto start = std::min(update.selected / pageSize * pageSize, items.size());
     const auto end = std::min(start + pageSize, items.size());
-    std::wstring rows;
-    for (size_t i = start; i < end; ++i) {
-        if (!rows.empty()) rows += L"\r\n";
-        rows += i == update.selected ? L"▶ " : L"   ";
-        rows += std::to_wstring(i - start + 1) + L". ";
-        rows += items[i];
-    }
-    return rows;
+    CandidatePage page;
+    page.items.assign(items.begin() + static_cast<std::ptrdiff_t>(start),
+                      items.begin() + static_cast<std::ptrdiff_t>(end));
+    page.selected = update.selected - start;
+    page.page = start / pageSize;
+    page.pages = (items.size() + pageSize - 1) / pageSize;
+    page.picker = update.picker;
+    page.hint = wide(update.hint);
+    return page;
 }
-
-bool caretRect(ITfContextView *view, TfEditCookie cookie, ITfRange *caret, HWND owner, RECT *rect) {
-    BOOL clipped = FALSE;
-    if (SUCCEEDED(view->GetTextExt(cookie, caret, rect, &clipped))) {
-        return !clipped && (rect->left || rect->top || !IsRectEmpty(rect));
-    }
-    GUITHREADINFO gui{};
-    gui.cbSize = sizeof(gui);
-    if (!GetGUIThreadInfo(GetCurrentThreadId(), &gui) || !gui.hwndCaret ||
-        GetAncestor(gui.hwndCaret, GA_ROOT) != GetAncestor(owner, GA_ROOT)) {
-        return false;
-    }
-    *rect = gui.rcCaret;
-    MapWindowPoints(gui.hwndCaret, nullptr, reinterpret_cast<POINT *>(rect), 2);
-    return true;
-}
-
-class CandidateWindow {
-public:
-    ~CandidateWindow() { clear(); }
-
-    void clear() {
-        if (window_) DestroyWindow(window_);
-        window_ = nullptr;
-        owner_ = nullptr;
-        if (font_) DeleteObject(font_);
-        font_ = nullptr;
-        dpi_ = 0;
-    }
-
-    void show(ITfContext *context, TfEditCookie cookie, ITfRange *caret, std::wstring &rows) {
-        ComPtr<ITfContextView> view;
-        HWND owner = nullptr;
-        RECT anchor{};
-        if (rows.empty() ||
-            FAILED(context->GetActiveView(view.GetAddressOf())) ||
-            FAILED(view->GetWnd(&owner)) || !owner ||
-            !caretRect(view.Get(), cookie, caret, owner, &anchor)) {
-            clear();
-            return;
-        }
-
-        if (owner_ != owner) clear();
-        if (!window_) {
-            window_ = CreateWindowExW(WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW | WS_EX_TRANSPARENT,
-                                      L"STATIC", L"", WS_POPUP | WS_BORDER | SS_LEFT | SS_NOPREFIX,
-                                      0, 0, 0, 0, owner, nullptr, module, nullptr);
-            if (!window_) return;
-            owner_ = owner;
-        }
-        const UINT dpi = GetDpiForWindow(owner);
-        if (dpi_ != dpi) {
-            NONCLIENTMETRICSW metrics{};
-            metrics.cbSize = sizeof(metrics);
-            HFONT font = nullptr;
-            if (dpi && SystemParametersInfoForDpi(SPI_GETNONCLIENTMETRICS, metrics.cbSize,
-                                                 &metrics, 0, dpi)) {
-                font = CreateFontIndirectW(&metrics.lfMessageFont);
-            }
-            SendMessageW(window_, WM_SETFONT,
-                         reinterpret_cast<WPARAM>(font ? font : GetStockObject(DEFAULT_GUI_FONT)), FALSE);
-            if (font_) DeleteObject(font_);
-            font_ = font;
-            dpi_ = dpi;
-        }
-
-        HDC dc = GetDC(window_);
-        if (!dc) {
-            clear();
-            return;
-        }
-        const auto oldFont = SelectObject(dc, font_ ? font_ : GetStockObject(DEFAULT_GUI_FONT));
-        RECT size{};
-        DrawTextW(dc, rows.data(), static_cast<int>(rows.size()), &size, DT_CALCRECT | DT_NOPREFIX);
-        if (oldFont) SelectObject(dc, oldFont);
-        ReleaseDC(window_, dc);
-        SetWindowTextW(window_, rows.c_str());
-
-        int x = anchor.left;
-        int y = anchor.bottom + 2;
-        const int width = size.right + MulDiv(12, dpi_ ? dpi_ : 96, 96);
-        const int height = size.bottom + MulDiv(4, dpi_ ? dpi_ : 96, 96);
-        MONITORINFO monitor{};
-        monitor.cbSize = sizeof(monitor);
-        if (GetMonitorInfoW(MonitorFromRect(&anchor, MONITOR_DEFAULTTONEAREST), &monitor)) {
-            const auto &work = monitor.rcWork;
-            x = std::max(static_cast<int>(work.left), std::min(x, static_cast<int>(work.right) - width));
-            if (y + height > work.bottom) y = std::max(work.top, anchor.top - height);
-        }
-        SetWindowPos(window_, HWND_TOP, x, y, width, height, SWP_NOACTIVATE | SWP_SHOWWINDOW);
-    }
-
-private:
-    HWND window_ = nullptr;
-    HWND owner_ = nullptr;
-    HFONT font_ = nullptr;
-    UINT dpi_ = 0;
-};
 
 class GhostText {
 public:
@@ -453,7 +358,8 @@ private:
 
 class TextService final : public ITfTextInputProcessorEx, public ITfKeyEventSink,
                           public ITfThreadMgrEventSink, public ITfCompositionSink,
-                          public ITfTextEditSink, public ITfTextLayoutSink, private ModuleObject {
+                          public ITfTextEditSink, public ITfTextLayoutSink,
+                          public ITfDisplayAttributeProvider, private ModuleObject {
 public:
     HRESULT STDMETHODCALLTYPE QueryInterface(REFIID iid, void **out) override {
         if (!out) return E_POINTER;
@@ -471,6 +377,8 @@ public:
             *out = static_cast<ITfTextEditSink *>(this);
         } else if (iid == kTextLayoutSink) {
             *out = static_cast<ITfTextLayoutSink *>(this);
+        } else if (iid == kDisplayAttributeProvider) {
+            *out = static_cast<ITfDisplayAttributeProvider *>(this);
         } else {
             return E_NOINTERFACE;
         }
@@ -512,6 +420,7 @@ public:
         uiLess_ = (flags & TF_TMF_UIELEMENTENABLEDONLY) != 0;
         useDaemon_ = !uiLess_ && (flags & TF_TMF_IMMERSIVEMODE) == 0;
         candidateUi_.setManager(manager);
+        attributes_.activate();
         client_ = client;
         ComPtr<ITfSource> source;
         auto hr = manager_.As(&source);
@@ -543,6 +452,7 @@ public:
         keySink_ = false;
         threadSink_ = TF_INVALID_COOKIE;
         candidateUi_.setManager(nullptr);
+        notice_.clear();
         manager_.Reset();
         client_ = 0;
         frontend_.reset();
@@ -675,6 +585,14 @@ public:
         return S_OK;
     }
 
+    HRESULT STDMETHODCALLTYPE EnumDisplayAttributeInfo(IEnumTfDisplayAttributeInfo **out) override {
+        return DisplayAttributes::enumerate(out);
+    }
+
+    HRESULT STDMETHODCALLTYPE GetDisplayAttributeInfo(REFGUID guid, ITfDisplayAttributeInfo **out) override {
+        return DisplayAttributes::find(guid, out);
+    }
+
 private:
     bool wantsKey(const Key &key) const {
         if (chengyi_tsf_test_key(frontend_.get(), key.ch, static_cast<uint32_t>(key.named), key.mods)) return true;
@@ -711,8 +629,8 @@ private:
         if (frontend_) chengyi_tsf_reset(frontend_.get());
         if (auto composition = std::move(composition_)) {
             requestEdit(context_.Get(), client_, TF_ES_ASYNC | TF_ES_READWRITE,
-                        [composition = std::move(composition)](TfEditCookie cookie) {
-                            return composition->EndComposition(cookie);
+                        [context = context_, composition = std::move(composition)](TfEditCookie cookie) {
+                            return endComposition(context.Get(), cookie, composition.Get());
                         });
         }
     }
@@ -729,6 +647,14 @@ private:
         context_.Reset();
     }
 
+    static HRESULT endComposition(ITfContext *context, TfEditCookie cookie, ITfComposition *composition) {
+        ComPtr<ITfRange> range;
+        if (SUCCEEDED(composition->GetRange(range.GetAddressOf()))) {
+            DisplayAttributes::clear(context, cookie, range.Get());
+        }
+        return composition->EndComposition(cookie);
+    }
+
     void clearGhost() {
         ghostCaret_.Reset();
         ghostText_.clear();
@@ -736,7 +662,10 @@ private:
     }
 
     void positionGhost(ITfContext *context, TfEditCookie cookie) {
-        if (!ghostCaret_) return;
+        if (!ghostCaret_ || ghostText_.empty()) {
+            ghost_.hide();
+            return;
+        }
         TF_SELECTION selection{};
         ULONG count = 0;
         if (FAILED(context->GetSelection(cookie, TF_DEFAULT_SELECTION, 1, &selection, &count)) || !count) {
@@ -757,8 +686,9 @@ private:
         ghost_.show(view.Get(), cookie, caret.Get(), ghostText_);
     }
 
-    void setGhost(ITfContext *context, TfEditCookie cookie, std::wstring text) {
-        if (text.empty() || uiLess_) {
+    // A symbol palette has no ghost text, but closes like one when the caret moves away.
+    void setGhost(ITfContext *context, TfEditCookie cookie, std::wstring text, bool picker) {
+        if ((text.empty() && !picker) || uiLess_) {
             clearGhost();
             return;
         }
@@ -782,7 +712,10 @@ private:
         const auto now = GetTickCount64();
         const bool retry = useDaemon_ && !composition_ && !chengyi_tsf_has_remote(frontend_.get()) &&
                            now - focusedAt_ >= 2'000;
-        if (backendFocused_ && !retry) return;
+        if (backendFocused_ && !retry) {
+            chengyi_tsf_refresh(frontend_.get());
+            return;
+        }
         focusedAt_ = now;
         wchar_t path[32768];
         const auto length = GetModuleFileNameW(nullptr, path, static_cast<DWORD>(std::size(path)));
@@ -840,20 +773,30 @@ private:
 
     void startPolling() {
         if (!chengyi_tsf_has_remote(frontend_.get())) return;
-        pollUntil_ = GetTickCount64() + 5'000;
-        if (timerWindow_) return;
+        lastKeyAt_ = GetTickCount64();
+        if (timerWindow_) {
+            setPollInterval(kFastPoll);
+            return;
+        }
         timerWindow_ = CreateWindowExW(0, L"STATIC", nullptr, 0, 0, 0, 0, 0,
                                       HWND_MESSAGE, nullptr, module, nullptr);
         if (timerWindow_ &&
             (!SetWindowSubclass(timerWindow_, pollWindow, 1, reinterpret_cast<DWORD_PTR>(this)) ||
-             !SetTimer(timerWindow_, 1, 30, nullptr))) {
+             !setPollInterval(kFastPoll))) {
             stopPolling();
         }
+    }
+
+    bool setPollInterval(UINT interval) {
+        if (pollInterval_ == interval) return true;
+        pollInterval_ = SetTimer(timerWindow_, 1, interval, nullptr) ? interval : 0;
+        return pollInterval_ != 0;
     }
 
     void stopPolling() {
         ++pollGeneration_;
         pollPending_ = false;
+        pollInterval_ = 0;
         if (timerWindow_) {
             KillTimer(timerWindow_, 1);
             DestroyWindow(timerWindow_);
@@ -862,11 +805,14 @@ private:
     }
 
     void pollRemote() {
-        if (!frontend_ || !context_ || GetTickCount64() >= pollUntil_ ||
+        // A model that is still loading can answer long after the last key.
+        const auto idle = GetTickCount64() - lastKeyAt_;
+        if (!frontend_ || !context_ || (idle >= 30'000 && !composition_ && !ghostCaret_) ||
             !chengyi_tsf_has_remote(frontend_.get())) {
             stopPolling();
             return;
         }
+        if (idle >= 5'000 && !setPollInterval(kSlowPoll)) return;
         // Take a document lock only when the daemon has sent something.
         if (pollPending_ || !chengyi_tsf_ready(frontend_.get())) return;
         pollPending_ = true;
@@ -889,6 +835,20 @@ private:
         if (FAILED(hr)) stopPolling();
     }
 
+    void clickCandidate(uint32_t ch, NamedKey named) {
+        if (!frontend_ || !context_) return;
+        const Key key{ch, named, 0};
+        const auto context = context_;
+        ComPtr<ITfTextInputProcessorEx> keepAlive(this);
+        requestEdit(context.Get(), client_, TF_ES_ASYNCDONTCARE | TF_ES_READWRITE,
+                    [this, keepAlive, context, key](TfEditCookie cookie) {
+                        // The list may have closed in the meantime. A digit would then be typed.
+                        if (context.Get() != context_.Get() || !candidates_.visible()) return S_OK;
+                        BOOL eaten = FALSE;
+                        return editKey(context.Get(), cookie, key, &eaten);
+                    });
+    }
+
     HRESULT editKey(ITfContext *context, TfEditCookie cookie, const Key &key, BOOL *eaten) {
         if (passwordScope(context, cookie)) {
             finishContext();
@@ -906,16 +866,8 @@ private:
     }
 
     HRESULT applyUpdate(ITfContext *context, TfEditCookie cookie, const UpdateView &update, BOOL *changed) {
+        if (update.notice.len && !uiLess_) notice_.show(wide(update.notice));
         if (!update.preedit.data && !update.commit.len) return S_OK;
-        if (update.disconnected && !update.commit.len) {
-            // Preserve the application's composition if the daemon goes away.
-            stopPolling();
-            candidates_.clear();
-            candidateUi_.clear();
-            clearGhost();
-            auto composition = std::move(composition_);
-            return composition ? composition->EndComposition(cookie) : S_OK;
-        }
         // Copy the engine views before calling TSF, whose callbacks can reset the engine.
         const auto committed = wide(update.commit);
         const auto preedit = wide(update.preedit);
@@ -925,7 +877,12 @@ private:
         for (size_t i = 0; i < update.candidateCount; ++i) {
             items.push_back(wide(chengyi_tsf_candidate(frontend_.get(), i)));
         }
-        auto rows = candidateRows(items, update);
+        auto page = candidatePage(items, update);
+        std::vector<Segment> segments;
+        segments.reserve(update.segmentCount);
+        for (size_t i = 0; i < update.segmentCount; ++i) {
+            segments.push_back(chengyi_tsf_segment(frontend_.get(), i));
+        }
         editing_ = true;
         struct ResetEditing {
             bool &flag;
@@ -937,7 +894,7 @@ private:
             auto hr = replaceComposition(context, cookie, committed, committed.size(), changed);
             if (FAILED(hr)) return hr;
             auto composition = std::move(composition_);
-            if (composition) hr = composition->EndComposition(cookie);
+            if (composition) hr = endComposition(context, cookie, composition.Get());
             if (FAILED(hr)) {
                 composition_ = std::move(composition);
                 return hr;
@@ -960,28 +917,29 @@ private:
 
         if (!candidateUi_.present(context, std::move(items), static_cast<UINT>(update.selected),
                                   static_cast<UINT>(update.pageSize), !uiLess_)) {
-            rows.clear();
+            page = {};
         }
         if (preedit.empty()) {
-            candidates_.clear();
-            if (!rows.empty()) {
+            if (page.empty()) {
+                candidates_.clear();
+            } else {
                 TF_SELECTION selection{};
                 ULONG count = 0;
                 if (SUCCEEDED(context->GetSelection(cookie, TF_DEFAULT_SELECTION, 1, &selection, &count)) && count) {
                     ComPtr<ITfRange> caret;
                     caret.Attach(selection.range);
-                    candidates_.show(context, cookie, caret.Get(), rows);
+                    candidates_.show(context, cookie, caret.Get(), std::move(page));
                 }
             }
-            setGhost(context, cookie, std::move(ghost));
+            setGhost(context, cookie, std::move(ghost), update.picker);
             return S_OK;
         }
         if (!composition_) {
             const auto hr = beginComposition(context, cookie, preedit);
             if (FAILED(hr)) return hr;
         }
-        const auto hr = replaceComposition(context, cookie, preedit, update.cursor, changed, &rows);
-        if (SUCCEEDED(hr)) setGhost(context, cookie, std::move(ghost));
+        const auto hr = replaceComposition(context, cookie, preedit, update.cursor, changed, &page, &segments);
+        if (SUCCEEDED(hr)) setGhost(context, cookie, std::move(ghost), update.picker);
         return hr;
     }
 
@@ -1001,7 +959,8 @@ private:
     }
 
     HRESULT replaceComposition(ITfContext *context, TfEditCookie cookie, const std::wstring &content,
-                               size_t cursor, BOOL *eaten, std::wstring *rows = nullptr) {
+                               size_t cursor, BOOL *eaten, CandidatePage *page = nullptr,
+                               const std::vector<Segment> *segments = nullptr) {
         auto composition = composition_;
         ComPtr<ITfRange> range;
         auto hr = composition->GetRange(range.GetAddressOf());
@@ -1014,6 +973,7 @@ private:
         // The composition range tracks the replacement. Move within that range in UTF-16 units.
         hr = composition->GetRange(range.ReleaseAndGetAddressOf());
         if (FAILED(hr)) return hr;
+        if (segments) attributes_.apply(context, cookie, range.Get(), *segments);
         hr = range->Collapse(cookie, TF_ANCHOR_START);
         if (FAILED(hr)) return hr;
         LONG shifted = 0;
@@ -1023,7 +983,7 @@ private:
         if (FAILED(hr)) return hr;
         TF_SELECTION selection{range.Get(), {TF_AE_NONE, FALSE}};
         hr = context->SetSelection(cookie, 1, &selection);
-        if (SUCCEEDED(hr) && rows) candidates_.show(context, cookie, range.Get(), *rows);
+        if (SUCCEEDED(hr) && page) candidates_.show(context, cookie, range.Get(), std::move(*page));
         return hr;
     }
 
@@ -1033,7 +993,9 @@ private:
     ComPtr<ITfComposition> composition_;
     ComPtr<ITfRange> ghostCaret_;
     std::unique_ptr<Frontend, decltype(&chengyi_tsf_free)> frontend_{nullptr, chengyi_tsf_free};
-    CandidateWindow candidates_;
+    CandidateWindow candidates_{[this](uint32_t ch, NamedKey named) { clickCandidate(ch, named); }};
+    NoticeWindow notice_;
+    DisplayAttributes attributes_;
     CandidateUi candidateUi_;
     GhostText ghost_;
     std::wstring ghostText_;
@@ -1047,7 +1009,10 @@ private:
     bool uiLess_ = false;
     bool useDaemon_ = true;
     HWND timerWindow_ = nullptr;
-    ULONGLONG pollUntil_ = 0;
+    static constexpr UINT kFastPoll = 30;
+    static constexpr UINT kSlowPoll = 250;
+    UINT pollInterval_ = 0;
+    ULONGLONG lastKeyAt_ = 0;
     ULONGLONG focusedAt_ = 0;
     unsigned pollGeneration_ = 0;
     bool pollPending_ = false;
