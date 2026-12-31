@@ -64,3 +64,11 @@ install(FILES conf/chengyi-ime.conf
         DESTINATION "${CMAKE_INSTALL_DATADIR}/fcitx5/inputmethod")
 install(DIRECTORY "${ICON_THEME_DIR}/scalable" DESTINATION "${CMAKE_INSTALL_DATADIR}/icons/hicolor")
 install(DIRECTORY themes/ DESTINATION "${CMAKE_INSTALL_DATADIR}/fcitx5/themes")
+
+if(BUILD_TESTING)
+  enable_testing()
+  add_executable(test-keypad tests/keypad.cpp)
+  target_include_directories(test-keypad PRIVATE src)
+  target_link_libraries(test-keypad PRIVATE Fcitx5::Core)
+  add_test(NAME keypad COMMAND test-keypad)
+endif()

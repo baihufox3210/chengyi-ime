@@ -19,14 +19,28 @@ if [[ ${1:-} == --build ]]; then
 else
   cd "$work"
   asset=chengyi-ime-x86_64.pkg.tar.zst
-  curl -q -fsSL --proto '=https' -o "$asset" "$repo/releases/latest/download/$asset"
+  fetch() {
+    curl -q -fsS --proto '=https' --proto-redir '=https' --connect-timeout 15 \
+      --retry 3 --speed-limit 1024 --speed-time 60 "$@"
+  }
+  redirect=$(fetch -I --max-time 30 -o /dev/null -w '%{redirect_url}' "$repo/releases/latest")
+  tag=${redirect#"$repo/releases/tag/"}
+  [[ $tag =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "無法辨識正式版版本號" >&2; exit 1; }
+  base="$repo/releases/download/$tag"
   if [[ ! -v CHENGYI_PACKAGE_SHA256 ]]; then
-    curl -q -fsSL --proto '=https' -o SHA256SUMS "$repo/releases/latest/download/SHA256SUMS"
+    fetch -L --max-time 30 --max-filesize 65536 -o SHA256SUMS "$base/SHA256SUMS"
     CHENGYI_PACKAGE_SHA256=$(awk -v name="$asset" 'NF == 2 && $2 == name {print $1}' SHA256SUMS)
   fi
   [[ $CHENGYI_PACKAGE_SHA256 =~ ^[[:xdigit:]]{64}$ ]] || { echo "SHA-256 格式錯誤" >&2; exit 1; }
+  fetch -L --max-time 1800 -o "$asset" "$base/$asset"
   printf '%s  %s\n' "$CHENGYI_PACKAGE_SHA256" "$asset" | sha256sum -c -
   pkg=$PWD/$asset
+  package=$(LC_ALL=C pacman -Qp "$pkg")
+  release=${package##*-}
+  if [[ ! $release =~ ^[0-9]+$ || $package != "chengyi-ime ${tag#v}-$release" ]]; then
+    echo "套件名稱或版本不符，已停止安裝。" >&2
+    exit 1
+  fi
 fi
 sudo pacman -U --noconfirm "$pkg"
 
