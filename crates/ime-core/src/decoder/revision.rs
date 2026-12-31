@@ -47,8 +47,8 @@ impl Revision {
             ),
         ];
         let adjacent = edges.map(|_| std::cell::OnceCell::new());
-        let mut inferred = super::compound::infer(run, &words);
-        inferred.extend(super::action::infer(run, &words));
+        let actions = super::action::infer(run, &words);
+        let compounds = super::compound::infer(run, &words);
         let mut found = Vec::new();
         let mut unmet = Vec::new();
         let mut tried: Vec<Vec<Lock>> = Vec::new();
@@ -68,11 +68,18 @@ impl Revision {
                 }
                 if let Some(a) = cached.get_or_init(|| adjacent_word(run.lex, item, left, right))
                     && allowed(a)
+                    // A weak suffix of the committed text (來福 in 跑來 + ㄈㄨˊ)
+                    // must not veto stronger evidence from the entire phrase.
+                    && !(right.is_empty() && actions.iter().any(|verb| {
+                        verb.weight > a.weight && allowed(verb)
+                            && verb.picks.iter().any(|p| p.raw == raw)
+                    }))
                 {
                     agreements.push((a.clone(), a.met_by(&[], &shown)));
                 }
             }
-            for a in &inferred {
+            // Resolve action context before reopening an intact directional word.
+            for a in actions.iter().chain(&compounds) {
                 if !allowed(a)
                     || agreements
                         .iter()

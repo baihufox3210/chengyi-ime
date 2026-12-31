@@ -1051,3 +1051,26 @@ fn directional_context_uses_verb_evidence_across_commits_and_respects_locks() {
     decoder.set_lead("他跑來，");
     assert_eq!(texts(&decoder.decode(&one, &strong, &[])), ["奏"]);
 }
+
+#[test]
+fn a_frequency_winning_verb_keeps_its_evidence_for_reranking() {
+    let base = lex("接\tㄐㄧㄝˉ\t200\n街\tㄐㄧㄝˉ\t100\n");
+    let lex = base.with_bigrams(HashMap::from([
+        (("幫忙".into(), "接".into()), 3.0),
+        (("接".into(), "走".into()), 3.0),
+        (("接".into(), "我".into()), 2.5),
+    ]));
+    let spans = zh_run(&["ㄐㄧㄝˉ"]);
+    let mut decoder = Decoder::default();
+    decoder.set_lead("跑來");
+    assert_eq!(texts(&decoder.decode(&spans, &lex, &[])), ["接"]);
+    let shown = [(0..1, '接')];
+    let edit = [(0..1, '街')];
+    assert!(crate::grammar::preference(decoder.agreements(), &shown, &edit) < 0.0);
+    decoder.set_lead("跑來。");
+    decoder.decode(&spans, &lex, &[]);
+    assert_eq!(
+        crate::grammar::preference(decoder.agreements(), &shown, &edit),
+        0.0
+    );
+}
