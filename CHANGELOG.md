@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.15.7 — 2026-12-31
+
+- Let the language model look for one more conversion among the dictionary words that match your keys, including words that the usual candidate limit leaves out. It competes with the original conversion under the same scoring.
+- Keep corrections made from the surrounding text as you continue typing.
+
 ## 1.15.6 — 2026-12-31
 
 - Choose verbs more reliably after 來, 去 and similar directional phrases, such as 盯 in place of its homophones. This also works when the phrase was already committed, and the language model no longer overrides it.
