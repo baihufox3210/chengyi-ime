@@ -19,6 +19,8 @@ extern "C" {
 #define IME_MOD_ALT (1u << 2)
 #define IME_MOD_SUPER (1u << 3)
 #define IME_MOD_SYMBOL_GRID (1u << 4)
+/* The character comes from the numeric keypad and stands for itself. */
+#define IME_MOD_KEYPAD (1u << 5)
 
 enum {
     IME_KEY_NONE = 0,

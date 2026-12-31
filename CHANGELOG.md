@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.15.9 — 2027-01-01
+
+- Type digits and arithmetic symbols with the numeric keypad instead of Zhuyin, on both Linux and Windows. While you are composing they join the text as they are. The digits above the letters still type Zhuyin, and both choose candidates in an open list.
+- With Num Lock off on Linux, the keypad's arrow, Home, End, Page Up, Page Down and Delete keys work in the composition and the candidate list.
+
 ## 1.15.8 — 2026-12-31
 
 - Fix the input method icon showing as a broken image after an update on Linux, in DankMaterialShell and other tray hosts that were already running.

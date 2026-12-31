@@ -29,6 +29,9 @@ pub mod mods {
     pub const ALT: u32 = 1 << 2;
     pub const SUPER: u32 = 1 << 3;
     pub const SYMBOL_GRID: u32 = 1 << 4;
+    /// The character comes from the numeric keypad and stands for itself. Older daemons
+    /// ignore this and treat it like the same character of the main keys.
+    pub const KEYPAD: u32 = 1 << 5;
 }
 
 pub mod style {

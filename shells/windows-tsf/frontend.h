@@ -38,7 +38,7 @@ enum class NamedKey : uint32_t {
     None, Backspace, Enter, Escape, Tab, Left, Right, Up, Down, Delete, Home, End, PageUp, PageDown,
 };
 
-enum Modifier : uint32_t { Shift = 1, Ctrl = 2, Alt = 4, Super = 8 };
+enum Modifier : uint32_t { Shift = 1, Ctrl = 2, Alt = 4, Super = 8, Keypad = 32 };
 
 extern "C" {
 Frontend *chengyi_tsf_new(const char16_t *dir, std::size_t len);

@@ -47,6 +47,7 @@ uint32_t modsOf(int qtMods) {
     if (qtMods & Qt::ControlModifier) m |= IME_MOD_CTRL;
     if (qtMods & Qt::AltModifier) m |= IME_MOD_ALT;
     if (qtMods & Qt::MetaModifier) m |= IME_MOD_SUPER;
+    if (qtMods & Qt::KeypadModifier) m |= IME_MOD_KEYPAD;
     return m;
 }
 
