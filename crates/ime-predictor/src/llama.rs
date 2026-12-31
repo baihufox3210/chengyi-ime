@@ -1,3 +1,6 @@
+#[cfg(all(target_os = "linux", target_env = "gnu"))]
+mod affinity;
+
 use crate::softmax::{log_sum_exp, max_and_log_sum_exp};
 use crate::{LanguageModel, STOP_AFTER, drop_partial_word, trim_prediction};
 use llama_cpp_2::context::LlamaContext;
@@ -179,7 +182,10 @@ struct Group {
     members: Vec<usize>,
 }
 
-fn split_by_token(items: &[usize], key: impl Fn(usize) -> Option<LlamaToken>) -> Vec<Vec<usize>> {
+fn split_by_token(
+    items: &[usize],
+    mut key: impl FnMut(usize) -> Option<LlamaToken>,
+) -> Vec<Vec<usize>> {
     let mut out: Vec<(LlamaToken, Vec<usize>)> = Vec::new();
     for &i in items {
         let Some(tok) = key(i) else { continue };
@@ -225,6 +231,25 @@ struct TreeControl<'a> {
     stop: &'a dyn Fn() -> bool,
     // A completed baseline and a test for whether a partial score loses.
     bound: Option<(f32, Loses<'a>)>,
+    // Scores for prefixes of candidates in later batches.
+    preview: &'a mut [f32],
+    later: &'a [usize],
+}
+
+impl TreeControl<'_> {
+    // Filter before reserving a scratch sequence or copying its state.
+    fn keep(&self, i: usize, score: &mut f32) -> bool {
+        let Some((base, loses)) = self.bound else {
+            return true;
+        };
+        // Different batch shapes can slightly change quantized logits.
+        // Give cross-batch estimates the same slack as the score parity tests.
+        if loses(i, score.min(self.preview[i] + 0.25), base) {
+            *score = f32::NEG_INFINITY;
+            return false;
+        }
+        true
+    }
 }
 
 type Loses<'a> = &'a dyn Fn(usize, f32, f32) -> bool;
@@ -252,6 +277,8 @@ pub struct LlamaModel {
     cpu_batch: usize,
     max_outputs: usize,
     on_gpu: bool,
+    #[cfg(all(target_os = "linux", target_env = "gnu"))]
+    placement: Option<affinity::Placement>,
     device: String,
     token_cache: HashMap<String, Arc<[LlamaToken]>>,
     pieces: Option<TokenPieces>,
@@ -329,6 +356,11 @@ impl LlamaModel {
                 MAX_OUTPUTS
             },
             on_gpu: gpu.is_some(),
+            #[cfg(all(target_os = "linux", target_env = "gnu"))]
+            placement: gpu
+                .is_none()
+                .then(|| affinity::Placement::detect(threads))
+                .flatten(),
             device: gpu.unwrap_or_else(|| "CPU".into()),
             token_cache: HashMap::new(),
             pieces: None,
@@ -483,7 +515,12 @@ impl LlamaModel {
             .map(|b| SCRATCH + b)
             .collect();
         let mut groups: Vec<Group> = Vec::new();
-        for members in split_by_token(items, |i| path(i).first().copied()) {
+        for members in split_by_token(items, |i| {
+            path(i)
+                .first()
+                .copied()
+                .filter(|_| control.keep(i, &mut scores[i]))
+        }) {
             let seq = free.pop()?;
             self.clear_seq(seq);
             self.ctx.copy_kv_cache_seq(MAIN, seq, None, None).ok()?;
@@ -498,21 +535,7 @@ impl LlamaModel {
                 return None;
             }
             let mut share = (self.max_outputs / groups.len()).max(1);
-            if let Some((base, loses)) = control.bound {
-                for g in &mut groups {
-                    g.members.retain(|&i| {
-                        if loses(i, scores[i], base) {
-                            scores[i] = f32::NEG_INFINITY;
-                            false
-                        } else {
-                            true
-                        }
-                    });
-                }
-                groups.retain(|g| !g.members.is_empty());
-                if groups.is_empty() {
-                    break;
-                }
+            if control.bound.is_some() {
                 // Revisit the bound before decoding a long suffix.
                 share = share.min(2);
             }
@@ -550,8 +573,21 @@ impl LlamaModel {
                 for k in 0..run {
                     let logits = self.ctx.get_logits_ith(offset + i32::try_from(k).ok()?);
                     let lse = log_sum_exp(logits);
+                    let next = g.depth + k + 1;
+                    // This row also scores the first differing token of any
+                    // later path sharing the prefix. Keep only an upper bound,
+                    // never add it to that path's own accumulated score.
+                    let leader = g.members[0];
+                    for &i in control.later {
+                        if tails[i].len() > next + 1
+                            && tails[i][next] != tails[leader][next]
+                            && tails[i][..next] == tails[leader][..next]
+                            && let Some(lp) = log_prob_with(logits, lse, tails[i][next])
+                        {
+                            control.preview[i] = control.preview[i].min(scores[leader] + lp);
+                        }
+                    }
                     for &m in &g.members {
-                        let next = g.depth + k + 1;
                         scores[m] += if next + 1 == tails[m].len() {
                             log_prob_set(logits, lse, &sets[m])?
                         } else {
@@ -561,7 +597,12 @@ impl LlamaModel {
                 }
                 let depth = g.depth + run;
                 let mut seq = Some(g.seq);
-                for members in split_by_token(&g.members, |i| path(i).get(depth).copied()) {
+                for members in split_by_token(&g.members, |i| {
+                    path(i)
+                        .get(depth)
+                        .copied()
+                        .filter(|_| control.keep(i, &mut scores[i]))
+                }) {
                     let child = match seq.take() {
                         Some(s) => s,
                         None => {
@@ -768,11 +809,17 @@ impl LlamaModel {
             batches.push((flat, group));
         }
         let loses = loses.filter(|_| !self.on_gpu && batches.len() > 1);
+        let mut preview = if loses.is_some() {
+            vec![f32::INFINITY; tails.len()]
+        } else {
+            Vec::new()
+        };
         let baseline = batches.iter().position(|(_, group)| group.contains(&0));
         if let Some(i) = baseline.filter(|_| loses.is_some()) {
             batches.swap(0, i);
         }
-        for (batch_index, (flat, group)) in batches.into_iter().enumerate() {
+        let mut later = Vec::new();
+        for (batch_index, &(flat, group)) in batches.iter().enumerate() {
             if stop() {
                 return None;
             }
@@ -780,6 +827,16 @@ impl LlamaModel {
             let bound = loses
                 .filter(|_| batch_index > 0 || baseline.is_none())
                 .map(|test| (scores[0], test));
+            if loses.is_some() {
+                // Bound lookahead even if a caller exceeds the normal 32 candidates.
+                later.clear();
+                later.extend(
+                    batches[batch_index + 1..]
+                        .iter()
+                        .flat_map(|&(_, ids)| ids)
+                        .take(32),
+                );
+            }
             let ok = if flat {
                 self.score_flat(start, group, &tails, &sets, &mut scores, stop)
             } else {
@@ -789,7 +846,12 @@ impl LlamaModel {
                     &tails,
                     &sets,
                     &mut scores,
-                    TreeControl { stop, bound },
+                    TreeControl {
+                        stop,
+                        bound,
+                        preview: &mut preview,
+                        later: &later,
+                    },
                 )
             };
             // Both paths allocate scratch sequence IDs from the low end.
@@ -823,6 +885,12 @@ impl LanguageModel for LlamaModel {
         loses: Loses<'_>,
         stop: &dyn Fn() -> bool,
     ) -> Option<Vec<f32>> {
+        #[cfg(all(target_os = "linux", target_env = "gnu"))]
+        let _placement = if candidates.len() > self.branches && !stop() {
+            self.placement.and_then(|p| p.enter())
+        } else {
+            None
+        };
         self.score_batch(context, candidates, "", Some(loses), stop)
     }
 

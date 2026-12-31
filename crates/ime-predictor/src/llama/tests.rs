@@ -554,3 +554,57 @@ fn selection_prunes_only_losing_paths_and_preserves_full_scores() {
         assert!(close(&full, &model.score(context, &candidates).unwrap()));
     }
 }
+
+#[test]
+fn cross_batch_bound_keeps_ties_and_never_replaces_the_score() {
+    let control = TreeControl {
+        stop: &|| false,
+        bound: Some((-3.0, &|_, upper, base| upper < base)),
+        preview: &mut [-3.25, -3.5, f32::INFINITY],
+        later: &[],
+    };
+    let mut score = -1.0;
+    assert!(control.keep(0, &mut score));
+    assert_eq!(score, -1.0);
+    assert!(!control.keep(1, &mut score));
+    assert_eq!(score, f32::NEG_INFINITY);
+    let mut ordinary = -4.0;
+    assert!(!control.keep(2, &mut ordinary));
+}
+
+#[test]
+#[ignore = "需要 IME_LLAMA_MODEL 指向 GGUF 模型檔"]
+fn shared_prefix_tightens_the_first_check_of_the_next_batch() {
+    let mut model = real_model_with_branches(Some(1));
+    let context = "請通知大家，";
+    let candidates = strings(&[
+        "下次開會時間改到星期三上午九點",
+        "下次開會時間改到星期五下午兩點",
+    ]);
+    let full = model.score(context, &candidates).unwrap();
+    let joint = model
+        .cached_tokens(&format!("{context}{}", candidates[1]))
+        .unwrap();
+    let first = log_prob(&model.last_logits, joint[model.cached.len()]).unwrap();
+    let seen = std::cell::Cell::new(None);
+    let selected = model
+        .score_for_pick(
+            context,
+            &candidates,
+            &|i, upper, _| {
+                assert_eq!(i, 1);
+                if seen.get().is_none() {
+                    seen.set(Some(upper));
+                }
+                false
+            },
+            &|| false,
+        )
+        .unwrap();
+    let upper = seen.get().unwrap();
+    assert!(
+        full[1] <= upper && upper < first,
+        "{full:?} {upper} {first}"
+    );
+    assert!(close(&selected, &full));
+}

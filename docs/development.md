@@ -115,8 +115,29 @@ On CPU, recurrent and hybrid models below 200 million parameters use three candi
 
 For uncalibrated CPU selection without right context, the scorer evaluates the batch containing the decoder choice first. Each remaining token contributes a nonpositive log probability, so a partial score with its usual cost adjustment bounds the final score from above. Later batches check this bound at most two tokens apart. A strict loss stops that path. Ties remain eligible. If a joint word check needs a discarded score, the predictor scores the winner and its variants together. Calibration, right-context edits, GPU inference and raw score exports keep full scoring.
 
+A decoded prefix also provides the probability of the first differing token in later batches. Selection looks ahead up to 32 candidates and checks the resulting bound before copying recurrent state. It adds 0.25 log units to cross-batch estimates to allow for differences between quantized batch shapes. This tolerance comes from the score parity tests. Surviving paths accumulate their own scores. A final token can represent a set of continuations, so the single-token estimate only applies to nonfinal tokens.
+
+On GNU Linux with exactly two allowed logical CPUs and two inference threads, multi-branch CPU selection temporarily places the two GNU OpenMP workers on separate CPUs. The placement ends on return, including cancellation. The daemon's IPC threads keep their affinity. Setting any of `OMP_PROC_BIND`, `OMP_PLACES`, `GOMP_CPU_AFFINITY` or `OMP_DYNAMIC` bypasses this placement. Other CPU counts and backends without the GNU OpenMP entry point use normal scheduling.
+
 On Linux the daemon releases read-only bigram mappings from its resident set after validating all entries. Later lookups fault pages back in. Compare anonymous and file-backed PSS separately after identical typing workloads. Short runs underestimate the number of file pages touched during a long session.
 
 The Linux CPU comparison against `0224752` used the bundled Q4_K_M model, two available cores and `OMP_THREAD_LIMIT=2`. Take the first 100 key sequences selected by `scripts/bench_idle.py` (every 14th input row), omit editor context and run `IME_LLM_TIMING=1 ime-cli eval --llm` in old, new, new, old order. Use a fixed placeholder target to emit every conversion for comparison. All 100 outputs matched in all four runs. This checks output parity, not accuracy against reference text.
 
 Across 200 rerank timings per build, including skips, the mean fell from 89.1 to 69.1 ms and p95 from 317.9 to 226.7 ms. Restricting both builds to the same 96 timings above 0.1 ms gave a median of 156.1 versus 130.3 ms and p95 of 365.4 versus 280.2 ms. Both builds had a maximum near 1.59 seconds. These measurements exclude ghost generation and queue time.
+
+### Rerank tail latency
+
+The follow-up measured all 100 rerank timings per replay, including skipped jobs, with the same inputs as above. Both binaries ran on logical CPUs 2 and 3 with `OMP_THREAD_LIMIT=2`. The order was old, new, new, old, new, old, old, new. The baseline was `4619636`. All 400 conversions per build matched. Percentiles use nearest rank.
+
+| Runs per build | Build | Mean (ms) | p95 (ms) | p99 (ms) | Maximum (ms) | Above 500 ms |
+| --- | --- | ---: | ---: | ---: | ---: | ---: |
+| All four | Baseline | 119.60 | 429.76 | 1431.81 | 2949.59 | 18 |
+| All four | Updated | 57.62 | 207.84 | 296.07 | 684.74 | 1 |
+| Last two | Baseline | 62.90 | 225.11 | 276.46 | 358.28 | 0 |
+| Last two | Updated | 54.24 | 188.44 | 229.13 | 443.49 | 0 |
+
+Concurrent compilation, compression and evaluation made the load uneven, particularly in the first half. The last two runs per build followed compilation and compression. The higher maximum in that subset illustrates how individual stalls vary. These measurements do not establish an upper latency limit.
+
+A final replay after the competing corpus evaluation ended used the order new, old, old, new. Over 200 calls per build, p95 went from 184.90 to 175.76 ms, p99 from 217.69 to 218.80 ms and maximum from 399.03 to 282.73 ms. Neither build exceeded 500 ms. Across all six runs per build, every conversion matched.
+
+A separate daemon test used `scripts/bench_idle.py` on the same CPUs with `--threads 2 --timing --sentences 20 --pause-ms 1050 --wakes 0` in old, new, new, old order. Over 40 rerank calls per build, p95 fell from 591.31 to 351.06 ms and maximum from 952.41 to 499.46 ms. Synchronous key p95 rose from 264 to 285 microseconds over 764 keys per build. The sample is small and background load varied.
