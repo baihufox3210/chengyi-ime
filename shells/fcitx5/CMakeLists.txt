@@ -57,17 +57,16 @@ foreach(SIZE IN ITEMS 16 22 24 32 48 64 128 256)
     DEPENDS "${ICON_SOURCE}"
     VERBATIM)
   list(APPEND ICON_PNGS "${ICON_PNG}")
-  install(FILES "${ICON_PNG}" RENAME chengyi-ime.png
-          DESTINATION "${CMAKE_INSTALL_DATADIR}/icons/hicolor/${SIZE}x${SIZE}/apps")
+  set(ICON_DEST "${CMAKE_INSTALL_DATADIR}/icons/hicolor/${SIZE}x${SIZE}/apps")
+  install(FILES "${ICON_PNG}" RENAME chengyi-ime.png DESTINATION "${ICON_DEST}")
+  install(FILES "${ICON_PNG}" DESTINATION "${ICON_DEST}")
 endforeach()
 add_custom_target(chengyi-icons ALL DEPENDS ${ICON_PNGS})
 
-# Status notifier hosts can load this PNG without a theme lookup. A different
-# filename after an artwork change also invalidates cached tray images.
-set(TRAY_ICON_NAME "chengyi-ime-${ICON_HASH}.png")
-set(TRAY_ICON_PATH "${CMAKE_INSTALL_FULL_DATADIR}/chengyi-ime/icons/${TRAY_ICON_NAME}")
-install(FILES "${CMAKE_CURRENT_BINARY_DIR}/icons/128/${TRAY_ICON_NAME}"
-        DESTINATION "${CMAKE_INSTALL_DATADIR}/chengyi-ime/icons")
+# Status notifier hosts resolve the tray icon by theme name; an absolute path
+# makes Quickshell-based shells show a missing-image placeholder. A different
+# name after an artwork change also invalidates cached tray images.
+set(TRAY_ICON_NAME "chengyi-ime-${ICON_HASH}")
 configure_file(conf/chengyi-ime.conf.in chengyi-ime.conf @ONLY)
 install(FILES "${CMAKE_CURRENT_BINARY_DIR}/chengyi-ime.conf"
         DESTINATION "${CMAKE_INSTALL_DATADIR}/fcitx5/inputmethod")
