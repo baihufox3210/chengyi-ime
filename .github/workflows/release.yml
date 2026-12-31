@@ -59,7 +59,8 @@ jobs:
 
   publish:
     if: github.event_name == 'push' && github.ref_type == 'tag'
-    needs: [arch, windows, checks]
+    # Windows is published by hand as a preview until it gets a stable release.
+    needs: [arch, checks]
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -68,28 +69,21 @@ jobs:
         with:
           name: chengyi-ime-x86_64
           path: arch
-      - uses: actions/download-artifact@v7
-        with:
-          name: windows-x64
-          path: windows
       - name: Publish the release
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           (cd arch && sha256sum --check SHA256SUMS)
-          (cd windows && sha256sum --check SHA256SUMS)
-          # Both updaters look up their package by name in this one file.
-          cat arch/SHA256SUMS windows/SHA256SUMS > SHA256SUMS
           # Don't publish an earlier build after a tag was moved.
           test "$(gh api "repos/$GITHUB_REPOSITORY/commits/$GITHUB_REF_NAME" --jq .sha)" = "$GITHUB_SHA"
           # GitHub follows first parents only and misses releases that came in through a merge.
           previous=$(gh release view --repo "$GITHUB_REPOSITORY" --json tagName --jq .tagName)
           gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" \
             --verify-tag --title "$GITHUB_REF_NAME" --generate-notes --notes-start-tag "$previous" \
-            arch/chengyi-ime-x86_64.pkg.tar.zst windows/chengyi-ime-windows-x64-setup.exe SHA256SUMS
+            arch/chengyi-ime-x86_64.pkg.tar.zst arch/SHA256SUMS
 
   windows-data:
-    if: github.event_name == 'push' || inputs.package == 'windows'
+    if: inputs.package == 'windows'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v5
