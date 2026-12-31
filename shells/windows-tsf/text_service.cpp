@@ -729,8 +729,9 @@ private:
     void focusBackend() {
         // The daemon can start or restart while the same field keeps the focus.
         const auto now = GetTickCount64();
-        const bool retry = useDaemon_ && !composition_ && !chengyi_tsf_has_remote(frontend_.get()) &&
-                           now - focusedAt_ >= 2'000;
+        // Looking for it closes an open symbol palette, whose caret is kept like that of ghost text.
+        const bool retry = useDaemon_ && !composition_ && !ghostCaret_ &&
+                           !chengyi_tsf_has_remote(frontend_.get()) && now - focusedAt_ >= 2'000;
         if (backendFocused_ && !retry) {
             chengyi_tsf_refresh(frontend_.get());
             return;

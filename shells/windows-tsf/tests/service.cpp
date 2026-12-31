@@ -160,8 +160,10 @@ bool testPalette(ITfKeyEventSink *keys, ITfTextLayoutSink *layout, Document &doc
     if (!check(findPopup() && GetWindowRect(findPopup(), &popup) && popup.top >= 284 && popup.top < 300,
                "follow the caret once the text has a layout")) return false;
 
+    // The service looks for the daemon again after two seconds.
+    Sleep(2'100);
     press(keys, &document, '1');
-    return check(document.text.size() >= 2 && IS_HIGH_SURROGATE(document.text[0]), "choose an emoji") &&
+    return check(document.text.size() >= 2 && IS_HIGH_SURROGATE(document.text[0]), "choose an emoji after a pause") &&
            check(!findPopup(), "close the palette");
 }
 
