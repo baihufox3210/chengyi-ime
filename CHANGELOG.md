@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.15.6 — 2026-12-31
+
+- Choose verbs more reliably after 來, 去 and similar directional phrases, such as 盯 in place of its homophones. This also works when the phrase was already committed, and the language model no longer overrides it.
+
 ## 1.15.5 — 2026-12-31
 
 - Fix the tray icon showing as a missing image in Quickshell-based desktop shells. The input method now refers to its icon by theme name.
