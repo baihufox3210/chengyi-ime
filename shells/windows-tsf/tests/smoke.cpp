@@ -72,6 +72,12 @@ bool testFrontend(bool connectDaemon) {
         if (!check(chengyi_tsf_has_remote(frontend.get()), "connect to the Windows daemon")) return false;
     }
 
+    constexpr std::u16string_view left = u"昨天𠮷";
+    constexpr std::u16string_view right = u"。";
+    chengyi_tsf_surrounding(frontend.get(), left.data(), left.size(), right.data(), right.size());
+    if (!check(chengyi_tsf_has_remote(frontend.get()) == connectDaemon,
+               "keep the daemon connection after sending the surrounding text")) return false;
+
     UpdateView update{};
     const auto send = [&](uint32_t ch, NamedKey named = NamedKey::None, uint32_t mods = 0) {
         const auto key = static_cast<uint32_t>(named);
@@ -87,6 +93,7 @@ bool testFrontend(bool connectDaemon) {
                update.selected < update.candidateCount, "open the candidate list") ||
         !check(!textView(chengyi_tsf_candidate(frontend.get(), update.selected)).empty(),
                "read candidate text across the C ABI") ||
+        !check(update.pageSize == 9, "read the candidate page size across the C ABI") ||
         !check(send('1') && update.candidateCount == 0, "select a candidate with 1")) return false;
 
     for (const char ch : std::string_view(" OK")) {
@@ -106,9 +113,31 @@ bool testFrontend(bool connectDaemon) {
         !check(!chengyi_tsf_test_key(frontend.get(), 'A', regular, Ctrl), "Ctrl+A belongs to the application")) {
         return false;
     }
-    return check(!chengyi_tsf_key(frontend.get(), 'A', regular, Ctrl, &update) &&
-                 textView(update.commit) == u"你，" && update.preedit.data && !update.preedit.len,
-                 "Ctrl+A ends the composition and passes through");
+    if (!check(!chengyi_tsf_key(frontend.get(), 'A', regular, Ctrl, &update) &&
+               textView(update.commit) == u"你，" && update.preedit.data && !update.preedit.len,
+               "Ctrl+A ends the composition and passes through")) return false;
+    if (!connectDaemon) return true;
+
+    // Leaving a field mid-composition must not leak into the next one.
+    if (!check(send('s') && send('u') && send('3'), "compose before leaving the field")) return false;
+    chengyi_tsf_reset(frontend.get());
+    constexpr std::u16string_view next = u"chengyi-windows-smoke";
+    chengyi_tsf_focus(frontend.get(), next.data(), next.size(), true);
+    if (!check(chengyi_tsf_has_remote(frontend.get()) &&
+               !chengyi_tsf_test_key(frontend.get(), 0, static_cast<uint32_t>(NamedKey::Enter), 0),
+               "reconnect with an empty composition")) return false;
+
+    // smoke-daemon.ps1 installs the bundled symbol plugins for the daemon and this client.
+    return check(!chengyi_tsf_test_key(frontend.get(), 'l', regular, Ctrl | Alt),
+                 "an unassigned Ctrl+Alt shortcut belongs to the application") &&
+           check(send('e', NamedKey::None, Ctrl | Alt) && update.candidateCount > 0,
+                 "Ctrl+Alt+E opens the emoji palette") &&
+           check(send('q') && send('q') && send('q') && update.candidateCount == 0 &&
+                 send(0, NamedKey::Backspace) && send(0, NamedKey::Backspace) &&
+                 send(0, NamedKey::Backspace) && update.candidateCount > 0,
+                 "a palette search without matches keeps the keyboard") &&
+           check(send('1') && !textView(update.commit).empty() && update.candidateCount == 0,
+                 "commit a symbol from the palette");
 }
 
 } // namespace

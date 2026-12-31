@@ -17,6 +17,8 @@ $server = $null
 try {
     $env:CHENGYI_IME_ENDPOINT = $endpoint
     $env:LOCALAPPDATA = $tmp
+    New-Item -ItemType Directory -Path "$tmp/chengyi-ime" | Out-Null
+    Copy-Item -LiteralPath (Join-Path $PSScriptRoot '../../data/plugins') -Destination "$tmp/chengyi-ime" -Recurse
     $server = Start-Process -FilePath $Daemon -ArgumentList @('--endpoint', $endpoint, '--no-llm') -WorkingDirectory $tmp -RedirectStandardError "$tmp/daemon.log" -PassThru
     $deadline = [DateTime]::UtcNow.AddSeconds(15)
     do {

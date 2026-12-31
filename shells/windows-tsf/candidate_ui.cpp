@@ -9,10 +9,16 @@ constexpr GUID kCandidateUi =
     {0xf4b2a6e0, 0x76c3, 0x4665, {0x97, 0xe6, 0x63, 0xe7, 0xfd, 0x66, 0x5a, 0x58}};
 }
 
-void CandidateElement::update(ITfDocumentMgr *document, std::vector<std::wstring> items, UINT selected) {
+void CandidateElement::update(ITfDocumentMgr *document, std::vector<std::wstring> items, UINT selected,
+                              UINT pageSize) {
     document_ = document;
     items_ = std::move(items);
     selected_ = selected;
+    pageSize_ = std::max(pageSize, 1u);
+}
+
+UINT CandidateElement::pages() const {
+    return static_cast<UINT>((items_.size() + pageSize_ - 1) / pageSize_);
 }
 
 HRESULT STDMETHODCALLTYPE CandidateElement::QueryInterface(REFIID iid, void **out) {
@@ -90,23 +96,23 @@ HRESULT STDMETHODCALLTYPE CandidateElement::GetString(UINT index, BSTR *out) {
 
 HRESULT STDMETHODCALLTYPE CandidateElement::GetPageIndex(UINT *index, UINT size, UINT *count) {
     if (!count || (size && !index)) return E_POINTER;
-    *count = static_cast<UINT>((items_.size() + kCandidatePage - 1) / kCandidatePage);
-    for (UINT page = 0; page < std::min(size, *count); ++page) index[page] = page * kCandidatePage;
+    *count = pages();
+    for (UINT page = 0; page < std::min(size, *count); ++page) index[page] = page * pageSize_;
     return S_OK;
 }
 
 HRESULT STDMETHODCALLTYPE CandidateElement::SetPageIndex(UINT *index, UINT count) {
     if (count && !index) return E_POINTER;
-    if (count != (items_.size() + kCandidatePage - 1) / kCandidatePage) return E_INVALIDARG;
+    if (count != pages()) return E_INVALIDARG;
     for (UINT page = 0; page < count; ++page) {
-        if (index[page] != page * kCandidatePage) return E_INVALIDARG;
+        if (index[page] != page * pageSize_) return E_INVALIDARG;
     }
     return S_OK;
 }
 
 HRESULT STDMETHODCALLTYPE CandidateElement::GetCurrentPage(UINT *out) {
     if (!out) return E_POINTER;
-    *out = selected_ / kCandidatePage;
+    *out = selected_ / pageSize_;
     return S_OK;
 }
 
@@ -119,7 +125,7 @@ void CandidateUi::setManager(ITfThreadMgr *manager) {
 }
 
 bool CandidateUi::present(ITfContext *context, std::vector<std::wstring> items, UINT selected,
-                          bool allowPopup) {
+                          UINT pageSize, bool allowPopup) {
     if (!manager_ || items.empty()) {
         clear();
         return allowPopup;
@@ -128,7 +134,7 @@ bool CandidateUi::present(ITfContext *context, std::vector<std::wstring> items, 
     if (FAILED(context->GetDocumentMgr(document.GetAddressOf()))) return allowPopup;
     if (!element_) element_.Attach(new (std::nothrow) CandidateElement);
     if (!element_) return allowPopup;
-    element_->update(document.Get(), std::move(items), selected);
+    element_->update(document.Get(), std::move(items), selected, pageSize);
     if (id_ == TF_INVALID_COOKIE) {
         popup_ = allowPopup;
         DWORD id = TF_INVALID_COOKIE;

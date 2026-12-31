@@ -69,6 +69,11 @@ Key translateKey(WPARAM vk, LPARAM data) {
     if (state[VK_CONTROL] & 0x80) key.mods |= Ctrl;
     if (state[VK_MENU] & 0x80) key.mods |= Alt;
     if ((state[VK_LWIN] | state[VK_RWIN]) & 0x80) key.mods |= Super;
+    if (key.mods == (Ctrl | Alt) && !(state[VK_RMENU] & 0x80) && vk >= 'A' && vk <= 'Z') {
+        // Symbol palettes. AltGr also reports Ctrl+Alt, but holds the right Alt key.
+        key.ch = static_cast<uint32_t>(vk - 'A' + 'a');
+        return key;
+    }
     if (key.named != NamedKey::None || key.mods & (Alt | Super) || vk == VK_PACKET || vk >= 256) return key;
 
     if ((key.mods & Ctrl) && vk >= 'A' && vk <= 'Z') {
@@ -214,8 +219,9 @@ std::wstring wide(Text text) {
 }
 
 std::wstring candidateRows(const std::vector<std::wstring> &items, const UpdateView &update) {
-    const auto start = update.selected / kCandidatePage * kCandidatePage;
-    const auto end = std::min(start + kCandidatePage, items.size());
+    const auto pageSize = std::max<size_t>(update.pageSize, 1);
+    const auto start = update.selected / pageSize * pageSize;
+    const auto end = std::min(start + pageSize, items.size());
     std::wstring rows;
     for (size_t i = start; i < end; ++i) {
         if (!rows.empty()) rows += L"\r\n";
@@ -772,7 +778,12 @@ private:
     }
 
     void focusBackend() {
-        if (backendFocused_) return;
+        // The daemon can start or restart while the same field keeps the focus.
+        const auto now = GetTickCount64();
+        const bool retry = useDaemon_ && !composition_ && !chengyi_tsf_has_remote(frontend_.get()) &&
+                           now - focusedAt_ >= 2'000;
+        if (backendFocused_ && !retry) return;
+        focusedAt_ = now;
         wchar_t path[32768];
         const auto length = GetModuleFileNameW(nullptr, path, static_cast<DWORD>(std::size(path)));
         const std::wstring_view image(path, length < std::size(path) ? length : 0);
@@ -781,6 +792,41 @@ private:
         const std::u16string program(file.begin(), file.end());
         chengyi_tsf_focus(frontend_.get(), program.data(), program.size(), useDaemon_);
         backendFocused_ = true;
+    }
+
+    void syncSurrounding(ITfContext *context, TfEditCookie cookie) {
+        if (!chengyi_tsf_has_remote(frontend_.get())) return;
+        // Contexts emulated for IMM32 apps never hold the document's text.
+        TF_STATUS status{};
+        if (FAILED(context->GetStatus(&status)) || (status.dwStaticFlags & TS_SS_TRANSITORY)) return;
+        TF_SELECTION selection{};
+        ULONG count = 0;
+        if (FAILED(context->GetSelection(cookie, TF_DEFAULT_SELECTION, 1, &selection, &count)) || !count) return;
+        ComPtr<ITfRange> caret;
+        caret.Attach(selection.range);
+        BOOL empty = FALSE;
+        if (FAILED(caret->IsEmpty(cookie, &empty))) return;
+        // The protocol keeps 400 characters before the cursor and 8 after it, each up to two units.
+        const auto left = textBeside(cookie, caret.Get(), TF_ANCHOR_START, 800);
+        const auto right = empty ? textBeside(cookie, caret.Get(), TF_ANCHOR_END, 16) : std::u16string();
+        chengyi_tsf_surrounding(frontend_.get(), left.data(), left.size(), right.data(), right.size());
+    }
+
+    static std::u16string textBeside(TfEditCookie cookie, ITfRange *caret, TfAnchor side, LONG units) {
+        ComPtr<ITfRange> range;
+        LONG shifted = 0;
+        if (FAILED(caret->Clone(range.GetAddressOf())) || FAILED(range->Collapse(cookie, side))) return {};
+        const auto hr = side == TF_ANCHOR_START ? range->ShiftStart(cookie, -units, &shifted, nullptr)
+                                                : range->ShiftEnd(cookie, units, &shifted, nullptr);
+        if (FAILED(hr)) return {};
+        wchar_t buffer[800];
+        ULONG length = 0;
+        if (FAILED(range->GetText(cookie, 0, buffer, static_cast<ULONG>(std::size(buffer)), &length))) return {};
+        std::u16string text(buffer, buffer + length);
+        // Drop surrogate halves cut at the outer edge.
+        if (side == TF_ANCHOR_START && !text.empty() && IS_LOW_SURROGATE(text.front())) text.erase(0, 1);
+        if (side == TF_ANCHOR_END && !text.empty() && IS_HIGH_SURROGATE(text.back())) text.pop_back();
+        return text;
     }
 
     static LRESULT CALLBACK pollWindow(HWND window, UINT message, WPARAM wparam, LPARAM lparam,
@@ -821,7 +867,8 @@ private:
             stopPolling();
             return;
         }
-        if (pollPending_) return;
+        // Take a document lock only when the daemon has sent something.
+        if (pollPending_ || !chengyi_tsf_ready(frontend_.get())) return;
         pollPending_ = true;
         const auto generation = pollGeneration_;
         const auto context = context_;
@@ -848,6 +895,7 @@ private:
             return S_OK;
         }
         focusBackend();
+        if (!composition_ && !ghostCaret_) syncSurrounding(context, cookie);
         UpdateView update{};
         const bool handled = chengyi_tsf_key(frontend_.get(), key.ch, static_cast<uint32_t>(key.named), key.mods, &update);
         BOOL changed = FALSE;
@@ -898,13 +946,20 @@ private:
             ComPtr<ITfInsertAtSelection> insert;
             auto hr = context->QueryInterface(IID_PPV_ARGS(insert.GetAddressOf()));
             if (FAILED(hr)) return hr;
-            hr = insert->InsertTextAtSelection(cookie, TF_IAS_NOQUERY, committed.c_str(),
-                                               static_cast<LONG>(committed.size()), nullptr);
+            ComPtr<ITfRange> range;
+            hr = insert->InsertTextAtSelection(cookie, 0, committed.c_str(),
+                                               static_cast<LONG>(committed.size()), range.GetAddressOf());
             if (FAILED(hr)) return hr;
             *changed = TRUE;
+            // Some text stores leave the inserted text selected or the caret in front of it.
+            if (range && SUCCEEDED(range->Collapse(cookie, TF_ANCHOR_END))) {
+                TF_SELECTION selection{range.Get(), {TF_AE_NONE, FALSE}};
+                context->SetSelection(cookie, 1, &selection);
+            }
         }
 
-        if (!candidateUi_.present(context, std::move(items), static_cast<UINT>(update.selected), !uiLess_)) {
+        if (!candidateUi_.present(context, std::move(items), static_cast<UINT>(update.selected),
+                                  static_cast<UINT>(update.pageSize), !uiLess_)) {
             rows.clear();
         }
         if (preedit.empty()) {
@@ -993,6 +1048,7 @@ private:
     bool useDaemon_ = true;
     HWND timerWindow_ = nullptr;
     ULONGLONG pollUntil_ = 0;
+    ULONGLONG focusedAt_ = 0;
     unsigned pollGeneration_ = 0;
     bool pollPending_ = false;
 };

@@ -88,7 +88,7 @@ try {
     }
 
     $files = @{
-        'lexicon.tsv' = $Lexicon
+        "lexicon$([IO.Path]::GetExtension($Lexicon))" = $Lexicon
         'english.txt' = $English
         'bigram.bin' = $Bigram
         'unigram.tsv' = $Unigram
@@ -97,6 +97,7 @@ try {
     foreach ($name in $files.Keys) {
         if ($files[$name]) { Copy-Item -LiteralPath $files[$name] -Destination (Join-Path $stage $name) }
     }
+    Copy-Item -LiteralPath "$root/data/plugins" -Destination $stage -Recurse
     Copy-Item -LiteralPath "$root/LICENSE", "$root/THIRD_PARTY_LICENSES.md", "$root/shells/windows-tsf/README.md", "$PSScriptRoot/setup.ps1" -Destination $stage
     @{ architecture = $Architecture; arm64x = $arm64x } | ConvertTo-Json |
         Set-Content -LiteralPath "$stage/package.json" -Encoding Ascii

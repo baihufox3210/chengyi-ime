@@ -146,11 +146,6 @@ impl ImeClient {
         self.stream.is_some()
     }
 
-    pub fn with_request_timeout(mut self, timeout: Duration) -> Self {
-        self.timeout = timeout;
-        self
-    }
-
     fn disconnect(&mut self) {
         if self.stream.take().is_none() {
             return;

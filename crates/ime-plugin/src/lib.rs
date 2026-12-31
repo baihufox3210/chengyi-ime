@@ -190,6 +190,34 @@ pub fn parse_abbrevs(src: &str) -> (Vec<(String, String)>, Vec<String>) {
     (out, problems)
 }
 
+/// Palette shortcuts that `Plugins::load` would register, read from the manifests alone.
+pub fn palette_shortcuts(roots: &[PathBuf]) -> Vec<char> {
+    let mut shortcuts = Vec::new();
+    let mut seen = HashSet::new();
+    for entry in roots
+        .iter()
+        .filter_map(|root| fs::read_dir(root.join(PLUGINS_DIR)).ok())
+        .flatten()
+        .filter_map(Result::ok)
+    {
+        if !entry.path().is_dir() || !seen.insert(entry.file_name()) {
+            continue;
+        }
+        let Ok(src) = entry
+            .path()
+            .canonicalize()
+            .and_then(|dir| read_plugin_file(&dir, MANIFEST))
+        else {
+            continue;
+        };
+        let (manifest, _) = parse_manifest(&src);
+        if manifest.enabled {
+            shortcuts.extend(manifest.palettes.into_iter().map(|(ch, _)| ch));
+        }
+    }
+    shortcuts
+}
+
 /// Opaque fingerprint of plugin paths and metadata for in-process reload checks.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct PluginStamp(u64);

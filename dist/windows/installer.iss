@@ -50,6 +50,8 @@ Source: "{#RedistDir}\vc_redist.x86.exe"; Flags: dontcopy
 [InstallDelete]
 ; Older manual installs started the daemon from a per-user shortcut.
 Type: files; Name: "{userstartup}\Chengyi IME.lnk"
+; Packages now ship lexicon.bin.
+Type: files; Name: "{app}\lexicon.tsv"
 
 [Icons]
 Name: "{commonstartup}\Chengyi IME"; Filename: "{app}\chengyi-ime-daemon.exe"; WorkingDir: "{app}"

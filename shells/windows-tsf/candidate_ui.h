@@ -20,11 +20,10 @@ struct ITfCandidateListUIElement : ITfUIElement {
 };
 #endif
 
-inline constexpr UINT kCandidatePage = 9;
-
 class CandidateElement final : public ITfCandidateListUIElement, private ModuleObject {
 public:
-    void update(ITfDocumentMgr *document, std::vector<std::wstring> items, UINT selected);
+    void update(ITfDocumentMgr *document, std::vector<std::wstring> items, UINT selected,
+                UINT pageSize);
     HRESULT STDMETHODCALLTYPE QueryInterface(REFIID iid, void **out) override;
     ULONG STDMETHODCALLTYPE AddRef() override;
     ULONG STDMETHODCALLTYPE Release() override;
@@ -45,7 +44,10 @@ private:
     std::atomic<ULONG> refs_{1};
     ComPtr<ITfDocumentMgr> document_;
     std::vector<std::wstring> items_;
+    UINT pages() const;
+
     UINT selected_ = 0;
+    UINT pageSize_ = 9;
     BOOL shown_ = FALSE;
 };
 
@@ -54,7 +56,7 @@ public:
     ~CandidateUi();
     void setManager(ITfThreadMgr *manager);
     bool present(ITfContext *context, std::vector<std::wstring> items, UINT selected,
-                 bool allowPopup);
+                 UINT pageSize, bool allowPopup);
     void clear();
 
 private:

@@ -15,10 +15,10 @@ Windows 11 使用 TSF 輸入法。桌面應用程式透過每使用者的本機 
 需要 Visual Studio 2022 或更新版本（C++ 桌面開發與相應架構的 Windows SDK）、CMake 3.21+ 和 Rust stable。語言模型預設使用 CPU，減少顯示驅動及 SDK 依賴。`-Backend Vulkan` 可選用 Vulkan SDK 和 GPU 加速。管理器使用同架構的 Qt 6.5+ MSVC SDK，傳入 `-QtRoot` 時才會編譯且部署 Qt runtime。
 
 ```powershell
-.\dist\windows\build.ps1 -Architecture x64 -QtRoot C:\Qt\6.8.3\msvc2022_64 -Lexicon C:\data\lexicon.tsv -English C:\data\english.txt -Model C:\data\chengyi-di.gguf
+.\dist\windows\build.ps1 -Architecture x64 -QtRoot C:\Qt\6.8.3\msvc2022_64 -Lexicon C:\data\lexicon.bin -English C:\data\english.txt -Model C:\data\chengyi-di.gguf
 ```
 
-可用 `-Bigram` 和 `-Unigram` 啟用詞頻表。省略完整詞庫時使用內建範例資料。模型放在與程式同層的 `models\model.gguf`，下載或自行安裝的模型可存入 `%LOCALAPPDATA%\chengyi-ime\models`。完整資料的來源和格式見 [資料文件](../../docs/data.md)。
+`-Lexicon` 接受 `ime-cli compile-lexicon` 產生的 `lexicon.bin` 或原始 `lexicon.tsv`。每個使用輸入法的程式都會載入詞庫，`lexicon.bin` 的映射頁面可跨程式共用，正式套件請用它。可用 `-Bigram` 和 `-Unigram` 啟用詞頻表。套件一律附上 `data/plugins` 的表情符號與顏文字外掛。省略完整詞庫時使用內建範例資料。模型放在與程式同層的 `models\model.gguf`，下載或自行安裝的模型可存入 `%LOCALAPPDATA%\chengyi-ime\models`。完整資料的來源和格式見 [資料文件](../../docs/data.md)。
 
 x64 套件同時編譯 x86 DLL，供 32 位元應用程式使用。ARM64 套件從 Visual Studio 的 ARM64 Developer Command Prompt 執行 `-Architecture ARM64`，以 Arm64X 轉送 DLL 讓 ARM64 與 x64 模擬應用程式共用一筆註冊。只需原生 ARM64 時可加 `-NativeArm64Only`。x86、x64 和 ARM64 的 TSF 路徑共用同一個原生 daemon。 [Microsoft Arm64X 建置說明](https://learn.microsoft.com/en-us/windows/arm/arm64x-build)
 
@@ -43,6 +43,10 @@ Set-ExecutionPolicy -Scope Process RemoteSigned
 ```
 
 在 Windows 的 **設定 → 時間與語言 → 語言與地區 → 中文（繁體，台灣）→ 語言選項 → 鍵盤** 加入「澄意注音」。重新開啟記事本後按 `Win + Space` 切換。用範例詞庫可以輸入 `su3cl3`，按 `↓` 顯示候選，按 `1` 選字，接著輸入空白與大寫 `OK` 再按 `Enter` 送字。測試時也請確認 `Esc` 取消、切換視窗時候選窗關閉、密碼欄不攔截按鍵，以及停止 daemon 後仍能用唯讀詞庫輸入。
+
+連上背景程序時，`Ctrl+Alt+E` 開啟表情符號、`Ctrl+Alt+K` 開啟顏文字，輸入英文可搜尋。只有已安裝外掛登記的字母會被攔截，其他 `Ctrl+Alt` 快捷鍵與 AltGr 照常交給應用程式。
+
+選字會參考游標前後的文字。終端機、密碼欄與透過 IMM32 相容層輸入的程式不讀取周邊文字。設定檔位於 `%LOCALAPPDATA%\chengyi-ime\config`，可在管理器修改每頁候選數和「參考後方文字」。管理器在 Windows 不提供線上更新，請下載新的安裝檔。
 
 有打包 Qt 管理器時，可從安裝目錄啟動 `chengyi-ime-manager.exe`，調整模型或個人詞庫。背景程序預設會在模型閒置後釋放記憶體，桌面按鍵回應走有逾時的 pipe，預測執行緒的優先級低於打字流程。
 

@@ -12,4 +12,5 @@ crate-type = ["staticlib"]
 ime-client-ffi = { path = "../ime-client-ffi" }
 ime-core.workspace = true
 ime-platform.workspace = true
+ime-plugin.workspace = true
 ime-protocol.workspace = true

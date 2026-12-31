@@ -373,6 +373,7 @@ dependencies = [
  "ime-client-ffi",
  "ime-core",
  "ime-platform",
+ "ime-plugin",
  "ime-protocol",
 ]
 
