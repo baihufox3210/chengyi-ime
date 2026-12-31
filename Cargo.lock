@@ -368,7 +368,7 @@ version = "1.15.3"
 
 [[package]]
 name = "ime-windows-frontend"
-version = "1.15.2"
+version = "1.15.3"
 dependencies = [
  "ime-client-ffi",
  "ime-core",
