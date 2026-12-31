@@ -28,7 +28,7 @@ add_custom_target(chengyi-tsf-rust
 )
 
 add_library(chengyi-tsf SHARED server.cpp text_service.cpp candidate_ui.cpp
-  display_attributes.cpp popup.cpp "${SERVER_EXPORTS}" resources.rc)
+  color_text.cpp display_attributes.cpp popup.cpp "${SERVER_EXPORTS}" resources.rc)
 add_dependencies(chengyi-tsf chengyi-tsf-rust)
 set_target_properties(chengyi-tsf PROPERTIES PREFIX "" OUTPUT_NAME "chengyi-tsf")
 target_compile_definitions(chengyi-tsf PRIVATE UNICODE _UNICODE NOMINMAX _WIN32_WINNT=0x0A00)
@@ -54,7 +54,7 @@ if(BUILD_TESTING)
     target_compile_options(chengyi-tsf-smoke PRIVATE -Wall -Wextra)
     target_link_options(chengyi-tsf-smoke PRIVATE -static)
   endif()
-  add_executable(chengyi-tsf-popup-test tests/popup.cpp popup.cpp display_attributes.cpp)
+  add_executable(chengyi-tsf-popup-test tests/popup.cpp color_text.cpp display_attributes.cpp popup.cpp)
   target_include_directories(chengyi-tsf-popup-test PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
   target_compile_definitions(chengyi-tsf-popup-test PRIVATE UNICODE _UNICODE NOMINMAX _WIN32_WINNT=0x0A00)
   target_link_libraries(chengyi-tsf-popup-test PRIVATE uuid ole32 oleaut32 user32 gdi32 comctl32 dwmapi advapi32)

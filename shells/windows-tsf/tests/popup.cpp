@@ -92,8 +92,8 @@ HWND findPopup(bool notice = false) {
     return search.found;
 }
 
-// Writes what the window shows to a bitmap file.
-void save(HWND window, const wchar_t *path) {
+// Counts the yellow pixels of a window, which only colored emoji have. Saves a bitmap file if there is a path.
+int inspect(HWND window, const wchar_t *path) {
     RECT client{};
     GetClientRect(window, &client);
     UpdateWindow(window);
@@ -106,19 +106,41 @@ void save(HWND window, const wchar_t *path) {
     const auto old = SelectObject(memory, bitmap);
     BitBlt(memory, 0, 0, client.right, client.bottom, dc, 0, 0, SRCCOPY);
     GdiFlush();
+    int yellow = 0;
+    for (LONG i = 0; i < client.right * client.bottom; ++i) {
+        const auto *pixel = static_cast<const BYTE *>(pixels) + i * 4; // Blue, green, red.
+        yellow += pixel[2] > 200 && pixel[1] > 140 && pixel[0] < 120;
+    }
     const DWORD size = static_cast<DWORD>(client.right * client.bottom * 4);
     const DWORD offset = sizeof(BITMAPFILEHEADER) + sizeof(BITMAPINFOHEADER);
     const BITMAPFILEHEADER header{0x4d42, offset + size, 0, 0, offset};
-    HANDLE file = CreateFileW(path, GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
-    DWORD written = 0;
-    WriteFile(file, &header, sizeof(header), &written, nullptr);
-    WriteFile(file, &info.bmiHeader, sizeof(info.bmiHeader), &written, nullptr);
-    WriteFile(file, pixels, size, &written, nullptr);
-    CloseHandle(file);
+    if (path) {
+        HANDLE file = CreateFileW(path, GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+        DWORD written = 0;
+        WriteFile(file, &header, sizeof(header), &written, nullptr);
+        WriteFile(file, &info.bmiHeader, sizeof(info.bmiHeader), &written, nullptr);
+        WriteFile(file, pixels, size, &written, nullptr);
+        CloseHandle(file);
+    }
     SelectObject(memory, old);
     DeleteObject(bitmap);
     DeleteDC(memory);
     ReleaseDC(window, dc);
+    return yellow;
+}
+
+bool hasEmojiFont() {
+    HDC dc = GetDC(nullptr);
+    LOGFONTW font{};
+    font.lfCharSet = DEFAULT_CHARSET;
+    lstrcpynW(font.lfFaceName, L"Segoe UI Emoji", LF_FACESIZE);
+    bool found = false;
+    EnumFontFamiliesExW(dc, &font, [](const LOGFONTW *, const TEXTMETRICW *, DWORD, LPARAM data) {
+        *reinterpret_cast<bool *>(data) = true;
+        return 0;
+    }, reinterpret_cast<LPARAM>(&found), 0);
+    ReleaseDC(nullptr, dc);
+    return found;
 }
 
 // Clicks every spot on a grid and returns the distinct keys, in reading order.
@@ -136,6 +158,16 @@ std::wstring clickAll(std::wstring &log) {
         if (keys.find(key) == std::wstring::npos) keys += key;
     }
     return keys;
+}
+
+bool testEmojiDetection() {
+    for (const auto *text : {L"😀", L"❤️", L"⭐", L"讚👍", L"1️⃣"}) {
+        if (!check(ColorText::wanted(text), "recognize an emoji")) return false;
+    }
+    for (const auto *text : {L"你好", L"𠮷", L"(＾▽＾)♡", L"★", L"→"}) {
+        if (!check(!ColorText::wanted(text), "leave ordinary text to GDI")) return false;
+    }
+    return true;
 }
 
 bool testAttributes() {
@@ -168,16 +200,19 @@ bool testPopups(bool capture) {
 
     CandidatePage words{{L"你好", L"妳好", L"擬好", L"泥"}, 1, 0, 3, false, {}};
     candidates.show(&context, 0, nullptr, words);
-    if (capture) save(findPopup(), L"words.bmp");
+    inspect(findPopup(), capture ? L"words.bmp" : nullptr);
     if (!check(clickAll(log) == L"<>1234", "click every word and both page buttons")) return false;
     words.pages = 1;
     candidates.show(&context, 0, nullptr, words);
     if (!check(clickAll(log) == L"1234", "a single page has no page buttons")) return false;
 
-    CandidatePage symbols{{L"😀", L"😁", L"(｡•̀ᴗ-)✧", L"¯\\_(ツ)_/¯"}, 0, 0, 2, true, L"搜尋／點選符號"};
+    CandidatePage symbols{{L"😀", L"👨‍👩‍👧", L"⭐", L"❤️", L"讚👍", L"(｡•̀ᴗ-)✧", L"¯\\_(ツ)_/¯"}, 0, 0, 2, true,
+                          L"搜尋／點選符號"};
     candidates.show(&context, 0, nullptr, symbols);
-    if (capture) save(findPopup(), L"symbols.bmp");
-    if (!check(clickAll(log) == L"1234<>", "click every symbol and both page buttons")) return false;
+    const int yellow = inspect(findPopup(), capture ? L"symbols.bmp" : nullptr);
+    if (!hasEmojiFont()) std::puts("Skipped the emoji colors: Segoe UI Emoji is not installed.");
+    else if (!check(yellow > 50, "draw emoji in color")) return false;
+    if (!check(clickAll(log) == L"1234567<>", "click every symbol and both page buttons")) return false;
     candidates.show(&context, 0, nullptr, {{}, 0, 0, 0, true, L"搜尋 zz"});
     if (!check(candidates.visible() && clickAll(log).empty(), "an empty search shows its text")) return false;
     candidates.show(&context, 0, nullptr, {});
@@ -197,7 +232,7 @@ bool testPopups(bool capture) {
 
     NoticeWindow notice;
     notice.show(L"組字已滿，請先按 Enter 送出文字或刪除部分內容。這是一段較長的說明，用來確認文字會自動換行。");
-    if (capture) save(findPopup(true), L"notice.bmp");
+    inspect(findPopup(true), capture ? L"notice.bmp" : nullptr);
     if (!check(notice.visible(), "show a notice")) return false;
 
     // Losing the owner takes the popup with it.
@@ -212,7 +247,7 @@ int main(int argc, char **argv) {
     module = GetModuleHandleW(nullptr);
     CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
     // "capture" saves each window as a bitmap in the current directory.
-    const bool passed = testAttributes() && testPopups(argc > 1 && !std::strcmp(argv[1], "capture"));
+    const bool passed = testAttributes() && testEmojiDetection() && testPopups(argc > 1 && !std::strcmp(argv[1], "capture"));
     CoUninitialize();
     return passed ? 0 : 1;
 }

@@ -249,6 +249,20 @@ void CandidateWindow::addPager(int right, int top, int size) {
     hits_.push_back({{right - size, top, right, top + size}, 0, NamedKey::PageDown});
 }
 
+int CandidateWindow::itemWidth(const std::wstring &text) {
+    if (ColorText::wanted(text) && colorText_.prepare(font_)) {
+        if (const auto size = colorText_.measure(text); size.cx) return size.cx;
+    }
+    return measure(font_, text).cx;
+}
+
+void CandidateWindow::drawItem(HDC dc, COLORREF color, const std::wstring &text, const RECT &rect, bool centered) {
+    if (ColorText::wanted(text) && colorText_.prepare(font_) && colorText_.draw(dc, rect, color, text, centered)) {
+        return;
+    }
+    draw(dc, font_, color, text, rect, kSingleLine | DT_END_ELLIPSIS | (centered ? DT_CENTER : 0u));
+}
+
 SIZE CandidateWindow::layout(int maxWidth) {
     const int pad = scale(6);
     const int inset = scale(8);
@@ -268,7 +282,7 @@ SIZE CandidateWindow::layout(int maxWidth) {
         int y = pad;
         for (size_t i = 0; i < page_.items.size(); ++i) {
             const int cell = std::min(maxWidth - 2 * pad,
-                                      std::max<int>(line, measure(font_, page_.items[i]).cx + 2 * inset));
+                                      std::max<int>(line, itemWidth(page_.items[i]) + 2 * inset));
             if (x > pad && x + cell > maxWidth - pad) {
                 x = pad;
                 y += line;
@@ -285,7 +299,7 @@ SIZE CandidateWindow::layout(int maxWidth) {
 
     labelWidth_ = measure(small_, L"9").cx + inset;
     for (const auto &item : page_.items) {
-        width = std::max<int>(width, inset + labelWidth_ + measure(font_, item).cx + inset);
+        width = std::max<int>(width, inset + labelWidth_ + itemWidth(item) + inset);
     }
     width = std::min(width, maxWidth - 2 * pad);
     caption_ = {pad, pad, pad + width, pad + button};
@@ -336,13 +350,13 @@ void CandidateWindow::paint(HDC dc, const Colors &colors) {
             draw(dc, font_, colors.dim, hit.named == NamedKey::PageUp ? L"‹" : L"›", hit.rect,
                  kSingleLine | DT_CENTER);
         } else if (page_.picker) {
-            draw(dc, font_, color, page_.items[i], hit.rect, kSingleLine | DT_CENTER | DT_END_ELLIPSIS);
+            drawItem(dc, color, page_.items[i], hit.rect, true);
         } else {
             RECT text = hit.rect;
             text.left += scale(8);
             draw(dc, small_, selected ? colors.accent : colors.dim, std::to_wstring(i + 1), text, kSingleLine);
             text.left += labelWidth_;
-            draw(dc, font_, color, page_.items[i], text, kSingleLine | DT_END_ELLIPSIS);
+            drawItem(dc, color, page_.items[i], text, false);
         }
     }
 }

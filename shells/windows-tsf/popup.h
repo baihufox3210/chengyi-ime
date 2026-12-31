@@ -1,5 +1,6 @@
 #pragma once
 
+#include "color_text.h"
 #include "frontend.h"
 #include "tsf.h"
 
@@ -80,6 +81,8 @@ private:
     };
 
     SIZE layout(int maxWidth);
+    int itemWidth(const std::wstring &text);
+    void drawItem(HDC dc, COLORREF color, const std::wstring &text, const RECT &rect, bool centered);
     void addPager(int right, int top, int size);
     int hitAt(POINT point) const;
     void paint(HDC dc, const Colors &colors) override;
@@ -88,6 +91,7 @@ private:
 
     Select select_;
     CandidatePage page_;
+    ColorText colorText_;
     std::vector<Hit> hits_; // The items, then the previous and next page buttons.
     RECT caption_{};
     int labelWidth_ = 0;
