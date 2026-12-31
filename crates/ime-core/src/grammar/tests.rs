@@ -221,6 +221,35 @@ fn exclusions_use_the_immediately_preceding_committed_text() {
     }
 }
 
+#[test]
+fn fractions_need_a_number_before_them() {
+    let words = "\
+分之\tㄈㄣ ㄓ\t900
+分支\tㄈㄣ ㄓ\t100
+分\tㄈㄣ\t900
+之\tㄓ\t900
+三\tㄙㄢ\t900
+得\tㄉㄜˊ\t900
+刪除\tㄕㄢ ㄔㄨˊ\t900
+後\tㄏㄡˋ\t900
+";
+    let lex = MemLexicon::from_tsv(words).unwrap();
+    let mut decoder = Decoder::new(DecodeConfig::default());
+    for (lead, reading, expected) in [
+        ("", "ㄕㄢ ㄔㄨˊ ㄈㄣ ㄓ", "刪除分支"),
+        ("刪除", "ㄈㄣ ㄓ", "分支"),
+        ("", "ㄙㄢ ㄈㄣ ㄓ ㄙㄢ", "三分之三"),
+        ("三", "ㄈㄣ ㄓ", "分之"),
+        ("3", "ㄈㄣ ㄓ", "分之"),
+        ("120", "ㄈㄣ ㄓ ㄙㄢ", "分之三"),
+        ("v3，", "ㄈㄣ ㄓ", "分支"),
+        ("", "ㄉㄜˊ ㄈㄣ ㄓ ㄏㄡˋ", "得分之後"),
+    ] {
+        let shown = at_cursor(&mut decoder, &lex, lead, reading, "", &[]);
+        assert_eq!(shown, expected, "{lead} {reading}");
+    }
+}
+
 fn at_cursor(
     decoder: &mut Decoder,
     lex: &dyn Lexicon,

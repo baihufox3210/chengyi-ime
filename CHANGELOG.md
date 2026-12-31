@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Write 分支 instead of 分之 unless a number comes before it, as in 目前分支 and 切換分支時. Fractions such as 三分之一 still work, including after digits you have already typed.
+- Stop counting pieces of longer words, such as 責人 from 負責人, as frequent words of their own.
 - Type digits and arithmetic symbols with the numeric keypad instead of Zhuyin, on both Linux and Windows. While you are composing they join the text as they are. The digits above the letters still type Zhuyin, and both choose candidates in an open list.
 - With Num Lock off on Linux, the keypad's arrow, Home, End, Page Up, Page Down and Delete keys work in the composition and the candidate list.
 - On Windows, disconnect programs from the input method's background process once they are idle and no longer in front. Typing in many programs could use up its connections, leaving newly opened ones without the language model, history or settings.

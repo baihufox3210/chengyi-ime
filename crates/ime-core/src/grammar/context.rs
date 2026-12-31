@@ -24,6 +24,13 @@ impl Grammar {
         if set.is_empty() {
             return true;
         }
+        // Committed digits end the Han text, but a rule may name the last one.
+        if text.ends_with(|c: char| c.is_ascii_digit()) {
+            return self
+                .ids
+                .get(&text[text.len() - 1..])
+                .is_some_and(|id| set.contains(id));
+        }
         let mut end = text.len();
         for _ in 0..=gap {
             let chars = text[..end]
