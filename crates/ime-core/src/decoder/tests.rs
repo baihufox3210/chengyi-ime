@@ -1026,3 +1026,28 @@ fn sparse_suffix_can_preserve_an_intact_stem() {
     }
     assert_eq!(texts(&decode(&input, &lex(&rows))), ["芝步", "基"]);
 }
+
+#[test]
+fn directional_context_uses_verb_evidence_across_commits_and_respects_locks() {
+    let base = lex("跑來\tㄆㄠˇ ㄌㄞˊ\t500\n奏\tㄗㄡˋ\t100\n揍\tㄗㄡˋ\t20\n");
+    let rows = zh_run(&["ㄆㄠˇ", "ㄌㄞˊ", "ㄗㄡˋ"]);
+    let one = zh_run(&["ㄗㄡˋ"]);
+    let mut pairs = HashMap::from([(("不要".into(), "揍".into()), 4.0)]);
+    let weak = base.with_bigrams(pairs.clone());
+    assert_eq!(texts(&decode(&rows, &weak)), ["跑來", "奏"]);
+    pairs.insert(("揍".into(), "了".into()), 3.0);
+    pairs.insert(("揍".into(), "他".into()), 3.0);
+    let strong = base.with_bigrams(pairs);
+    assert_eq!(texts(&decode(&rows, &strong)), ["跑來", "揍"]);
+    assert_eq!(texts(&decode(&one, &strong)), ["奏"]);
+    let mut decoder = Decoder::default();
+    decoder.set_lead("他跑來");
+    assert_eq!(texts(&decoder.decode(&one, &strong, &[])), ["揍"]);
+    let locks = [Lock {
+        raw: 0..1,
+        text: "奏".into(),
+    }];
+    assert_eq!(texts(&decoder.decode(&one, &strong, &locks)), ["奏"]);
+    decoder.set_lead("他跑來，");
+    assert_eq!(texts(&decoder.decode(&one, &strong, &[])), ["奏"]);
+}

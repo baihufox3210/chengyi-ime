@@ -2,6 +2,7 @@ mod candidates;
 mod nbest;
 use nbest::NbestCache;
 
+mod action;
 mod boundary;
 mod compound;
 pub(crate) use compound::{Join, compound_join};
