@@ -9,6 +9,9 @@
 
 #include "adminchannel.h"
 #include "inputsettings.h"
+#ifdef Q_OS_WIN
+#include "releaseupdate.h"
+#endif
 #include <functional>
 
 class Backend : public QObject {
@@ -44,7 +47,6 @@ class Backend : public QObject {
     Q_PROPERTY(bool reloadPending READ reloadPending NOTIFY updateChanged)
     Q_PROPERTY(bool checkingUpdate READ checkingUpdate NOTIFY updateChanged)
     Q_PROPERTY(QString availableVersion READ availableVersion NOTIFY updateChanged)
-    Q_PROPERTY(bool updatesSupported READ updatesSupported CONSTANT)
     Q_PROPERTY(bool updating READ updating NOTIFY updateChanged)
     Q_PROPERTY(QString updateStatus READ updateStatus NOTIFY updateChanged)
     Q_PROPERTY(bool history READ history NOTIFY inputSettingsChanged)
@@ -77,15 +79,15 @@ public:
     int maxPageSize() const { return InputSettings::maxPageSize; }
     bool history() const { return inputSettings_.history; }
 
-    // The update script installs the Arch package. Windows uses the installer instead.
+    // The update script installs the Arch package. Windows runs the release's installer.
 #ifdef Q_OS_WIN
-    static constexpr bool updatesSupported() { return false; }
+    bool updating() const { return release_.installing(); }
+    bool checkingUpdate() const { return release_.checking(); }
 #else
-    static constexpr bool updatesSupported() { return true; }
-#endif
     bool updating() const { return updater_.state() != QProcess::NotRunning; }
-    QString updateStatus() const { return updateStatus_; }
     bool checkingUpdate() const { return updateCheck_.state() != QProcess::NotRunning; }
+#endif
+    QString updateStatus() const { return updateStatus_; }
     QString availableVersion() const { return availableVersion_; }
     QString installedVersion() const { return installedVersion_; }
     QDateTime lastUpdateCheck() const { return lastUpdateCheck_; }
@@ -122,8 +124,12 @@ signals:
 private:
     void updateWords(std::function<int(ImeClient *)> operation, std::function<void()> onSuccess);
 
+#ifdef Q_OS_WIN
+    ReleaseUpdate release_;
+#else
     QProcess updater_;
     QProcess updateCheck_;
+#endif
     QString availableVersion_;
     QString installedVersion_;
     QDateTime lastUpdateCheck_;

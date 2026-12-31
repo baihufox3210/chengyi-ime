@@ -20,7 +20,7 @@ ColumnLayout {
         if (root.backend.updating || root.backend.reloadPending) return root.backend.updateStatus
         if (root.backend.updateCheckError.length > 0) return root.backend.updateCheckError
         if (root.backend.updateStatus.length > 0) return root.backend.updateStatus
-        if (root.backend.updatesSupported && !root.hasUpdate && !root.backend.checkingUpdate && root.backend.installedVersion.length > 0)
+        if (!root.hasUpdate && !root.backend.checkingUpdate && root.backend.installedVersion.length > 0)
             return "已是最新版本。"
         return ""
     }
@@ -46,7 +46,6 @@ ColumnLayout {
             visible: root.backend.installedVersion.length === 0
         }
         Btn {
-            visible: root.backend.updatesSupported
             text: root.backend.checkingUpdate ? "正在檢查…" : "檢查更新"
             implicitHeight: 26
             enabled: !root.backend.updating && !root.backend.busy && !root.backend.checkingUpdate

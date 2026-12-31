@@ -1,6 +1,9 @@
 cmake_minimum_required(VERSION 3.21)
 set(CMAKE_EXPORT_COMPILE_COMMANDS ON CACHE BOOL "Export compilation commands for clangd")
 project(chengyi-ime-manager LANGUAGES CXX)
+if(WIN32)
+  enable_language(RC)
+endif()
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -45,7 +48,12 @@ add_custom_target(ime_client_ffi_manager ALL
 
 qt_add_executable(chengyi-ime-manager src/main.cpp src/backend.cpp src/backend.h src/session.cpp src/session.h
   src/models.cpp src/models.h src/modeldownloadtask.cpp src/modeldownloadtask.h src/inputsettings.cpp)
-qt_add_resources(chengyi-ime-manager "updater" PREFIX "/" FILES update.sh)
+if(WIN32)
+  target_sources(chengyi-ime-manager PRIVATE src/releaseupdate.cpp src/releaseupdate.h
+    "${REPO_ROOT}/shells/windows-tsf/resources.rc")
+else()
+  qt_add_resources(chengyi-ime-manager "updater" PREFIX "/" FILES update.sh)
+endif()
 set(CHENGYI_ICON "${REPO_ROOT}/shells/fcitx5/icons/hicolor/scalable/apps/chengyi-ime.svg")
 set_source_files_properties("${CHENGYI_ICON}" PROPERTIES QT_RESOURCE_ALIAS "chengyi-ime.svg")
 qt_add_resources(chengyi-ime-manager "brand" PREFIX "/brand" FILES "${CHENGYI_ICON}")
@@ -146,4 +154,8 @@ if(BUILD_TESTING)
   target_include_directories(test-modeldownloadtask PRIVATE src "${REPO_ROOT}/shells/fcitx5/src")
   target_link_libraries(test-modeldownloadtask PRIVATE Qt6::Core Qt6::Network "${FFI_LIB}" ${FFI_SYSTEM_LIBRARIES})
   add_test(NAME modeldownloadtask COMMAND test-modeldownloadtask)
+  add_executable(test-releaseupdate tests/releaseupdate.cpp src/releaseupdate.cpp src/releaseupdate.h)
+  target_include_directories(test-releaseupdate PRIVATE src)
+  target_link_libraries(test-releaseupdate PRIVATE Qt6::Core Qt6::Network)
+  add_test(NAME releaseupdate COMMAND test-releaseupdate)
 endif()

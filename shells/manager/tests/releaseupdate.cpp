@@ -1,0 +1,95 @@
+#include "releaseupdate.h"
+
+#include <QCoreApplication>
+#include <QCryptographicHash>
+#include <QEventLoop>
+#include <QFile>
+#include <QTcpServer>
+#include <QTcpSocket>
+#include <QTimer>
+
+struct Outcome {
+    bool done = false;
+    QString tag;
+    QString error;
+    QString failure;
+    QStringList paths;
+    QStringList messages;
+};
+
+// Serves a release page the way GitHub does. `installer` stands in for the setup program.
+static Outcome run(bool install, const QString &installed, const QString &latest, const QByteArray &sums,
+                   const QByteArray &installer) {
+    Outcome out;
+    QTcpServer server;
+    if (!server.listen(QHostAddress::LocalHost)) return out;
+    const auto base = QStringLiteral("http://127.0.0.1:%1/releases").arg(server.serverPort());
+    ReleaseUpdate update(QUrl(base), installed);
+    QEventLoop loop;
+    QObject::connect(&server, &QTcpServer::newConnection, &loop, [&] {
+        auto *socket = server.nextPendingConnection();
+        QObject::connect(socket, &QTcpSocket::readyRead, &loop, [&, socket] {
+            if (!socket->peek(socket->bytesAvailable()).contains("\r\n\r\n")) return;
+            const auto path = QString::fromLatin1(socket->readAll().split(' ').value(1));
+            out.paths.append(path);
+            if (path == u"/releases/latest") {
+                socket->write("HTTP/1.1 302 Found\r\nLocation: " + (base + "/tag/" + latest).toLatin1() +
+                              "\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+            } else {
+                const auto body = path.endsWith(u"SHA256SUMS") ? sums : installer;
+                socket->write("HTTP/1.1 200 OK\r\nContent-Length: " + QByteArray::number(body.size()) +
+                              "\r\nConnection: close\r\n\r\n" + body);
+            }
+            socket->disconnectFromHost();
+        });
+    });
+    QObject::connect(&update, &ReleaseUpdate::checked, &loop, [&](const QString &tag, const QString &error) {
+        out.tag = tag;
+        out.error = error;
+    });
+    QObject::connect(&update, &ReleaseUpdate::installFailed, &loop, [&](const QString &message) { out.failure = message; });
+    QObject::connect(&update, &ReleaseUpdate::status, &loop, [&](const QString &message) { out.messages.append(message); });
+    QObject::connect(&update, &ReleaseUpdate::stateChanged, &loop, [&] {
+        if (update.checking() || update.installing()) return;
+        out.done = true;
+        QTimer::singleShot(0, &loop, &QEventLoop::quit);
+    });
+    QTimer::singleShot(6000, &loop, &QEventLoop::quit);
+    if (install) update.install();
+    else update.check();
+    if (!out.done) loop.exec();
+    return out;
+}
+
+int main(int argc, char **argv) {
+    QCoreApplication app(argc, argv);
+    const auto name = ReleaseUpdate::installerName().toLatin1();
+    const QByteArray program = "not a program";
+    const auto digest = QCryptographicHash::hash(program, QCryptographicHash::Sha256).toHex();
+    const QByteArray other = QByteArray(64, 'a') + "  chengyi-ime-x86_64.pkg.tar.zst\n";
+    const QByteArray sums = other + digest + "  " + name + "\n";
+
+    auto out = run(false, "1.15.2", "v1.16.0", sums, program);
+    if (!out.done || out.tag != "v1.16.0" || !out.error.isEmpty()) return 1;
+    // Versions compare by number, and a preview newer than the release stays.
+    out = run(false, "1.9.0", "v1.10.0", sums, program);
+    if (out.tag != "v1.10.0") return 2;
+    out = run(false, "1.16.0", "v1.16.0", sums, program);
+    if (!out.done || !out.tag.isEmpty() || !out.error.isEmpty() || out.paths.size() != 1) return 3;
+    out = run(false, "1.17.0", "v1.16.0", sums, program);
+    if (!out.tag.isEmpty() || !out.error.isEmpty()) return 4;
+    // A release without a Windows installer must not be offered.
+    out = run(false, "1.15.2", "v1.16.0", other, program);
+    if (!out.tag.isEmpty() || out.error.isEmpty()) return 5;
+    out = run(false, "1.15.2", "windows-v1.16.0", sums, program);
+    if (!out.tag.isEmpty() || out.error.isEmpty()) return 6;
+
+    out = run(true, "1.15.2", "v1.16.0", other + QByteArray(64, 'b') + "  " + name + "\n", program);
+    if (!out.done || !out.failure.contains(QStringLiteral("校驗失敗"))) return 7;
+    // The verified file is started, and this one cannot run.
+    out = run(true, "1.15.2", "v1.16.0", sums, program);
+    if (!out.done || out.failure.isEmpty() || out.failure.contains(QStringLiteral("校驗")) ||
+        !out.messages.last().contains(QStringLiteral("即將安裝")) ||
+        out.paths.last() != QStringLiteral("/releases/download/v1.16.0/") + QString::fromLatin1(name)) return 8;
+    return 0;
+}
