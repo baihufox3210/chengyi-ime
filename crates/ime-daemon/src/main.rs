@@ -258,7 +258,7 @@ struct PageIdle {
 impl PageIdle {
     fn new(delay: Duration, files: Vec<std::sync::Weak<MappedFile>>) -> Option<Self> {
         // V1 lexicons and TSV imports may have dropped the original mapping.
-        if !cfg!(target_os = "linux")
+        if !cfg!(any(target_os = "linux", windows))
             || delay.is_zero()
             || files.iter().all(|f| f.strong_count() == 0)
         {
@@ -707,6 +707,11 @@ fn run(args: Args) -> io::Result<()> {
         log!("未啟用行程保護（core dump / ptrace）");
     } else if let Err(e) = harden_process() {
         log!("啟用行程保護失敗：{e}");
+    }
+
+    #[cfg(windows)]
+    if let Err(e) = ime_platform::disable_power_throttling() {
+        log!("無法停用省電限速：{e}");
     }
 
     let (english_src, sample_english) =

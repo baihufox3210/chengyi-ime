@@ -1385,7 +1385,7 @@ fn page_timer_skips_disabled_and_unused_mappings() {
     assert!(PageIdle::new(Duration::ZERO, vec![weak.clone()]).is_none());
     assert_eq!(
         PageIdle::new(Duration::from_secs(1), vec![weak.clone()]).is_some(),
-        cfg!(target_os = "linux")
+        cfg!(any(target_os = "linux", windows))
     );
     drop(file);
     assert!(PageIdle::new(Duration::from_secs(1), vec![weak]).is_none());

@@ -139,7 +139,7 @@ pub mod mapped {
             Ok(MappedFile { ptr, len })
         }
 
-        /// Drop page-table entries after a sequential validation pass. Linux
+        /// Drop page-table entries after a sequential validation pass. The system
         /// can fault the read-only mapping back in from its file cache.
         pub fn release_pages(&self) {
             #[cfg(target_os = "linux")]
@@ -147,6 +147,15 @@ pub mod mapped {
                 // SAFETY: the entire mapping is live, page aligned and read-only.
                 // Failure only leaves the pages resident.
                 unsafe { libc::madvise(self.ptr, self.len, libc::MADV_DONTNEED) };
+            }
+            #[cfg(windows)]
+            if self.len != 0 {
+                // Unlocking pages that were never locked takes them out of the working set
+                // and then reports ERROR_NOT_LOCKED.
+                // SAFETY: the entire mapping is live and read-only.
+                unsafe {
+                    windows_sys::Win32::System::Memory::VirtualUnlock(self.ptr, self.len);
+                }
             }
         }
 
@@ -487,6 +496,13 @@ pub mod transport {
 pub const KEY_LEN: usize = 32;
 
 pub type Key = Zeroizing<[u8; KEY_LEN]>;
+
+/// Asks for full speed even without a window. Windows runs such processes on slow cores or at
+/// low clock speeds to save power, which would delay every key.
+#[cfg(windows)]
+pub fn disable_power_throttling() -> io::Result<()> {
+    windows::disable_power_throttling()
+}
 
 pub fn harden_process() -> io::Result<()> {
     #[cfg(unix)]

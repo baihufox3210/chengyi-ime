@@ -33,7 +33,9 @@ use windows_sys::Win32::System::Pipes::{
     PIPE_TYPE_BYTE, PIPE_UNLIMITED_INSTANCES, PeekNamedPipe, WaitNamedPipeW,
 };
 use windows_sys::Win32::System::Threading::{
-    CreateEventW, CreateMutexW, GetCurrentProcess, INFINITE, OpenProcessToken, ResetEvent,
+    CreateEventW, CreateMutexW, GetCurrentProcess, INFINITE, OpenProcessToken,
+    PROCESS_POWER_THROTTLING_CURRENT_VERSION, PROCESS_POWER_THROTTLING_EXECUTION_SPEED,
+    PROCESS_POWER_THROTTLING_STATE, ProcessPowerThrottling, ResetEvent, SetProcessInformation,
     WaitForSingleObject,
 };
 
@@ -513,6 +515,23 @@ pub(super) fn harden_process() -> io::Result<()> {
     })
 }
 
+pub(super) fn disable_power_throttling() -> io::Result<()> {
+    // Naming the policy without turning it on opts out of the automatic one.
+    let state = PROCESS_POWER_THROTTLING_STATE {
+        Version: PROCESS_POWER_THROTTLING_CURRENT_VERSION,
+        ControlMask: PROCESS_POWER_THROTTLING_EXECUTION_SPEED,
+        StateMask: 0,
+    };
+    success(unsafe {
+        SetProcessInformation(
+            GetCurrentProcess(),
+            ProcessPowerThrottling,
+            (&raw const state).cast(),
+            std::mem::size_of_val(&state) as u32,
+        )
+    })
+}
+
 pub(super) fn protect_key(input: &[u8], decrypt: bool) -> io::Result<zeroize::Zeroizing<Vec<u8>>> {
     use windows_sys::Win32::Security::Cryptography::{
         CRYPT_INTEGER_BLOB, CRYPTPROTECT_UI_FORBIDDEN, CryptProtectData, CryptUnprotectData,
@@ -590,6 +609,51 @@ mod tests {
             client.read(&mut reply).unwrap_err().kind(),
             io::ErrorKind::WouldBlock
         );
+    }
+
+    #[test]
+    fn released_pages_leave_the_working_set_and_read_back() {
+        use windows_sys::Win32::System::ProcessStatus::{
+            PSAPI_WORKING_SET_EX_INFORMATION, QueryWorkingSetEx,
+        };
+        let path = std::env::temp_dir().join(format!("chengyi-pages-{}", std::process::id()));
+        std::fs::write(&path, vec![7; 1 << 20]).unwrap();
+        let file = crate::mapped::MappedFile::open(&path).unwrap();
+        let bytes: &[u8] = file.as_ref();
+        let resident = || {
+            let mut pages: Vec<_> = bytes
+                .chunks(4096)
+                .map(|page| PSAPI_WORKING_SET_EX_INFORMATION {
+                    VirtualAddress: page.as_ptr().cast_mut().cast(),
+                    ..Default::default()
+                })
+                .collect();
+            success(unsafe {
+                QueryWorkingSetEx(
+                    GetCurrentProcess(),
+                    pages.as_mut_ptr().cast(),
+                    std::mem::size_of_val(pages.as_slice()) as u32,
+                )
+            })
+            .unwrap();
+            // The lowest bit of the attributes says whether the page is resident.
+            let valid = |page: &&PSAPI_WORKING_SET_EX_INFORMATION| unsafe {
+                page.VirtualAttributes.Flags & 1 != 0
+            };
+            pages.iter().filter(valid).count()
+        };
+        assert!(bytes.iter().all(|&b| b == 7));
+        assert_eq!(resident(), 256);
+        file.release_pages();
+        assert_eq!(resident(), 0);
+        assert!(bytes.iter().all(|&b| b == 7));
+        drop(file);
+        std::fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn power_throttling_can_be_turned_off() {
+        disable_power_throttling().unwrap();
     }
 
     #[test]
