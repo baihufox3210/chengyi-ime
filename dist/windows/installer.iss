@@ -51,6 +51,8 @@ SolidCompression=yes
 CloseApplications=no
 
 [Files]
+; Needed before the installation, so keep it where it is quick to extract.
+Source: "users.ps1"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#StageDir}\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs restartreplace uninsrestartdelete
 Source: "keyboard.ps1"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\..\shells\windows-tsf\chengyi.ico"; DestDir: "{app}"; Flags: ignoreversion
@@ -212,8 +214,26 @@ begin
   Result := '-NoProfile -ExecutionPolicy Bypass -File "' + ExpandConstant('{app}\keyboard.ps1') + '" -Action ' + Action;
 end;
 
+{ Handles everyone who is signed in. ExecAsOriginalUser only covers whoever opened the installer. }
+procedure RunForUsers(const Dir, Params: String);
+var
+  Code: Integer;
+begin
+  Code := RunHidden(ExpandConstant('{sys}\WindowsPowerShell\v1.0\powershell.exe'),
+                    '-NoProfile -ExecutionPolicy Bypass -File "' + Dir + '\users.ps1" ' + Params);
+  if Code <> 0 then
+    Log('users.ps1 ' + Params + ' failed with code ' + IntToStr(Code) + '.');
+end;
+
+function DaemonUsers: String;
+begin
+  Result := ExpandConstant('{tmp}\daemon-users.txt');
+end;
+
 function PrepareToInstall(var NeedsRestart: Boolean): String;
 begin
+  ExtractTemporaryFile('users.ps1');
+  RunForUsers(ExpandConstant('{tmp}'), '-Action SaveDaemonUsers -List "' + DaemonUsers + '"');
   StopProcesses;
   Result := '';
 end;
@@ -246,6 +266,9 @@ begin
   { The manager's update button closes the manager and expects it back. }
   if ExpandConstant('{param:RELAUNCH|0}') = '1' then
     ExecAsOriginalUser(ExpandConstant('{app}\chengyi-ime-manager.exe'), '', ExpandConstant('{app}'), SW_SHOWNORMAL, ewNoWait, Code);
+  { StopProcesses also closed the daemons of other people. }
+  if FileExists(DaemonUsers) then
+    RunForUsers(ExpandConstant('{app}'), '-Action StartDaemons -List "' + DaemonUsers + '"');
 end;
 
 procedure CurStepChanged(CurStep: TSetupStep);
