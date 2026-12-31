@@ -66,6 +66,13 @@ try {
         } until (($model -and $window) -or [DateTime]::UtcNow -ge $deadline)
         if (!$model) { throw 'The installed daemon did not load the bundled model.' }
         if (!$window) { throw 'The installed manager did not open a window.' }
+        $started[0].Refresh()
+        $backend = $started[0].Modules.ModuleName | Where-Object { $_ -like 'ggml-cpu-*.dll' }
+        # Every CI machine has AVX2. Without it the model takes about ten times as long.
+        if (!$backend -or $backend -match 'x64|sse42|sandybridge') {
+            throw "The daemon runs the model with the CPU backend '$backend'."
+        }
+        Write-Host "The model runs on $backend."
         Write-Host 'Loaded the bundled model and opened the manager.'
     }
 

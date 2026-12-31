@@ -109,6 +109,30 @@ begin
     Log('Could not move ' + Path + ' aside.');
 end;
 
+{ Also takes away the backends that the new version no longer has. }
+procedure MoveMatchesAside(const Dir, Pattern: String);
+var
+  Found: TFindRec;
+  Names: TStringList;
+  I: Integer;
+begin
+  Names := TStringList.Create;
+  try
+    if FindFirst(Dir + '\' + Pattern, Found) then
+      try
+        repeat
+          Names.Add(Found.Name);
+        until not FindNext(Found);
+      finally
+        FindClose(Found);
+      end;
+    for I := 0 to Names.Count - 1 do
+      MoveFileAside(Dir + '\' + Names[I]);
+  finally
+    Names.Free;
+  end;
+end;
+
 procedure RemoveAsideFiles(const Dir: String);
 var
   Found: TFindRec;
@@ -137,6 +161,8 @@ begin
   MoveFileAside(ExpandConstant('{app}\bigram.bin'));
   MoveFileAside(ExpandConstant('{app}\models\model.gguf'));
   MoveFileAside(ExpandConstant('{app}\chengyi-ime-daemon.exe'));
+  MoveMatchesAside(ExpandConstant('{app}'), 'llama*.dll');
+  MoveMatchesAside(ExpandConstant('{app}'), 'ggml*.dll');
   MoveFileAside(ExpandConstant('{app}\chengyi-ime-manager.exe'));
 end;
 

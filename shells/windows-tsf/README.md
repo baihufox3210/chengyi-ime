@@ -12,13 +12,13 @@ Windows 11 使用 TSF 輸入法。桌面應用程式透過每使用者的本機 
 
 ## 建置套件
 
-需要 Visual Studio 2022 或更新版本（C++ 桌面開發與相應架構的 Windows SDK）、CMake 3.21+ 和 Rust stable。語言模型預設使用 CPU，減少顯示驅動及 SDK 依賴。`-Backend Vulkan` 可選用 Vulkan SDK 和 GPU 加速。管理器使用同架構的 Qt 6.5+ MSVC SDK，傳入 `-QtRoot` 時才會編譯且部署 Qt runtime。
+需要 Visual Studio 2022 或更新版本（C++ 桌面開發與相應架構的 Windows SDK）、CMake 3.21+ 和 Rust stable。語言模型預設使用 CPU，減少顯示驅動及 SDK 依賴。x64 套件附有多個 `ggml-cpu-*.dll`，daemon 啟動模型時依處理器選用 AVX2、AVX-512 等版本，舊處理器也能執行。`-Backend Vulkan` 可選用 Vulkan SDK 和 GPU 加速。管理器使用同架構的 Qt 6.5+ MSVC SDK，傳入 `-QtRoot` 時才會編譯且部署 Qt runtime。
 
 ```powershell
 .\dist\windows\build.ps1 -Architecture x64 -QtRoot C:\Qt\6.8.3\msvc2022_64 -Lexicon C:\data\lexicon.bin -English C:\data\english.txt -Model C:\data\chengyi-di.gguf
 ```
 
-`-Lexicon` 接受 `ime-cli compile-lexicon` 產生的 `lexicon.bin` 或原始 `lexicon.tsv`。每個使用輸入法的程式都會載入詞庫，`lexicon.bin` 的映射頁面可跨程式共用，正式套件請用它。可用 `-Bigram` 和 `-Unigram` 啟用詞頻表。套件一律附上 `data/plugins` 的表情符號與顏文字外掛。省略完整詞庫時使用內建範例資料。模型放在與程式同層的 `models\model.gguf`，下載或自行安裝的模型可存入 `%LOCALAPPDATA%\chengyi-ime\models`。完整資料的來源和格式見 [資料文件](../../docs/data.md)。
+`-Lexicon` 接受 `ime-cli compile-lexicon` 產生的 `lexicon.bin` 或原始 `lexicon.tsv`。使用輸入法的程式只在連不到 daemon 時載入詞庫。`lexicon.bin` 的映射頁面可跨程式共用，正式套件請用它。可用 `-Bigram` 和 `-Unigram` 啟用詞頻表。套件一律附上 `data/plugins` 的表情符號與顏文字外掛。省略完整詞庫時使用內建範例資料。模型放在與程式同層的 `models\model.gguf`，下載或自行安裝的模型可存入 `%LOCALAPPDATA%\chengyi-ime\models`。完整資料的來源和格式見 [資料文件](../../docs/data.md)。
 
 x64 套件同時編譯 x86 DLL，供 32 位元應用程式使用。ARM64 套件從 Visual Studio 的 ARM64 Developer Command Prompt 執行 `-Architecture ARM64`，以 Arm64X 轉送 DLL 讓 ARM64 與 x64 模擬應用程式共用一筆註冊。只需原生 ARM64 時可加 `-NativeArm64Only`。x86、x64 和 ARM64 的 TSF 路徑共用同一個原生 daemon。 [Microsoft Arm64X 建置說明](https://learn.microsoft.com/en-us/windows/arm/arm64x-build)
 

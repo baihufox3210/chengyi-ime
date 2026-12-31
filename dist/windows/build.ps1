@@ -73,7 +73,18 @@ try {
     Build-Tsf Win32 i686-pc-windows-msvc "$stage/x86/chengyi-tsf.dll"
 
     $env:CARGO_TARGET_DIR = Join-Path $buildRoot 'cargo'
-    Invoke-Native cargo @('build', '--locked', '--release', '-p', 'ime-daemon', '--target', $rustTarget, '--features', $feature)
+    $messages = Invoke-Native cargo @('build', '--locked', '--release', '-p', 'ime-daemon', '--target', $rustTarget,
+        '--features', $feature, '--message-format', 'json-render-diagnostics')
+    if ($Architecture -eq 'x64') {
+        # llama.cpp comes as DLLs here, with one CPU backend for each instruction set.
+        $llama = $messages | ForEach-Object { $_ | ConvertFrom-Json } |
+            Where-Object { $_.reason -eq 'build-script-executed' -and $_.package_id -match 'llama-cpp-sys-2' }
+        if (!$llama) { throw 'Could not find the llama.cpp build.' }
+        Copy-Item -Path "$($llama.out_dir)/bin/*.dll", "$($llama.out_dir)/backends/*.dll" -Destination $stage
+        foreach ($name in @('ggml-cpu-x64.dll', 'ggml-cpu-haswell.dll')) {
+            if (!(Test-Path -LiteralPath "$stage/$name")) { throw "The llama.cpp build did not produce $name." }
+        }
+    }
     Copy-Item -LiteralPath "$env:CARGO_TARGET_DIR/$rustTarget/release/chengyi-ime-daemon.exe" -Destination $stage
 
     if ($QtRoot) {
@@ -104,6 +115,7 @@ try {
         $binaries = @("$stage/chengyi-tsf.dll", "$stage/x86/chengyi-tsf.dll", "$stage/chengyi-ime-daemon.exe")
         if ($arm64x) { $binaries += "$stage/chengyi-tsf-arm64.dll", "$stage/chengyi-tsf-x64.dll" }
         if ($QtRoot) { $binaries += "$stage/chengyi-ime-manager.exe" }
+        $binaries += Get-ChildItem -Path "$stage/ggml*.dll", "$stage/llama*.dll" | ForEach-Object FullName
         foreach ($binary in $binaries) {
             Invoke-Native signtool @('sign', '/sha1', $SigningThumbprint, '/fd', 'SHA256',
                 '/tr', $TimestampUrl, '/td', 'SHA256', $binary)

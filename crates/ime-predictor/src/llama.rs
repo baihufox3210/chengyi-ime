@@ -60,6 +60,16 @@ fn backend() -> Result<&'static LlamaBackend, LoadError> {
     static BACKEND: OnceLock<Result<LlamaBackend, String>> = OnceLock::new();
     BACKEND
         .get_or_init(|| {
+            // The CPU backends are DLLs next to the program. Never search other folders.
+            #[cfg(all(target_env = "msvc", target_arch = "x86_64"))]
+            if let Some(dir) = std::env::current_exe()
+                .ok()
+                .as_deref()
+                .and_then(std::path::Path::parent)
+                .filter(|dir| dir.to_str().is_some())
+            {
+                llama_cpp_2::llama_backend::load_backends_from_path(dir);
+            }
             let mut b = LlamaBackend::init().map_err(|e| e.to_string())?;
             if std::env::var_os("IME_LLAMA_LOG").is_none() {
                 b.void_logs();
