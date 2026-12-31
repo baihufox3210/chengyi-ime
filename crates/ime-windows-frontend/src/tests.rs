@@ -5,16 +5,15 @@ use std::io::{Read, Write};
 use std::thread::{self, JoinHandle};
 
 fn frontend() -> Frontend {
-    Frontend::new(&Dictionaries {
+    Frontend::new(Arc::new(Dictionaries {
         dirs: vec![],
-        zh: Arc::new(MemLexicon::from_tsv(SAMPLE_ZH).unwrap()),
-        en: Arc::new(EnglishLexicon::from_list(SAMPLE_EN).unwrap()),
-    })
+        words: OnceLock::new(),
+    }))
 }
 
 fn dispatch(frontend: &mut Frontend, key: KeyEvent) -> bool {
-    let predicted = frontend.engine.would_handle_key(CTX, &key);
-    assert_eq!(predicted, frontend.engine.would_handle_key(CTX, &key));
+    let predicted = frontend.test_key(&key);
+    assert_eq!(predicted, frontend.engine().would_handle_key(CTX, &key));
     assert_eq!(predicted, frontend.key(key.clone()), "{key:?}");
     predicted
 }
@@ -161,7 +160,8 @@ fn daemon(endpoint: &str, requests: usize, notice: Option<&str>) -> JoinHandle<(
     let mut notice = notice.map(str::to_owned);
     thread::spawn(move || {
         let mut stream = listener.incoming().next().unwrap().unwrap();
-        let mut engine = frontend().engine;
+        let mut frontend = frontend();
+        let engine = frontend.engine();
         let mut buf = FrameBuf::default();
         let mut served = 0;
         let mut chunk = [0; 4096];
@@ -210,6 +210,10 @@ fn a_lost_daemon_does_not_interrupt_the_composition() {
         assert!(frontend.update.notice.is_empty());
     }
     daemon.join().unwrap();
+    assert!(
+        frontend.dicts.words.get().is_none(),
+        "loaded words too early"
+    );
     assert!(frontend.key(KeyEvent::char(keys.next().unwrap())));
     assert!(frontend.remote.is_none());
     assert!(frontend.update.commit.is_empty());

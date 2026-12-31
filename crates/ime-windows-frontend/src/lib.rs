@@ -15,10 +15,11 @@ const CTX: u64 = 1;
 const SAMPLE_ZH: &str = include_str!("../../../data/zh/lexicon.sample.tsv");
 const SAMPLE_EN: &str = include_str!("../../../data/en/words.sample.txt");
 
+/// Words for typing without the daemon. Every process with a text field loads the DLL and
+/// few of them ever lose the daemon, so the files are only read when that happens.
 struct Dictionaries {
     dirs: Vec<PathBuf>,
-    zh: Arc<MemLexicon>,
-    en: Arc<EnglishLexicon>,
+    words: OnceLock<(Arc<MemLexicon>, Arc<EnglishLexicon>)>,
 }
 
 /// The x86 DLL lives in a subfolder and shares the data next to the native one.
@@ -30,9 +31,8 @@ fn install_dirs(dir: &Path) -> Vec<PathBuf> {
     dirs
 }
 
-/// Every process with a text field loads this lexicon, so prefer the compiled file, whose
-/// mapped pages are shared.
-fn load_lexicon(dirs: &[PathBuf]) -> Option<MemLexicon> {
+/// Prefers the compiled file, whose mapped pages are shared between processes.
+fn load_lexicon(dirs: &[PathBuf]) -> MemLexicon {
     let compiled = |dir: &PathBuf| {
         let file = MappedFile::open(&dir.join("lexicon.bin")).ok()?;
         MemLexicon::from_mapped(Arc::new(file)).ok()
@@ -43,23 +43,28 @@ fn load_lexicon(dirs: &[PathBuf]) -> Option<MemLexicon> {
     dirs.iter()
         .find_map(compiled)
         .or_else(|| dirs.iter().find_map(text))
-        .or_else(|| MemLexicon::from_tsv(SAMPLE_ZH).ok())
+        .unwrap_or_else(|| MemLexicon::from_tsv(SAMPLE_ZH).expect("sample lexicon"))
 }
 
 impl Dictionaries {
-    fn load(dir: &Path) -> Option<Self> {
-        let dirs = install_dirs(dir);
-        let zh = load_lexicon(&dirs)?;
-        let en = dirs
-            .iter()
-            .find_map(|dir| {
-                EnglishLexicon::from_list(&fs::read_to_string(dir.join("english.txt")).ok()?).ok()
-            })
-            .or_else(|| EnglishLexicon::from_list(SAMPLE_EN).ok())?;
-        Some(Self {
-            dirs,
-            zh: Arc::new(zh),
-            en: Arc::new(en),
+    fn new(dir: &Path) -> Self {
+        Self {
+            dirs: install_dirs(dir),
+            words: OnceLock::new(),
+        }
+    }
+
+    fn words(&self) -> &(Arc<MemLexicon>, Arc<EnglishLexicon>) {
+        self.words.get_or_init(|| {
+            let en = self
+                .dirs
+                .iter()
+                .find_map(|dir| {
+                    let list = fs::read_to_string(dir.join("english.txt")).ok()?;
+                    EnglishLexicon::from_list(&list).ok()
+                })
+                .unwrap_or_else(|| EnglishLexicon::from_list(SAMPLE_EN).expect("sample words"));
+            (Arc::new(load_lexicon(&self.dirs)), Arc::new(en))
         })
     }
 }
@@ -135,7 +140,9 @@ fn palette_letter(key: &KeyEvent) -> Option<char> {
 }
 
 pub struct Frontend {
-    engine: Engine,
+    dicts: Arc<Dictionaries>,
+    /// The offline engine, once the field has needed it.
+    engine: Option<Engine>,
     remote: Option<ImeClient>,
     program: String,
     preview: KeyPreview,
@@ -153,18 +160,9 @@ pub struct Frontend {
 }
 
 impl Frontend {
-    fn new(dicts: &Dictionaries) -> Self {
+    fn new(dicts: Arc<Dictionaries>) -> Self {
         let mut frontend = Self {
-            engine: Engine::new(
-                Box::new(Dachen),
-                dicts.zh.clone(),
-                dicts.en.clone(),
-                EngineConfig {
-                    enable_llm: false,
-                    word_completion: None,
-                    ..EngineConfig::default()
-                },
-            ),
+            engine: None,
             remote: None,
             program: String::new(),
             preview: KeyPreview::default(),
@@ -178,9 +176,44 @@ impl Frontend {
             sent_surrounding: false,
             shown: Vec::new(),
             journal: Some(Vec::new()),
+            dicts,
         };
         frontend.reset();
         frontend
+    }
+
+    fn engine(&mut self) -> &mut Engine {
+        self.engine.get_or_insert_with(|| {
+            let (zh, en) = self.dicts.words();
+            let mut engine = Engine::new(
+                Box::new(Dachen),
+                zh.clone(),
+                en.clone(),
+                EngineConfig {
+                    enable_llm: false,
+                    word_completion: None,
+                    ..EngineConfig::default()
+                },
+            );
+            engine.handle(ShellMsg::FocusIn {
+                ctx: CTX,
+                program: self.program.clone(),
+                caps: self.preview.caps | caps::SENSITIVE,
+            });
+            engine
+        })
+    }
+
+    /// Gives the offline engine the current field, if the engine exists already.
+    fn focus_engine(&mut self) {
+        if let Some(engine) = self.engine.as_mut() {
+            engine.handle(ShellMsg::Destroy { ctx: CTX });
+            engine.handle(ShellMsg::FocusIn {
+                ctx: CTX,
+                program: self.program.clone(),
+                caps: self.preview.caps | caps::SENSITIVE,
+            });
+        }
     }
 
     fn reset(&mut self) {
@@ -190,16 +223,15 @@ impl Frontend {
             // The composition stays in the document as typed text, so let the daemon record it.
             client.request(ShellMsg::FocusOut { ctx: CTX }, CTX);
         }
-        self.preview = KeyPreview::default();
+        self.preview = KeyPreview {
+            caps: caps::PREEDIT,
+            ..KeyPreview::default()
+        };
+        self.program.clear();
         self.sent_surrounding = false;
         self.shown.clear();
         self.journal = Some(Vec::new());
-        self.engine.handle(ShellMsg::Destroy { ctx: CTX });
-        self.engine.handle(ShellMsg::FocusIn {
-            ctx: CTX,
-            program: String::new(),
-            caps: caps::PREEDIT | caps::SENSITIVE,
-        });
+        self.focus_engine();
         self.update = Update::default();
     }
 
@@ -212,13 +244,9 @@ impl Frontend {
     fn focus_at(&mut self, program: String, endpoint: Option<String>) {
         self.reset();
         self.preview.caps = caps::PREEDIT | ime_core::privacy::caps_for(&program);
-        // Keep the offline engine on the same field policy if the pipe goes away mid-session.
-        self.engine.handle(ShellMsg::FocusIn {
-            ctx: CTX,
-            program: program.clone(),
-            caps: self.preview.caps | caps::SENSITIVE,
-        });
         self.program = program;
+        // Keep the offline engine on the same field policy if the pipe goes away mid-session.
+        self.focus_engine();
         self.remote = endpoint.map(ImeClient::new);
         self.focus_remote();
     }
@@ -352,10 +380,11 @@ impl Frontend {
     fn offline(&mut self, key: KeyEvent) -> Response {
         if palette_letter(&key).is_some() {
             let plugins = ime_plugin::Plugins::load(&self.plugin_roots);
-            self.engine.set_symbol_palettes(plugins.palettes);
+            self.engine().set_symbol_palettes(plugins.palettes);
         }
-        let response = self.engine.handle(ShellMsg::Key { ctx: CTX, key });
-        drop(self.engine.take_effects());
+        let engine = self.engine();
+        let response = engine.handle(ShellMsg::Key { ctx: CTX, key });
+        drop(engine.take_effects());
         response
     }
 
@@ -393,10 +422,10 @@ impl Frontend {
             return self.preview.caps & caps::PASSWORD == 0
                 && ime_plugin::palette_shortcuts(&self.plugin_roots).contains(&letter);
         }
-        if self.remote.is_some() {
-            self.preview.would_handle(&Dachen, key)
-        } else {
-            self.engine.would_handle_key(CTX, key)
+        match &self.engine {
+            Some(engine) if self.remote.is_none() => engine.would_handle_key(CTX, key),
+            // Without an engine nothing has been typed offline yet.
+            _ => self.preview.would_handle(&Dachen, key),
         }
     }
 
@@ -533,18 +562,14 @@ fn key_event(ch: u32, named: u32, mods: u32) -> Option<KeyEvent> {
 /// `dir` must point to `len` initialized UTF-16 code units for the duration of the call.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn chengyi_tsf_new(dir: *const u16, len: usize) -> *mut Frontend {
-    static DICTS: OnceLock<Option<Dictionaries>> = OnceLock::new();
+    static DICTS: OnceLock<Arc<Dictionaries>> = OnceLock::new();
     // The DLL passes an explicit length and keeps the path alive during the call.
     let units = unsafe { slice::from_raw_parts(dir, len) };
     let Ok(dir) = String::from_utf16(units) else {
         return std::ptr::null_mut();
     };
-    DICTS
-        .get_or_init(|| Dictionaries::load(Path::new(&dir)))
-        .as_ref()
-        .map_or(std::ptr::null_mut(), |dicts| {
-            Box::into_raw(Box::new(Frontend::new(dicts)))
-        })
+    let dicts = DICTS.get_or_init(|| Arc::new(Dictionaries::new(Path::new(&dir))));
+    Box::into_raw(Box::new(Frontend::new(dicts.clone())))
 }
 
 /// # Safety
