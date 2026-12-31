@@ -865,6 +865,10 @@ impl LlamaModel {
 }
 
 impl LanguageModel for LlamaModel {
+    fn cpu_rerank(&self) -> bool {
+        !self.on_gpu
+    }
+
     fn score(&mut self, context: &str, candidates: &[String]) -> Option<Vec<f32>> {
         self.score_until(context, candidates, &|| false)
     }

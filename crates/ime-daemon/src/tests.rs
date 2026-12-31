@@ -489,6 +489,43 @@ fn recorder_at(path: std::path::PathBuf) -> Option<Recorder> {
 }
 
 #[test]
+fn tai_style_uses_explicit_choices_and_resets_with_activity() {
+    use ime_core::lexicon::Lexicon;
+    let base = MemLexicon::from_tsv(
+        "#! prefer-spelling 台灣 臺灣\n台灣\tㄊㄞˊ ㄨㄢ\t10\n臺灣\tㄊㄞˊ ㄨㄢ\t90\n",
+    )
+    .unwrap();
+    let dir = TempDir::new();
+    let path = dir.0.join("h.log");
+    let mut rec = recorder_at(path.clone()).unwrap();
+    let choice = HistoryEvent::CandidateChosen {
+        program: "kate".into(),
+        zhuyin: "ㄊㄞˊ ㄨㄢ".into(),
+        chosen: "台灣".into(),
+    };
+    for _ in 0..4 {
+        rec.record(
+            &HistoryEvent::Committed {
+                program: "kate".into(),
+                words: vec!["台灣".into()],
+            },
+            true,
+        )
+        .unwrap();
+        rec.record(&choice, false).unwrap();
+    }
+    assert!(!boosted(&base, &mut rec).spelling_style().short_tai);
+    for _ in 0..3 {
+        rec.record(&choice, true).unwrap();
+    }
+    drop(rec);
+    let mut rec = recorder_at(path).unwrap();
+    assert!(boosted(&base, &mut rec).spelling_style().short_tai);
+    rec.clear_activity().unwrap();
+    assert!(!boosted(&base, &mut rec).spelling_style().short_tai);
+}
+
+#[test]
 fn history_loads_in_the_background_and_boosts_the_engine() {
     use ime_history::HistoryStore;
     let (shared, _worker) = shared();

@@ -209,6 +209,32 @@ pub(super) enum EvalMode {
     Candidates,
 }
 
+// Minimum single-character insertions, deletions and substitutions.
+// This is a reproducible proxy, not a count of physical selection keys.
+fn edit_distance(a: &str, b: &str) -> usize {
+    let mut row: Vec<_> = (0..=b.chars().count()).collect();
+    for (i, x) in a.chars().enumerate() {
+        let mut diagonal = row[0];
+        row[0] = i + 1;
+        for (j, y) in b.chars().enumerate() {
+            let old = row[j + 1];
+            row[j + 1] = (old + 1)
+                .min(row[j] + 1)
+                .min(diagonal + usize::from(x != y));
+            diagonal = old;
+        }
+    }
+    *row.last().unwrap()
+}
+
+#[test]
+fn unicode_edit_distance() {
+    assert_eq!(edit_distance("我用Rust", "我用Rust"), 0);
+    assert_eq!(edit_distance("臺灣", "台灣"), 1);
+    assert_eq!(edit_distance("中文", "中英混文"), 2);
+    assert_eq!(edit_distance("字", ""), 1);
+}
+
 pub(super) fn eval(ime: &Ime, path: &str, mode: EvalMode) -> CliResult<ExitCode> {
     let use_model = matches!(mode, EvalMode::Model | EvalMode::ModelRight);
     if use_model && !cfg!(feature = "llama") {
@@ -221,7 +247,8 @@ pub(super) fn eval(ime: &Ime, path: &str, mode: EvalMode) -> CliResult<ExitCode>
     let src = std::fs::read_to_string(path).map_err(|e| format!("讀取評估集 {path} 失敗：{e}"))?;
     let mut out = BufWriter::new(io::stdout().lock());
     let (mut total, mut ok) = (0usize, 0usize);
-    let mut covered = 0;
+    let (mut covered, mut top3, mut top5) = (0, 0, 0);
+    let (mut edits, mut chars) = (0usize, 0usize);
 
     for (i, line) in src.lines().enumerate() {
         let line_no = i + 1;
@@ -252,19 +279,27 @@ pub(super) fn eval(ime: &Ime, path: &str, mode: EvalMode) -> CliResult<ExitCode>
             } else if let Some(job) = job
                 && let Some(base) = job.candidates.first()
                 && let Some(pending) = preedit.strip_prefix(base)
-                && job
+                && let Some(index) = job
                     .candidates
                     .iter()
-                    .any(|c| matches(&format!("{before}{c}{pending}")))
+                    .position(|c| matches(&format!("{before}{c}{pending}")))
             {
                 covered += 1;
+                top3 += usize::from(index < 3);
+                top5 += usize::from(index < 5);
             }
             continue;
         }
         let got = typist.convert(keys, context, right);
+        chars += want.chars().count();
         if matches(&got) {
             ok += 1;
         } else {
+            edits += std::iter::once(want)
+                .chain(alternatives.iter().copied())
+                .map(|target| edit_distance(&got, target))
+                .min()
+                .unwrap();
             let expected = std::iter::once(want)
                 .chain(alternatives)
                 .collect::<Vec<_>>()
@@ -281,6 +316,12 @@ pub(super) fn eval(ime: &Ime, path: &str, mode: EvalMode) -> CliResult<ExitCode>
     }
     if mode == EvalMode::Candidates {
         let misses = total - ok;
+        writeln!(
+            out,
+            "首輪含正解：前三名 {}/{total}，前五名 {}/{total}",
+            ok + top3,
+            ok + top5
+        )?;
         if misses == 0 {
             writeln!(out, "解碼正確 {ok}/{total}，沒有需要重排的錯句")?;
         } else {
@@ -291,6 +332,13 @@ pub(super) fn eval(ime: &Ime, path: &str, mode: EvalMode) -> CliResult<ExitCode>
         }
         out.flush()?;
         return Ok(ExitCode::SUCCESS);
+    }
+    if chars > 0 {
+        writeln!(
+            out,
+            "每百字最少修正 {:.2} 字（{edits}/{chars}）",
+            edits as f64 * 100.0 / chars as f64
+        )?;
     }
     let rate = ok as f64 * 100.0 / total as f64;
     writeln!(out, "整句正確 {ok}/{total}（{rate:.1}%）")?;

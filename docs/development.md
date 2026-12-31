@@ -38,6 +38,8 @@ IME_LEXICON=~/.local/share/chengyi-ime/lexicon.tsv cargo run -p ime-cli -- nbest
 
 ### Evals
 
+The ordinary eval summary includes the minimum number of character edits per 100 reference characters. Each Unicode scalar insertion, deletion or substitution costs one. Accepted alternatives use the lowest edit distance, with the primary reference length as denominator. Candidate mode reports top-three and top-five coverage in the first model list, including correct decoder defaults. These ranks can differ from the interactive candidate menu.
+
 Each eval row starts with the keys and expected text in separate tab-delimited columns. The optional third column is the text before the cursor. Subsequent columns list accepted spellings for that case. Leave the third column empty when listing alternate spellings without context. `eval/cases.tsv` and `eval/homophones.tsv` guard against regressions. `eval/hard.tsv` tracks ambiguous everyday sentences separately from the regression suites. Run `python3 -I scripts/test_pipeline.py` to check for duplicate cases across suites. Add `--llm` to run the full engine with the model.
 
 For [offline reranking calibration](../eval/bench/calibrate.md), `ime-cli jobs --llm` reads one line of keystrokes and optional tab-separated context per case. It prints the model settings followed by one JSON object per line with candidates, decoder costs and raw scores. Use separate training and evaluation files to compare corrections and unwanted changes.
@@ -85,7 +87,7 @@ With `--right` the fourth column is required and contains existing text after th
 
 ### Replay your own typing
 
-`replay` decrypts your local history, turns each committed sentence back into Dachen keys, types it again and prints totals only. `--llm` also counts sentences the model fixed or broke; `--show` prints the misses to the terminal. History keeps Chinese words only, so text around English and punctuation is joined.
+`replay` decrypts your local history, turns each committed sentence back into Dachen keys, types it again and prints totals only. `--llm` also counts sentences the model fixed or broke; `--show` prints the misses to the terminal. Replay also counts actual candidate selections and automatic correction reversals per 100 recorded characters, including committed words without readings. These aggregate rates cover the scanned history, including selections that may never have been committed. History keeps Chinese words only, so text around English and punctuation is joined.
 
 ```sh
 IME_LEXICON=/usr/share/chengyi-ime/lexicon.bin IME_ENGLISH=/usr/share/chengyi-ime/english.txt \
@@ -107,7 +109,9 @@ Running the `release` workflow by hand builds without publishing and keeps the p
 
 ### Measuring selective reranking
 
-For completed Chinese input with editor text to the right, the daemon caps the wait at 3 ms when no complete job is pending or running for the same field. This includes a completed syllable replacing its unfinished input. During bursts, or without right context, completed input requesting a prediction keeps a 6 ms cap. Other jobs use the configured wait (15 ms by default). In the default scoring mode, same-length Han alternatives without surrounding context can skip reranking when their combined weight relative to the decoder choice is at most `exp(-6)`. Completion and ghost prediction remain independent. Mixed input, missing costs, custom fusion weights and explicit calibration profiles keep model scoring.
+For completed Chinese input with editor text to the right, the daemon caps the wait at 3 ms when no complete job is pending or running for the same field. This includes a completed syllable replacing its unfinished input. During bursts, or without right context, completed input requesting a prediction keeps a 6 ms cap. Other jobs use the configured wait (15 ms by default). In the default scoring mode, same-length Han alternatives without surrounding context can skip reranking when their combined weight relative to the decoder choice is at most `exp(-5)`. Completion and ghost prediction remain independent. Mixed input, missing costs, custom fusion weights and explicit calibration profiles keep model scoring.
+
+When a CPU job has at least seven Han characters and more than ten same-length candidates, the default predictor keeps the first suggestion for each distinct initial edit position. It fills remaining slots up to seven by decoder cost and retains all alternatives within 1.5 cost units of the default. It preserves the original indices for joint edits. The usual switch threshold applies first. Viable challengers then compete with a decoder cost weight of 2.0. Custom calibration, non-default fusion settings, surrounding context and GPU jobs keep the full list. Raw score exports also keep every candidate. Setting `IME_RERANK_MIN_GAP=0` disables both screening steps for comparisons.
 
 Use `ime-cli jobs --gate` with the llama feature to inspect the first pass without loading a model. It accepts keystrokes and optional tab-separated context. Count `skip_rerank` among jobs with at least two candidates. For full conversion, compare `IME_RERANK_MIN_GAP=0 ime-cli eval --llm cases.tsv` with the default. Raw `jobs --llm` scores used for training always include skipped candidates.
 

@@ -33,7 +33,7 @@ No mode switch. Nothing leaves your computer.</p>
 - **Sentence patterns.** Built-in rules look at what a verb acts on and where it stands, so 幫我寄一下明信片 is not written with 記, and 你載了小孩沒有 is not written with 在.
 - **On-device language model** (optional, llama.cpp). It refines character choices, can fix English word choices in context and shows likely continuations as gray ghost text.
 - **Type it the way you say it.** 播放 works as ㄅㄛ or ㄅㄛˋ, 暫時 as ㄗㄢˋ or ㄓㄢˋ, 氣氛 as ㄈㄣ or ㄈㄣˋ.
-- **Follows the text before the cursor.** It prefers the names, 她 or 他, and 台 or 臺 you have just used.
+- **Follows the text before the cursor.** It prefers the names, 她 or 他, and 台 or 臺 you have just used. With history enabled, repeated manual choices also guide 台／臺, 裡／裏 and 了解／瞭解 in new fields. For example, choosing 這裏 can promote 那裏. Local spelling cues take priority. Clearing automatic history resets these preferences.
 - **Forgiving.** Wrong tones, adjacent-key slips and one extra or missing key are recovered.
 - **Learns from you.** Chosen words, word pairs and new words such as names. History is encrypted, kept 180 days, and never recorded in password fields or terminals.
 - **Sliding preedit.** Long sentences flow into the text instead of being cut off.

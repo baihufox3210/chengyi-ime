@@ -380,6 +380,11 @@ impl Recorder {
         Ok(self.counts.get_or_insert_with(Counts::default))
     }
 
+    /// Explicit choices only, with the same decay and privacy filters as word learning.
+    pub fn choice_counts(&mut self) -> io::Result<&HashMap<String, f32>> {
+        Ok(&self.counts()?.chosen)
+    }
+
     pub fn word_weights(&mut self) -> io::Result<HashMap<String, f32>> {
         let w = self.weights;
         let c = self.counts()?;

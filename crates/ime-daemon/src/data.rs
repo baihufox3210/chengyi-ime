@@ -85,13 +85,18 @@ pub(super) fn with_corpus_unigrams(
 }
 
 pub(super) fn boosted(base: &MemLexicon, rec: &mut Recorder) -> MemLexicon {
-    let lex = match rec.lexicon_boost(BOOST_SCALE) {
+    let mut lex = match rec.lexicon_boost(BOOST_SCALE) {
         Ok(boost) => base.with_boost(boost),
         Err(e) => {
             log!("讀取個人詞頻失敗，暫不套用：{e}");
             base.clone()
         }
     };
+    if rec.weights.chosen > 0.0
+        && let Ok(choices) = rec.choice_counts()
+    {
+        lex.learn_spelling_style(choices);
+    }
     let lex = match rec.bigram_boost(BIGRAM_SCALE) {
         Ok(pairs) => lex.with_bigrams(pairs),
         Err(e) => {

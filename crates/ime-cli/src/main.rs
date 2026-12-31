@@ -95,7 +95,7 @@ const USAGE: &str = "\
   IME_WORD_MARGIN     覆寫一次改多個詞時，每個詞至少要讓模型分數提高多少（nats，0 = 不逐詞檢查）
   IME_COST_WEIGHT     覆寫融合時解碼成本差的權重
   IME_SWITCH_MARGIN   覆寫沒有解碼成本時的語言模型切換門檻
-  IME_RERANK_MIN_GAP  覆寫略過模型重排所需的綜合解碼分差（預設 6，0 = 每次評分）
+  IME_RERANK_MIN_GAP  覆寫略過模型重排所需的綜合解碼分差（預設 5，0 = 每次評分）
   IME_CALIBRATION     --llm 使用的離線機率校準（逗號分隔的機率門檻、截距、ΔLM、Δcost、模型分差）
   IME_GHOST_MIN_PROB  覆寫幽靈文字的機率門檻
   IME_PREEDIT_CHARS   覆寫預選最多保留的字數（超過就送出最前面的詞；0 = 不滑動）";

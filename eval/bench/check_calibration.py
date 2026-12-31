@@ -43,12 +43,21 @@ def expected(tsv):
     return cases
 
 
+def correction_summary(total, decoder, model):
+    correct = total - len(decoder)
+    broken = len(model - decoder)
+    changes = f"模型修正 {len(decoder - model)} 句"
+    if not correct:
+        return f"{changes}，無原本正確的句子"
+    return f"{changes}，誤改 {broken}/{correct} 句（{broken / correct:.2%}）"
+
+
 def main():
     parser = argparse.ArgumentParser(description="比較同一份題庫的完整重排結果，請使用同一份未修改的 TSV")
     parser.add_argument("cases", type=Path)
     parser.add_argument("decoder", type=Path)
     parser.add_argument("baseline", type=Path)
-    parser.add_argument("profiles", type=Path, nargs="+")
+    parser.add_argument("profiles", type=Path, nargs="*")
     args = parser.parse_args()
     try:
         cases = expected(args.cases.read_text(encoding="utf-8"))
@@ -58,6 +67,9 @@ def main():
 
         decoder = load(args.decoder)
         baseline = load(args.baseline)
+        if not args.profiles:
+            print(correction_summary(len(cases), decoder, baseline))
+            return
         for path in [args.baseline, *args.profiles]:
             errors = baseline if path == args.baseline else load(path)
             lost, gained, p = mcnemar([i not in baseline for i in cases], [i not in errors for i in cases])

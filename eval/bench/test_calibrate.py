@@ -2,6 +2,7 @@ import unittest
 
 from calibrate import (
     Candidate,
+    cross_fitted_costs,
     cross_fitted_proposals,
     Case,
     Example,
@@ -19,6 +20,12 @@ BASELINE = (0.75, 1.0, 3.0)
 
 
 class CalibrationTest(unittest.TestCase):
+    def test_cost_fit_never_trains_on_the_same_keys(self):
+        cases = [Case("x", "前", {"甲"}), Case("x", "後", {"乙"})]
+        examples = [Example(True, False, [Candidate(False, 4.0, 2.0, 4.0)])] * 2
+        result = cross_fitted_costs(cases, examples, (0.75, 1.0), 3.0, 2)
+        self.assertEqual(result.harmed, 2)
+
     def test_candidates_keep_committed_and_pending_text(self):
         row = example(
             Case("keys", "", {"已送出改正ㄉ"}),

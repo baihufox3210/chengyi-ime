@@ -37,6 +37,9 @@ struct FakeModel {
 }
 
 impl LanguageModel for FakeModel {
+    fn cpu_rerank(&self) -> bool {
+        true
+    }
     fn score(&mut self, _: &str, cands: &[String]) -> Option<Vec<f32>> {
         Some(
             cands
@@ -233,7 +236,7 @@ fn decisive_decoder_job_skips_reranking_but_still_predicts_ghost() {
 fn combined_decoder_weight_keeps_competitive_jobs_in_model_reranking() {
     let (mut p, seen) = scripted(Some(vec![-20.0, -20.0, -8.0]), None);
     let mut j = job(&["你好", "擬好", "你郝"]);
-    j.costs = vec![Some(10.0), Some(16.6), Some(16.1)];
+    j.costs = vec![Some(10.0), Some(15.6), Some(15.1)];
 
     assert_eq!(p.run(&j).best, Some(2));
     assert_eq!(seen.lock().unwrap().len(), 1);
@@ -1191,4 +1194,52 @@ fn pruned_word_evidence_is_rescored_with_the_winner() {
         ),
         [true, false]
     );
+}
+
+#[test]
+fn compact_scoring_preserves_distant_edits_and_original_indices() {
+    let mut p = fake(&[("天", 12.0)], None);
+    let mut j = job(&[
+        "甲乙丙丁戊己庚",
+        "甲乙丙丁戊己一",
+        "甲乙丙丁戊己二",
+        "甲乙丙丁戊己三",
+        "甲乙丙丁戊己四",
+        "甲乙丙丁戊己五",
+        "甲乙丙丁戊己六",
+        "甲乙丙丁戊己七",
+        "天乙丙丁戊己庚",
+        "甲乙丙丁戊己八",
+        "甲乙丙丁戊己九",
+    ]);
+    j.costs = vec![Some(2.0); 11];
+    j.costs[0] = Some(0.0);
+    assert!(p.compact_pick(&j));
+    assert_eq!(Predictor::compact_indices(&j), [0, 1, 2, 3, 4, 5, 8]);
+    assert_eq!(p.run(&j).best, Some(8));
+    assert_eq!(p.score_candidates(&j).unwrap().len(), 11);
+    // A single viable change still wins under the original switch threshold.
+    j.costs[8] = Some(6.0);
+    assert_eq!(p.run(&j).best, Some(8));
+    // Two viable corrections compete using the fitted decoder weight.
+    let mut competing = fake(&[("天", 12.0), ("一", 8.0)], None);
+    assert_eq!(competing.run(&j).best, Some(1));
+    j.costs[8] = Some(0.0);
+    j.costs[2] = Some(8.0);
+    assert_eq!(Predictor::compact_indices(&j), [0, 1, 3, 4, 5, 6, 8]);
+    for cost in &mut j.costs[1..] {
+        *cost = Some(1.0);
+    }
+    assert_eq!(Predictor::compact_indices(&j).len(), 11);
+    j.right_context = "人".into();
+    assert!(!p.compact_pick(&j));
+    j.right_context.clear();
+    j.context = "前文".into();
+    assert!(!p.compact_pick(&j));
+    j.context.clear();
+    j.costs[8] = None;
+    assert!(!p.compact_pick(&j));
+    j.costs[8] = Some(0.0);
+    j.candidates[8] = "hello".into();
+    assert!(!p.compact_pick(&j));
 }

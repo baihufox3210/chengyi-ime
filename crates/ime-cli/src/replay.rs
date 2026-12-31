@@ -123,7 +123,17 @@ pub(super) fn replay(ime: &Ime, opts: ReplayOpts) -> CliResult<ExitCode> {
     let (mut chars, mut right) = (0usize, 0usize);
     let mut last: HashMap<String, (u64, String)> = HashMap::new();
 
+    let (mut choices, mut reverts, mut recorded_chars) = (0usize, 0usize, 0usize);
     for (event_idx, (ts, ev)) in events.into_iter().enumerate() {
+        // Count all retained input, including words missing from today's lexicon.
+        match &ev {
+            HistoryEvent::CandidateChosen { .. } => choices += 1,
+            HistoryEvent::AutoCorrectionReverted { .. } => reverts += 1,
+            HistoryEvent::Committed { words, .. } => {
+                recorded_chars += words.iter().map(|word| word.chars().count()).sum::<usize>();
+            }
+            _ => {}
+        }
         let HistoryEvent::Committed { program, words } = ev else {
             continue;
         };
@@ -177,6 +187,12 @@ pub(super) fn replay(ime: &Ime, opts: ReplayOpts) -> CliResult<ExitCode> {
         "整句正確 {ok}/{total}（{:.1}%），逐字正確 {right}/{chars}（{:.1}%），找不到讀音而略過 {skipped} 句",
         pct(ok, total),
         pct(right, chars)
+    )?;
+    writeln!(
+        out,
+        "每百字手動選字 {:.2} 次、撤銷自動修正 {:.2} 次（紀錄 {recorded_chars} 字）",
+        pct(choices, recorded_chars),
+        pct(reverts, recorded_chars)
     )?;
     if llm {
         writeln!(out, "語言模型改對 {fixed} 句、改錯 {broken} 句")?;

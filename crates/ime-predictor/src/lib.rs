@@ -45,6 +45,10 @@ fn log_elapsed(stage: &str, start: Instant) {
 }
 
 pub trait LanguageModel: Send {
+    fn cpu_rerank(&self) -> bool {
+        false
+    }
+
     fn score(&mut self, context: &str, candidates: &[String]) -> Option<Vec<f32>>;
     fn score_until(
         &mut self,
@@ -140,7 +144,7 @@ impl Default for PredictorConfig {
             switch_bias: 1.0,
             word_margin: 1.0,
             cost_weight: 0.75,
-            rerank_min_gap: 6.0,
+            rerank_min_gap: 5.0,
             ghost_max_chars: 8,
             ghost_min_prob: 0.5,
             completion_weight: 0.45,
@@ -367,13 +371,99 @@ impl Predictor {
             .score_with_right_until(context, candidates, right, stale)
     }
 
+    const CPU_SHORTLIST: usize = 7;
+    const LONG_HAN_COST_WEIGHT: f32 = 2.0;
+    const CLOSE_COST_GAP: f32 = 1.5;
+
+    fn uniform_han(job: &LlmJob) -> bool {
+        // The Han ranges used by the decoder occupy three bytes per character.
+        let len = job.candidates[0].len();
+        len > 0
+            && job.candidates.iter().all(|candidate| {
+                candidate.len() == len
+                    && candidate.chars().all(|c| {
+                        matches!(c, '\u{3400}'..='\u{4dbf}' | '\u{4e00}'..='\u{9fff}' | '\u{f900}'..='\u{faff}')
+                    })
+            })
+    }
+
+    // Only shorten long, context-free Han jobs. Keep raw score exports, custom
+    // calibration, mixed input and editor context on the full candidate list.
+    fn compact_pick(&self, job: &LlmJob) -> bool {
+        let defaults = PredictorConfig::default();
+        self.model.cpu_rerank()
+            && self.calibration.is_none()
+            && self.cfg.cost_weight == defaults.cost_weight
+            && self.cfg.switch_bias == defaults.switch_bias
+            && self.cfg.rerank_min_gap == defaults.rerank_min_gap
+            && job.context.is_empty()
+            && job.right_context.is_empty()
+            && job.candidates.len() > Self::CPU_SHORTLIST + 3
+            && job.candidates[0].chars().nth(6).is_some()
+            && (0..job.candidates.len()).all(|i| job.cost(i).is_some_and(f32::is_finite))
+            && Self::uniform_han(job)
+    }
+
+    // Reserve one slot per first changed position before filling remaining slots
+    // by decoder cost. The original indices also identify split-word edits.
+    fn compact_indices(job: &LlmJob) -> Vec<usize> {
+        let candidates = &job.candidates;
+        let mut starts = Vec::new();
+        let mut kept = vec![0];
+        for (i, c) in candidates.iter().enumerate().skip(1) {
+            let start = c
+                .chars()
+                .zip(candidates[0].chars())
+                .take_while(|(x, y)| x == y)
+                .count();
+            if !starts.contains(&start) {
+                starts.push(start);
+                kept.push(i);
+            }
+        }
+        let mut rest: Vec<_> = (1..candidates.len())
+            .filter(|i| !kept.contains(i))
+            .collect();
+        rest.sort_by(|&a, &b| job.cost(a).unwrap().total_cmp(&job.cost(b).unwrap()));
+        // Closely scored alternatives can appear late due to the window
+        // diversity penalty. Keep those even when the normal batch is full.
+        for i in rest {
+            if kept.len() >= Self::CPU_SHORTLIST
+                && job.cost(i).unwrap() - job.cost(0).unwrap() > Self::CLOSE_COST_GAP
+            {
+                break;
+            }
+            kept.push(i);
+        }
+        kept.sort_unstable();
+        kept
+    }
+
     fn pick(&mut self, context: &str, job: &LlmJob, stale: &dyn Fn() -> bool) -> Option<Pick> {
         let candidates = &job.candidates;
         if candidates.len() < 2 {
             return None;
         }
-        let scores = if self.calibration.is_none() && job.right_context.is_empty() {
-            let cfg = &self.cfg;
+        let cfg = &self.cfg;
+        let compact = self.compact_pick(job);
+        let scores = if compact {
+            let indices = Self::compact_indices(job);
+            let subset: Vec<_> = indices.iter().map(|&i| candidates[i].clone()).collect();
+            let values = self.model.score_for_pick(
+                context,
+                &subset,
+                &|i, upper, base| Self::fused(cfg, job, upper, indices[i]) < base,
+                stale,
+            )?;
+            if values.len() != indices.len() {
+                return None;
+            }
+            let mut full = vec![f32::NEG_INFINITY; candidates.len()];
+            for (i, value) in indices.into_iter().zip(values) {
+                full[i] = value;
+            }
+            full
+        } else if self.calibration.is_none() && job.right_context.is_empty() {
             self.model.score_for_pick(
                 context,
                 candidates,
@@ -399,7 +489,16 @@ impl Predictor {
                     if score < scores[0] {
                         continue;
                     }
-                    f64::from(score)
+                    // Use the fitted cost weight only to break competition between
+                    // viable corrections. It must never veto the sole correction.
+                    if compact {
+                        let delta = job.cost(i)? - job.cost(0)?;
+                        f64::from(
+                            score - (Self::LONG_HAN_COST_WEIGHT - self.cfg.cost_weight) * delta,
+                        )
+                    } else {
+                        f64::from(score)
+                    }
                 }
             };
             if !score.is_finite() {
@@ -542,16 +641,7 @@ impl Predictor {
                 return false;
             }
         }
-        // The gate was measured on same-length Han candidates with no context.
-        // The Han ranges used by the decoder occupy three bytes per character.
-        let len = job.candidates[0].len();
-        len > 0
-            && job.candidates.iter().all(|candidate| {
-                candidate.len() == len
-                    && candidate.chars().all(|c| {
-                        matches!(c, '\u{3400}'..='\u{4dbf}' | '\u{4e00}'..='\u{9fff}' | '\u{f900}'..='\u{faff}')
-                    })
-            })
+        Self::uniform_han(job)
     }
 
     fn rerank(&mut self, job: &LlmJob, stale: &dyn Fn() -> bool) -> Option<Pick> {

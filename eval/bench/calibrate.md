@@ -11,7 +11,7 @@ python3 -m unittest discover -s eval/bench -p test_calibrate.py
 
 先設定 `IME_LEXICON`、`IME_ENGLISH`、`IME_BIGRAM` 與 `IME_UNIGRAM`，以重現目標輸入法的候選。工具透過 `ime-cli jobs --llm` 擷取模型分數與解碼成本，各自減去第一候選的分數與成本得到 ΔLM 與 Δcost。`null` 模型分數代表無有效分數，缺解碼成本則沿用 `IME_SWITCH_MARGIN` 的規則比較成本融合基準。
 
-- **成本融合校準**在訓練集搜尋 `IME_COST_WEIGHT` 和 `IME_SWITCH_BIAS`。輸出的設定可用 `ime-cli eval --llm` 重跑整句。
+- **成本融合校準**在訓練集搜尋 `IME_COST_WEIGHT` 和 `IME_SWITCH_BIAS`。另以相同按鍵分組做至多五折交叉驗證，每折只用其他組選權重。若只有一組按鍵，沿用基準參數。輸出的設定可用 `ime-cli eval --llm` 重跑整句。
 - **機率校準**使用 ΔLM、Δcost，以及該候選相對其他候選最高模型分數的差，擬合 L2 正則化 logistic。訓練資料依按鍵分組，固定分成最多五折。同組案例只出現在同一折，每句由未曾讀過該組的模型提名機率最高的替代候選。用這些逐折預測在間隔 0.025 的固定網格選門檻，再以完整訓練集擬合輸出的權重。
 - 兩種校準都最大化「修正數 − 誤改數 × 代價」，`--harm-cost` 預設為 2。報告分開列出用於選門檻的逐折結果、完整訓練集結果，以及選填的保留集結果。Brier 分數越小越好，對照基準用訓練集可校準替代候選的正解比例預測每個候選。
 

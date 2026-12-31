@@ -14,6 +14,32 @@ mod serial;
 use index::{Index, Rows};
 use serial::{Reader, Writer};
 
+/// A missing preference leaves the original dictionary ranking intact.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct SpellingStyle {
+    pub short_tai: bool,
+    pub inner: Option<char>,
+    pub understand: Option<&'static str>,
+}
+
+impl SpellingStyle {
+    pub(crate) fn twin(self, word: &str) -> Option<String> {
+        if self.short_tai && word.contains('台') && word.chars().nth(1).is_some() {
+            return Some(word.replace('台', "臺"));
+        }
+        if let Some(preferred) = self.inner
+            && word.contains(preferred)
+        {
+            return Some(word.replace(preferred, if preferred == '裏' { "裡" } else { "裏" }));
+        }
+        match (self.understand, word) {
+            (Some("瞭解"), "瞭解") => Some("了解".into()),
+            (Some("了解"), "了解") => Some("瞭解".into()),
+            _ => None,
+        }
+    }
+}
+
 pub const BOUNDARY: &str = "。";
 
 const PENDING_PENALTY: f32 = 0.3;
@@ -270,6 +296,10 @@ pub trait Lexicon: Send + Sync {
         true
     }
 
+    fn spelling_style(&self) -> SpellingStyle {
+        SpellingStyle::default()
+    }
+
     fn preferred_spelling(&self, _text: &str) -> Option<&str> {
         None
     }
@@ -329,6 +359,7 @@ pub struct MemLexicon {
     complements: Arc<Index>,
     common: Arc<HashSet<Syllable>>,
     primary: Arc<FxHashMap<char, Syllable>>,
+    style: SpellingStyle,
     boost: HashMap<String, f32>,
     weights: Arc<HashMap<String, f32>>,
     corpus_unigrams: Arc<FxHashMap<Box<str>, f32>>,
@@ -418,6 +449,7 @@ impl MemLexicon {
             index: Arc::new(index),
             complements: Arc::new(complements),
             common: Arc::new(common),
+            style: SpellingStyle::default(),
             boost: HashMap::new(),
             weights: Arc::default(),
             corpus_unigrams: Arc::default(),
@@ -459,6 +491,7 @@ impl MemLexicon {
             index: Arc::new(index),
             complements: Arc::new(complements),
             common: Arc::new(common),
+            style: SpellingStyle::default(),
             boost: HashMap::new(),
             weights: Arc::default(),
             corpus_unigrams: Arc::default(),
@@ -553,6 +586,50 @@ impl MemLexicon {
 
     pub fn is_empty(&self) -> bool {
         self.index.is_empty()
+    }
+
+    /// Require repeated deliberate choices. Ignore unrelated words containing 台.
+    pub fn learn_spelling_style(&mut self, choices: &HashMap<String, f32>) {
+        let mut short = 0.0;
+        let mut long = 0.0;
+        let (mut inner, mut alternate) = (0.0, 0.0);
+        for (word, n) in choices {
+            if word.contains('裡') {
+                inner += n;
+            } else if word.contains('裏') {
+                alternate += n;
+            }
+            if word == "台"
+                || (word.contains('台')
+                    && self.preferred_spelling(word) == Some(&word.replace('台', "臺")))
+            {
+                short += n;
+            } else if word == "臺"
+                || (word.contains('臺')
+                    && self.preferred_spelling(&word.replace('臺', "台")) == Some(word))
+            {
+                long += n;
+            }
+        }
+        fn preference<T>(a: T, b: T, x: f32, y: f32) -> Option<T> {
+            if x >= 2.5 && x >= 2.0 * y {
+                Some(a)
+            } else if y >= 2.5 && y >= 2.0 * x {
+                Some(b)
+            } else {
+                None
+            }
+        }
+        self.style = SpellingStyle {
+            short_tai: preference(true, false, short, long).unwrap_or_default(),
+            inner: preference('裡', '裏', inner, alternate),
+            understand: preference(
+                "了解",
+                "瞭解",
+                choices.get("了解").copied().unwrap_or_default(),
+                choices.get("瞭解").copied().unwrap_or_default(),
+            ),
+        };
     }
 
     pub fn set_boost(&mut self, boost: HashMap<String, f32>) {
@@ -709,6 +786,10 @@ impl Lexicon for MemLexicon {
                 .user
                 .get(&index::pack(typed))
                 .is_some_and(|g| self.user.entries(g).any(|(word, _)| word == text))
+    }
+
+    fn spelling_style(&self) -> SpellingStyle {
+        self.style
     }
 
     fn preferred_spelling(&self, text: &str) -> Option<&str> {

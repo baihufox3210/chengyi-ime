@@ -280,7 +280,7 @@ dependencies = [
 
 [[package]]
 name = "ime-cli"
-version = "1.13.0"
+version = "1.14.0"
 dependencies = [
  "ime-core",
  "ime-history",
@@ -292,7 +292,7 @@ dependencies = [
 
 [[package]]
 name = "ime-client-ffi"
-version = "1.13.0"
+version = "1.14.0"
 dependencies = [
  "ime-platform",
  "ime-protocol",
@@ -300,7 +300,7 @@ dependencies = [
 
 [[package]]
 name = "ime-core"
-version = "1.13.0"
+version = "1.14.0"
 dependencies = [
  "bytemuck",
  "ime-protocol",
@@ -309,7 +309,7 @@ dependencies = [
 
 [[package]]
 name = "ime-daemon"
-version = "1.13.0"
+version = "1.14.0"
 dependencies = [
  "ime-core",
  "ime-history",
@@ -323,7 +323,7 @@ dependencies = [
 
 [[package]]
 name = "ime-history"
-version = "1.13.0"
+version = "1.14.0"
 dependencies = [
  "base64",
  "chacha20poly1305",
@@ -336,7 +336,7 @@ dependencies = [
 
 [[package]]
 name = "ime-platform"
-version = "1.13.0"
+version = "1.14.0"
 dependencies = [
  "getrandom 0.3.4",
  "libc",
@@ -345,14 +345,14 @@ dependencies = [
 
 [[package]]
 name = "ime-plugin"
-version = "1.13.0"
+version = "1.14.0"
 dependencies = [
  "ime-core",
 ]
 
 [[package]]
 name = "ime-predictor"
-version = "1.13.0"
+version = "1.14.0"
 dependencies = [
  "ime-core",
  "ime-protocol",
@@ -362,7 +362,7 @@ dependencies = [
 
 [[package]]
 name = "ime-protocol"
-version = "1.13.0"
+version = "1.14.0"
 
 [[package]]
 name = "inout"

@@ -1,5 +1,28 @@
 # Changelog
 
+## 1.14.0 — 2026-12-31
+
+### Typing accuracy
+
+- Add 校驗, 校驗碼 and 校驗和 with both ㄐㄧㄠˋ and ㄒㄧㄠˋ readings, plus 檢查碼 and 雜湊值.
+- Improve common homophones in context, including 再想一想, 婦女再就業, 省得, 餓得前胸貼後背, 股票作手 and 作為早餐.
+- Add Taiwanese indigenous peoples and languages, place names, roads and transport facilities.
+
+### Personal spelling
+
+- Learn 台／臺, 裡／裏 and 了解／瞭解 from repeated manual choices and apply them to related words in new fields. The spelling already used before the cursor takes priority. Clearing automatic history resets these preferences.
+
+### Performance
+
+- Skip language model reranking more often when the decoder is already confident.
+- Score fewer candidates for long Chinese sentences on the CPU, keeping suggestions at different positions and close alternatives.
+
+### Development
+
+- Report minimum edits per 100 characters and top-three and top-five coverage in evals. Replay also reports manual selections and correction reversals.
+
+[Compare with 1.13.0](https://github.com/baihufox3210/chengyi-ime/compare/v1.13.0...v1.14.0)
+
 ## 1.13.0 — 2026-12-31
 
 ### Performance

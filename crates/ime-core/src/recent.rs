@@ -1,5 +1,5 @@
 use crate::lexicon::{
-    Completion, Entry, Lexicon, LookupBuffer, LookupEntry, is_han, owned_entries,
+    Completion, Entry, Lexicon, LookupBuffer, LookupEntry, SpellingStyle, is_han, owned_entries,
 };
 use crate::segment::{Span, SpanKind};
 use crate::syllable::Syllable;
@@ -31,7 +31,8 @@ pub struct Recent {
     chars: FxHashSet<char>,
     pairs: FxHashSet<(char, char)>,
     variants: FxHashMap<String, String>,
-    writes_tai: bool,
+    writes_tai: Option<bool>,
+    style: SpellingStyle,
     singular_it: bool,
     referent_pronoun: Option<&'static str>,
     reservation_context: bool,
@@ -122,6 +123,7 @@ impl Recent {
                 .collect(),
             ..Recent::default()
         };
+        recent.style.inner = text.chars().rev().find(|c| matches!(c, '裡' | '裏'));
         for run in &runs {
             // A name can be absent from the dictionary or split between words.
             // Keep the most recent spelling, without crossing punctuation.
@@ -151,20 +153,29 @@ impl Recent {
     }
 
     fn note_spelling(&mut self, word: String, lex: &dyn Lexicon) {
+        match word.as_str() {
+            "了解" => self.style.understand = Some("了解"),
+            "瞭解" => self.style.understand = Some("瞭解"),
+            _ => {}
+        }
         if let Some(standard) = lex.preferred_spelling(&word) {
             if accepted(&word, standard) {
-                self.writes_tai |= word.contains(TAI.0);
+                if word.contains(TAI.0) {
+                    self.writes_tai = Some(true);
+                }
                 self.variants.insert(word, standard.to_owned());
             }
         } else if lex.is_preferred_spelling(&word) {
-            self.writes_tai &= !word.contains(TAI.1);
+            if word.contains(TAI.1) {
+                self.writes_tai = Some(false);
+            }
             self.variants.retain(|_, standard| *standard != word);
         }
     }
 
-    fn standard_of(&self, word: &str) -> Option<String> {
-        if self.writes_tai && word.contains(TAI.0) && word.chars().nth(1).is_some() {
-            return Some(word.replace(TAI.0, TAI.1.encode_utf8(&mut [0; 4])));
+    fn standard_of(&self, word: &str, style: SpellingStyle) -> Option<String> {
+        if let Some(twin) = style.twin(word) {
+            return Some(twin);
         }
         self.variants
             .get(word)
@@ -185,9 +196,15 @@ impl Recent {
         base: &'a dyn Lexicon,
         pronoun: Option<&'static str>,
     ) -> RecentLexicon<'a> {
+        let learned = base.spelling_style();
         RecentLexicon {
             base,
             recent: self,
+            style: SpellingStyle {
+                short_tai: self.writes_tai.unwrap_or(learned.short_tai),
+                inner: self.style.inner.or(learned.inner),
+                understand: self.style.understand.or(learned.understand),
+            },
             pronoun,
         }
     }
@@ -276,6 +293,7 @@ impl Recent {
 pub struct RecentLexicon<'a> {
     base: &'a dyn Lexicon,
     recent: &'a Recent,
+    style: SpellingStyle,
     pronoun: Option<&'static str>,
 }
 
@@ -291,7 +309,7 @@ impl RecentLexicon<'_> {
 
     fn keep_spelling(&self, entries: &mut [LookupEntry<'_>]) {
         for i in 0..entries.len() {
-            let Some(standard) = self.recent.standard_of(&entries[i].text) else {
+            let Some(standard) = self.recent.standard_of(&entries[i].text, self.style) else {
                 continue;
             };
             if let Some(j) = entries.iter().position(|e| e.text == standard)
@@ -369,7 +387,7 @@ impl Lexicon for RecentLexicon<'_> {
     fn candidates_into<'a>(&'a self, syls: &[Syllable], buf: &mut LookupBuffer<'a>) {
         self.base.candidates_into(syls, buf);
         let entries = &mut buf.entries;
-        if self.recent.chars.is_empty() {
+        if self.recent.chars.is_empty() && self.style == SpellingStyle::default() {
             if self.prefer_referent_pronoun(entries, syls) {
                 entries.sort_by(|a, b| a.cost.total_cmp(&b.cost).then_with(|| a.text.cmp(&b.text)));
             }
@@ -436,7 +454,7 @@ impl Lexicon for RecentLexicon<'_> {
     }
 
     fn bigram(&self, prev: &str, next: &str) -> f32 {
-        let next_twins = self.recent.standard_of(next).into_iter();
+        let next_twins = self.recent.standard_of(next, self.style).into_iter();
         let shared = next_twins
             .chain(self.bigram_siblings(next))
             .map(|twin| self.base.bigram(prev, &twin));
@@ -473,9 +491,9 @@ impl Lexicon for RecentLexicon<'_> {
     }
 
     fn preferred_spelling(&self, text: &str) -> Option<&str> {
-        self.base
-            .preferred_spelling(text)
-            .filter(|&standard| self.recent.standard_of(text).as_deref() != Some(standard))
+        self.base.preferred_spelling(text).filter(|&standard| {
+            self.recent.standard_of(text, self.style).as_deref() != Some(standard)
+        })
     }
 
     fn is_preferred_spelling(&self, text: &str) -> bool {
@@ -524,6 +542,54 @@ mod tests {
             })
             .collect();
         recent.over(&base).lookup(&syls)[0].text.clone()
+    }
+
+    #[test]
+    fn choices_transfer_across_words_but_local_style_wins() {
+        let mut lex = MemLexicon::from_tsv(LEX).unwrap();
+        let input = [
+            Syllable::parse("ㄊㄞˊ").unwrap(),
+            Syllable::parse("ㄋㄢˊ").unwrap(),
+        ];
+        let first = |lex: &MemLexicon, ctx| {
+            Recent::new(ctx, lex).over(lex).lookup(&input)[0]
+                .text
+                .clone()
+        };
+        lex.learn_spelling_style(&[("台灣".into(), 1.0), ("台風".into(), 50.0)].into());
+        assert_eq!(first(&lex, ""), "臺南");
+        lex.learn_spelling_style(&[("台灣".into(), 3.0)].into());
+        assert_eq!(first(&lex, ""), "台南");
+        assert_eq!(first(&lex, "臺灣"), "臺南");
+        lex.learn_spelling_style(&[("台灣".into(), 3.0), ("臺灣".into(), 2.0)].into());
+        assert_eq!(first(&lex, ""), "臺南");
+    }
+
+    #[test]
+    fn personal_spelling_stays_with_matching_words_and_local_context_wins() {
+        let mut lex = MemLexicon::from_tsv(
+            "那裡\tㄋㄚˋ ㄌㄧˇ\t100
+那裏\tㄋㄚˋ ㄌㄧˇ\t1
+了解\tㄌㄧㄠˇ ㄐㄧㄝˇ\t100
+瞭解\tㄌㄧㄠˇ ㄐㄧㄝˇ\t10
+理解\tㄌㄧˇ ㄐㄧㄝˇ\t50
+",
+        )
+        .unwrap();
+        let lookup = |lex: &MemLexicon, context: &str, a: &str, b: &str| {
+            let input = [Syllable::parse(a).unwrap(), Syllable::parse(b).unwrap()];
+            Recent::new(context, lex).over(lex).lookup(&input)[0]
+                .text
+                .clone()
+        };
+        lex.learn_spelling_style(&[("這裏".into(), 3.0), ("瞭解".into(), 4.0)].into());
+        assert_eq!(lookup(&lex, "", "ㄋㄚˋ", "ㄌㄧˇ"), "那裏");
+        assert_eq!(lookup(&lex, "家裡", "ㄋㄚˋ", "ㄌㄧˇ"), "那裡");
+        assert_eq!(lookup(&lex, "", "ㄌㄧㄠˇ", "ㄐㄧㄝˇ"), "瞭解");
+        assert_eq!(lookup(&lex, "瞭解，了解", "ㄌㄧㄠˇ", "ㄐㄧㄝˇ"), "了解");
+        assert_eq!(lookup(&lex, "", "ㄌㄧˇ", "ㄐㄧㄝˇ"), "理解");
+        lex.learn_spelling_style(&Default::default());
+        assert_eq!(lookup(&lex, "", "ㄋㄚˋ", "ㄌㄧˇ"), "那裡");
     }
 
     #[test]

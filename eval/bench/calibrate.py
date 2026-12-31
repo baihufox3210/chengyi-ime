@@ -246,6 +246,19 @@ def grouped_folds(cases):
     return folds
 
 
+def cross_fitted_costs(cases, examples, baseline, margin, harm_cost):
+    """Choose weights without seeing any case with the validation keystrokes."""
+    metrics = Metrics()
+    for fold in grouped_folds(cases):
+        validation = set(fold)
+        training = [row for i, row in enumerate(examples) if i not in validation]
+        weights = fit(training, *baseline, margin, harm_cost) if training else baseline
+        for i in fold:
+            row = examples[i]
+            metrics.record(row, fused_proposal(row, *weights, margin))
+    return metrics
+
+
 def cross_fitted_proposals(cases, examples):
     choices = [(0.0, None)] * len(examples)
     folds = grouped_folds(cases)
@@ -339,6 +352,7 @@ def main():
         baseline = settings["cost_weight"], settings["switch_bias"]
         margin = settings["switch_margin"]
         fitted = fit(train, *baseline, margin, args.harm_cost)
+        cost_cv = cross_fitted_costs(train_cases, train, baseline, margin, args.harm_cost)
         intercept, weights, prior = fit_probability(train)
         train_scores = probabilities(train, intercept, weights)
         cross_fitted = cross_fitted_proposals(train_cases, train)
@@ -356,6 +370,7 @@ def main():
 
     print(f"基準 IME_COST_WEIGHT={baseline[0]:g} IME_SWITCH_BIAS={baseline[1]:g}")
     print(f"校準 IME_COST_WEIGHT={fitted[0]:g} IME_SWITCH_BIAS={fitted[1]:g}")
+    print(f"成本融合交叉驗證　正確 {cost_cv.correct}/{len(train)}，誤改 {cost_cv.harmed}，修正 {cost_cv.fixed}")
     print(f"候選正確機率門檻 {threshold!r}，截距 {intercept!r}")
     names = ["ΔLM", "Δcost", "模型分差"]
     print("  " + "，".join(f"{name} {w!r}" for name, w in zip(names, weights, strict=True)))
