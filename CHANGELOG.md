@@ -8,6 +8,10 @@
 - On Windows, start the background process again for everyone who is signed in after an update, not only for whoever installed it.
 - On Windows, uninstalling with another administrator account also takes 澄意注音 off the keyboard list of everyone who is signed in.
 
+## 1.15.8 — 2026-12-31
+
+- Fix the input method icon showing as a broken image after an update on Linux, in DankMaterialShell and other tray hosts that were already running.
+
 ## 1.15.7 — 2026-12-31
 
 - Let the language model look for one more conversion among the dictionary words that match your keys, including words that the usual candidate limit leaves out. It competes with the original conversion under the same scoring.

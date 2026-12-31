@@ -189,11 +189,10 @@ jobs:
           verify_icons() {
             local share="$DESTDIR$1/share" icon size
             icon=$(sed -n 's/^Icon=//p' "$share/fcitx5/inputmethod/chengyi-ime.conf")
-            [[ "$icon" =~ ^chengyi-ime-[0-9a-f]{16}$ ]]
+            # Running tray hosts only find icon names they already knew, so it must not change.
+            [[ "$icon" == chengyi-ime ]]
             for size in 16 22 24 32 48 64 128 256; do
               test -s "$share/icons/hicolor/${size}x${size}/apps/chengyi-ime.png"
-              cmp "$share/icons/hicolor/${size}x${size}/apps/$icon.png" \
-                  "$share/icons/hicolor/${size}x${size}/apps/chengyi-ime.png"
             done
           }
           cmake --install build/fcitx5
