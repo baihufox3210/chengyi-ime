@@ -1175,3 +1175,20 @@ fn disabled_ghost_never_confirms_a_dictionary_completion() {
     assert!(p.run(&completion_job("你好")).ghost.is_none());
     assert!(seen.lock().unwrap().is_empty());
 }
+
+#[test]
+fn pruned_word_evidence_is_rescored_with_the_winner() {
+    let mut j = two_change_job(vec![Some(0.0); 4]);
+    j.candidates.extend(["甲丑".into(), "子乙".into()]);
+    let mut p = fake(&[("子", 5.0), ("丑", 0.2)], None);
+    assert_eq!(
+        p.confident_words(
+            "前文",
+            &j,
+            1,
+            &[0.0, 5.2, 0.2, f32::NEG_INFINITY],
+            &|| false
+        ),
+        [true, false]
+    );
+}

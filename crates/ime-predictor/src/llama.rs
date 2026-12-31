@@ -90,8 +90,10 @@ fn log_prob_set(logits: &[f32], lse: f32, set: &[LlamaToken]) -> Option<f32> {
     if vals.is_empty() {
         return None;
     }
+    // A subset cannot carry more than unit probability. Roundoff in the
+    // two reductions must not break the upper bound used during selection.
     let lp = log_sum_exp(&vals) - lse;
-    lp.is_finite().then_some(lp)
+    lp.is_finite().then_some(lp.min(0.0))
 }
 
 struct TokenPieces {
@@ -218,6 +220,14 @@ fn tree_batch_len(
     }
     items.len()
 }
+
+struct TreeControl<'a> {
+    stop: &'a dyn Fn() -> bool,
+    // A completed baseline and a test for whether a partial score loses.
+    bound: Option<(f32, Loses<'a>)>,
+}
+
+type Loses<'a> = &'a dyn Fn(usize, f32, f32) -> bool;
 
 const MAIN: i32 = 0;
 const SCRATCH: i32 = 1;
@@ -465,7 +475,7 @@ impl LlamaModel {
         tails: &[&[LlamaToken]],
         sets: &[Arc<[LlamaToken]>],
         scores: &mut [f32],
-        stop: &dyn Fn() -> bool,
+        control: TreeControl<'_>,
     ) -> Option<()> {
         let path = |i: usize| &tails[i][..tails[i].len() - 1];
         let mut free: Vec<i32> = (0..self.branches as i32)
@@ -484,10 +494,28 @@ impl LlamaModel {
             });
         }
         while !groups.is_empty() {
-            if stop() {
+            if (control.stop)() {
                 return None;
             }
-            let share = (self.max_outputs / groups.len()).max(1);
+            let mut share = (self.max_outputs / groups.len()).max(1);
+            if let Some((base, loses)) = control.bound {
+                for g in &mut groups {
+                    g.members.retain(|&i| {
+                        if loses(i, scores[i], base) {
+                            scores[i] = f32::NEG_INFINITY;
+                            false
+                        } else {
+                            true
+                        }
+                    });
+                }
+                groups.retain(|g| !g.members.is_empty());
+                if groups.is_empty() {
+                    break;
+                }
+                // Revisit the bound before decoding a long suffix.
+                share = share.min(2);
+            }
             let runs: Vec<usize> = groups
                 .iter()
                 .map(|g| {
@@ -514,7 +542,7 @@ impl LlamaModel {
                 self.reset();
                 return None;
             }
-            if stop() {
+            if (control.stop)() {
                 return None;
             }
             let mut next = Vec::new();
@@ -615,6 +643,17 @@ impl LlamaModel {
         right: &str,
         stop: &dyn Fn() -> bool,
     ) -> Option<Vec<f32>> {
+        self.score_batch(context, candidates, right, None, stop)
+    }
+
+    fn score_batch(
+        &mut self,
+        context: &str,
+        candidates: &[String],
+        right: &str,
+        loses: Option<Loses<'_>>,
+        stop: &dyn Fn() -> bool,
+    ) -> Option<Vec<f32>> {
         if stop() {
             return None;
         }
@@ -699,6 +738,9 @@ impl LlamaModel {
                 })
                 .count()
         };
+        // Keep batch membership stable so the baseline uses the same
+        // numerical path as full scoring, even when it sorts last.
+        let mut batches = Vec::new();
         while !rest.is_empty() {
             if stop() {
                 return None;
@@ -723,10 +765,32 @@ impl LlamaModel {
             }
             let (group, tail_rest) = rest.split_at(take);
             rest = tail_rest;
+            batches.push((flat, group));
+        }
+        let loses = loses.filter(|_| !self.on_gpu && batches.len() > 1);
+        let baseline = batches.iter().position(|(_, group)| group.contains(&0));
+        if let Some(i) = baseline.filter(|_| loses.is_some()) {
+            batches.swap(0, i);
+        }
+        for (batch_index, (flat, group)) in batches.into_iter().enumerate() {
+            if stop() {
+                return None;
+            }
+            let take = group.len();
+            let bound = loses
+                .filter(|_| batch_index > 0 || baseline.is_none())
+                .map(|test| (scores[0], test));
             let ok = if flat {
                 self.score_flat(start, group, &tails, &sets, &mut scores, stop)
             } else {
-                self.score_tree(start, group, &tails, &sets, &mut scores, stop)
+                self.score_tree(
+                    start,
+                    group,
+                    &tails,
+                    &sets,
+                    &mut scores,
+                    TreeControl { stop, bound },
+                )
             };
             // Both paths allocate scratch sequence IDs from the low end.
             for b in 0..take.min(branches) {
@@ -750,6 +814,16 @@ impl LanguageModel for LlamaModel {
         stop: &dyn Fn() -> bool,
     ) -> Option<Vec<f32>> {
         self.score_candidates(context, candidates, "", stop)
+    }
+
+    fn score_for_pick(
+        &mut self,
+        context: &str,
+        candidates: &[String],
+        loses: Loses<'_>,
+        stop: &dyn Fn() -> bool,
+    ) -> Option<Vec<f32>> {
+        self.score_batch(context, candidates, "", Some(loses), stop)
     }
 
     fn score_with_right_until(

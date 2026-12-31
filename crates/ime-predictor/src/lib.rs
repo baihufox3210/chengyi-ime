@@ -57,6 +57,18 @@ pub trait LanguageModel: Send {
         }
         self.score(context, candidates)
     }
+    /// Selection only. Entries that cannot beat candidate zero may be
+    /// returned as negative infinity. Full scoring always uses score_until.
+    fn score_for_pick(
+        &mut self,
+        context: &str,
+        candidates: &[String],
+        _loses: &dyn Fn(usize, f32, f32) -> bool,
+        stop: &dyn Fn() -> bool,
+    ) -> Option<Vec<f32>> {
+        self.score_until(context, candidates, stop)
+    }
+
     /// Score complete candidate + editor suffix strings in the same batch.
     fn score_with_right_until(
         &mut self,
@@ -332,15 +344,10 @@ impl Predictor {
             })
     }
 
-    fn fused(&self, job: &LlmJob, scores: &[f32], i: usize) -> f32 {
-        if i == 0 {
-            return scores[0];
-        }
+    fn fused(cfg: &PredictorConfig, job: &LlmJob, score: f32, i: usize) -> f32 {
         match (job.cost(0), job.cost(i)) {
-            (Some(c0), Some(ci)) => {
-                scores[i] - self.cfg.cost_weight * (ci - c0) - self.cfg.switch_bias
-            }
-            _ => scores[i] - self.cfg.switch_margin,
+            (Some(c0), Some(ci)) => score - cfg.cost_weight * (ci - c0) - cfg.switch_bias,
+            _ => score - cfg.switch_margin,
         }
     }
 
@@ -365,7 +372,17 @@ impl Predictor {
         if candidates.len() < 2 {
             return None;
         }
-        let scores = self.score_edits(context, candidates, &job.right_context, stale)?;
+        let scores = if self.calibration.is_none() && job.right_context.is_empty() {
+            let cfg = &self.cfg;
+            self.model.score_for_pick(
+                context,
+                candidates,
+                &|i, upper, base| Self::fused(cfg, job, upper, i) < base,
+                stale,
+            )?
+        } else {
+            self.score_edits(context, candidates, &job.right_context, stale)?
+        };
         if scores.len() != candidates.len() || !scores[0].is_finite() {
             return None;
         }
@@ -378,7 +395,7 @@ impl Predictor {
             let score = match &calibrated_ranks {
                 Some(ranks) => ranks[i],
                 None => {
-                    let score = self.fused(job, &scores, i);
+                    let score = Self::fused(&self.cfg, job, scores[i], i);
                     if score < scores[0] {
                         continue;
                     }
@@ -431,7 +448,10 @@ impl Predictor {
             .iter()
             .map(|text| {
                 let i = job.candidates.iter().position(|c| c == text)?;
-                Some(confident(scores[index], scores[i]))
+                // A pruned variant needs the full joint check below.
+                scores[i]
+                    .is_finite()
+                    .then(|| confident(scores[index], scores[i]))
             })
             .collect();
         if let Some(keep) = cached {

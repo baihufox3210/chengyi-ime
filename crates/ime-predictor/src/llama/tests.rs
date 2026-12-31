@@ -516,3 +516,41 @@ fn many_shared_endings_match_individual_scores() {
         .collect();
     assert!(close(&scores, &individual), "{scores:?} {individual:?}");
 }
+
+#[test]
+#[ignore = "需要 IME_LLAMA_MODEL 指向 GGUF 模型檔"]
+fn selection_prunes_only_losing_paths_and_preserves_full_scores() {
+    let mut model = real_model_with_branches(Some(1));
+    let mut candidates = strings(&[
+        "明天一起去公園",
+        "後天一起去學校",
+        "晚上一起吃火鍋",
+        "早上記得帶雨傘",
+    ]);
+    let context = "請大家";
+    for _ in 0..candidates.len() {
+        candidates.rotate_left(1);
+        let full = model.score(context, &candidates).unwrap();
+        let selected = model
+            .score_for_pick(
+                context,
+                &candidates,
+                &|i, upper, base| {
+                    assert_ne!(i, 0);
+                    assert!((base - full[0]).abs() < 0.05);
+                    upper - if i == 1 { 10000.0 } else { 0.0 } < base
+                },
+                &|| false,
+            )
+            .unwrap();
+        assert_eq!(selected[1], f32::NEG_INFINITY);
+        for (i, &score) in selected.iter().enumerate() {
+            if score.is_finite() {
+                assert!((score - full[i]).abs() < 0.05);
+            } else {
+                assert!(i == 1 || full[i] < full[0]);
+            }
+        }
+        assert!(close(&full, &model.score(context, &candidates).unwrap()));
+    }
+}
