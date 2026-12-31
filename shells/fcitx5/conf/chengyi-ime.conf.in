@@ -1,6 +1,6 @@
 [InputMethod]
 Name=澄意注音
-Icon=chengyi-ime
+Icon=@TRAY_ICON_PATH@
 Label=注
 LangCode=zh_TW
 Addon=chengyi-ime

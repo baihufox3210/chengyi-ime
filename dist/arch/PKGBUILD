@@ -1,14 +1,14 @@
 pkgname=chengyi-ime
-pkgver=1.15.1
+pkgver=1.15.2
 pkgrel=1
 pkgdesc='Chinese-English zhuyin input method for fcitx5 with an on-device language model'
 arch=('x86_64')
 url='https://github.com/baihufox3210/chengyi-ime'
 license=('MIT' 'LGPL-2.1-or-later' 'CC-BY-4.0' 'Apache-2.0' 'CC-BY-SA-4.0' 'CC-BY-NC-SA-4.0' 'LicenseRef-CC-BY-ND-3.0-TW')
-depends=('fcitx5' 'gcc-libs' 'glibc' 'qt6-base' 'qt6-declarative' 'qt6-svg')
+depends=('fcitx5' 'gcc-libs' 'glibc' 'hicolor-icon-theme' 'qt6-base' 'qt6-declarative' 'qt6-svg')
 optdepends=('polkit: 透過管理工具授權安裝更新' 'curl: 透過管理工具下載更新')
 makedepends=('cargo' 'clang' 'cmake' 'git' 'extra-cmake-modules' 'nlohmann-json'
-             'wayland-protocols' 'plasma-wayland-protocols' 'python')
+             'librsvg' 'wayland-protocols' 'plasma-wayland-protocols' 'python')
 options=('!lto' '!debug' '!strip')
 install=chengyi-ime.install
 
