@@ -143,6 +143,12 @@ bool testPopups(bool capture) {
     candidates.show(&context, 0, nullptr, {});
     if (!check(!candidates.visible(), "an empty page closes the window")) return false;
 
+    // A caret at the edge of a scrolled line is only partly visible.
+    context.view.clip = TRUE;
+    candidates.show(&context, 0, nullptr, words);
+    if (!check(candidates.visible(), "show candidates at a clipped caret")) return false;
+    context.view.clip = FALSE;
+
     // A click can close the window that is handling it.
     CandidateWindow *self = nullptr;
     int clicks = 0;
