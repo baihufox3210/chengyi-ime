@@ -1,9 +1,12 @@
-// Drives the whole text service with a fake document and without the daemon.
+// Drives the whole text service with a fake document, without the daemon unless asked to.
 #include "fakes.h"
 #include "popup.h"
 
 #include <cstdio>
+#include <memory>
 #include <string>
+#include <string_view>
+#include <vector>
 
 HMODULE module;
 
@@ -188,16 +191,105 @@ bool testPalette(ITfKeyEventSink *keys, ITfTextLayoutSink *layout, Document &doc
            check(!findPopup(), "close the palette");
 }
 
+struct Program {
+    explicit Program(HWND owner) : document(owner) {}
+    ~Program() {
+        if (service) service->Deactivate();
+    }
+    bool start() {
+        return SUCCEEDED(createTextService(IID_ITfTextInputProcessorEx,
+                                           reinterpret_cast<void **>(service.GetAddressOf()))) &&
+               SUCCEEDED(service.As(&keys)) && SUCCEEDED(service->ActivateEx(&manager, 1, 0));
+    }
+    void type() {
+        press(keys.Get(), &document, 'E', true);
+        press(keys.Get(), &document, VK_ESCAPE);
+    }
+
+    Manager manager;
+    Document document;
+    ComPtr<ITfTextInputProcessorEx> service;
+    ComPtr<ITfKeyEventSink> keys;
+};
+
+void pump(DWORD duration) {
+    const auto end = GetTickCount64() + duration;
+    while (GetTickCount64() < end) {
+        MSG message;
+        while (PeekMessageW(&message, nullptr, 0, 0, PM_REMOVE)) DispatchMessageW(&message);
+        Sleep(10);
+    }
+}
+
+using Client = std::unique_ptr<Frontend, decltype(&chengyi_tsf_free)>;
+
+Client connect() {
+    Client client(chengyi_tsf_new(u".", 1), chengyi_tsf_free);
+    if (client) chengyi_tsf_focus(client.get(), u"test.exe", 8, true);
+    return client;
+}
+
+// Stands for a program that the user switches to.
+DWORD WINAPI otherProgram(void *) {
+    const HWND window = CreateWindowExW(0, L"STATIC", L"other", WS_OVERLAPPEDWINDOW | WS_VISIBLE, 150, 150, 300, 200,
+                                        nullptr, nullptr, module, nullptr);
+    SetForegroundWindow(window);
+    MSG message;
+    while (GetMessageW(&message, nullptr, 0, 0) > 0) DispatchMessageW(&message);
+    DestroyWindow(window);
+    return 0;
+}
+
+// The daemon serves 32 connections, and programs that were typed in stay open for days.
+bool testConnections(HWND owner) {
+    std::vector<std::unique_ptr<Program>> programs;
+    for (int i = 0; i < 40; ++i) {
+        programs.push_back(std::make_unique<Program>(owner));
+        if (!check(programs.back()->start(), "activate the service")) return false;
+        programs.back()->type();
+    }
+    if (!check(!chengyi_tsf_has_remote(connect().get()), "use up the daemon's connections")) return false;
+
+    ShowWindow(owner, SW_SHOW);
+    SetForegroundWindow(owner);
+    // Another window may keep the foreground when nobody uses the desktop.
+    if (GetForegroundWindow() == owner) {
+        pump(3 * CHENGYI_IDLE_MS);
+        if (!check(!chengyi_tsf_has_remote(connect().get()), "stay connected in the focused program")) return false;
+    }
+
+    DWORD thread = 0;
+    const HANDLE other = CreateThread(nullptr, 0, otherProgram, nullptr, 0, &thread);
+    pump(3 * CHENGYI_IDLE_MS);
+    if (other) {
+        PostThreadMessageW(thread, WM_QUIT, 0, 0);
+        WaitForSingleObject(other, 5'000);
+        CloseHandle(other);
+    }
+    std::vector<Client> clients;
+    for (int i = 0; i < 31; ++i) {
+        clients.push_back(connect());
+        if (!check(chengyi_tsf_has_remote(clients.back().get()), "connect once other programs are idle")) return false;
+    }
+    programs.front()->type();
+    return check(!chengyi_tsf_has_remote(connect().get()), "connect again when typing resumes");
+}
+
 } // namespace
 
-int main() {
+int main(int argc, char **argv) {
     module = GetModuleHandleW(nullptr);
     CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
-    SetEnvironmentVariableW(L"CHENGYI_IME_ENDPOINT", L"\\\\.\\pipe\\chengyi-tsf-service-test-without-daemon");
+    const bool daemon = argc == 2 && std::string_view(argv[1]) == "daemon";
+    if (!daemon) {
+        SetEnvironmentVariableW(L"CHENGYI_IME_ENDPOINT", L"\\\\.\\pipe\\chengyi-tsf-service-test-without-daemon");
+    }
     const HWND owner = CreateWindowExW(0, L"STATIC", L"owner", WS_OVERLAPPEDWINDOW, 100, 100, 700, 500,
                                        nullptr, nullptr, module, nullptr);
     bool passed = false;
-    {
+    if (daemon) {
+        passed = testConnections(owner);
+    } else {
         Manager manager;
         Document document(owner);
         ComPtr<ITfTextInputProcessorEx> service;

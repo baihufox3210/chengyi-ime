@@ -69,7 +69,8 @@ if(BUILD_TESTING)
     color_text.cpp display_attributes.cpp popup.cpp)
   add_dependencies(chengyi-tsf-service-test chengyi-tsf-rust)
   target_include_directories(chengyi-tsf-service-test PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
-  target_compile_definitions(chengyi-tsf-service-test PRIVATE UNICODE _UNICODE NOMINMAX _WIN32_WINNT=0x0A00)
+  target_compile_definitions(chengyi-tsf-service-test PRIVATE UNICODE _UNICODE NOMINMAX _WIN32_WINNT=0x0A00
+    CHENGYI_IDLE_MS=1000)
   target_link_libraries(chengyi-tsf-service-test PRIVATE "${RUST_LIBRARY}" uuid ole32 oleaut32 user32
     gdi32 comctl32 dwmapi ${RUST_WINDOWS_SYSTEM_LIBRARIES})
   if(MSVC)

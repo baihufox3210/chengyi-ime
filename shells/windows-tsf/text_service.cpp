@@ -360,6 +360,18 @@ private:
     std::wstring text_;
 };
 
+#ifndef CHENGYI_IDLE_MS
+#define CHENGYI_IDLE_MS 30'000
+#endif
+
+bool threadHasFocus() {
+    GUITHREADINFO info{};
+    info.cbSize = sizeof(info);
+    HWND window = GetGUIThreadInfo(0, &info) ? info.hwndFocus : nullptr;
+    if (!window) window = GetForegroundWindow();
+    return window && GetWindowThreadProcessId(window, nullptr) == GetCurrentThreadId();
+}
+
 class TextService final : public ITfTextInputProcessorEx, public ITfKeyEventSink,
                           public ITfThreadMgrEventSink, public ITfCompositionSink,
                           public ITfTextEditSink, public ITfTextLayoutSink,
@@ -831,10 +843,21 @@ private:
     void pollRemote() {
         // A model that is still loading can answer long after the last key.
         const auto idle = GetTickCount64() - lastKeyAt_;
-        if (!frontend_ || !context_ || (idle >= 30'000 && !composition_ && !ghostCaret_) ||
-            !chengyi_tsf_has_remote(frontend_.get())) {
+        if (!frontend_ || !context_ || !chengyi_tsf_has_remote(frontend_.get())) {
             stopPolling();
             return;
+        }
+        if (idle >= kIdlePoll && !composition_) {
+            // The daemon serves few connections, and TSF does not promise to say when another
+            // program takes the focus. The next key connects again.
+            if (!threadHasFocus()) {
+                finishContext();
+                return;
+            }
+            if (!ghostCaret_) {
+                setPollInterval(kIdlePoll);
+                return;
+            }
         }
         if (idle >= 5'000 && !setPollInterval(kSlowPoll)) return;
         // Take a document lock only when the daemon has sent something.
@@ -1028,6 +1051,7 @@ private:
     HWND timerWindow_ = nullptr;
     static constexpr UINT kFastPoll = 30;
     static constexpr UINT kSlowPoll = 250;
+    static constexpr UINT kIdlePoll = CHENGYI_IDLE_MS;
     UINT pollInterval_ = 0;
     ULONGLONG lastKeyAt_ = 0;
     ULONGLONG focusedAt_ = 0;
