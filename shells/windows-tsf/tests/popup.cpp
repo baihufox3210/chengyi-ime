@@ -149,6 +149,14 @@ bool testPopups(bool capture) {
     if (!check(candidates.visible(), "show candidates at a clipped caret")) return false;
     context.view.clip = FALSE;
 
+    // Windowless controls have no window of their own.
+    Context windowless(nullptr);
+    ShowWindow(owner, SW_SHOWNA);
+    SetFocus(owner);
+    candidates.show(&windowless, 0, nullptr, words);
+    if (!check(GetFocus() == owner && candidates.visible(), "show candidates in a windowless control")) return false;
+    candidates.show(&context, 0, nullptr, {});
+
     // A click can close the window that is handling it.
     CandidateWindow *self = nullptr;
     int clicks = 0;

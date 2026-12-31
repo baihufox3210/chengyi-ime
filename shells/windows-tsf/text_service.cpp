@@ -254,10 +254,10 @@ public:
     }
 
     void show(ITfContextView *view, TfEditCookie cookie, ITfRange *caret, const std::wstring &text) {
-        HWND owner = nullptr;
+        const HWND owner = viewWindow(view);
         RECT anchor{};
         RECT viewport{};
-        if (FAILED(view->GetWnd(&owner)) || !owner ||
+        if (!owner ||
             GetAncestor(owner, GA_ROOT) != GetForegroundWindow() ||
             !caretRect(view, cookie, caret, owner, &anchor) ||
             FAILED(view->GetScreenExt(&viewport))) {
