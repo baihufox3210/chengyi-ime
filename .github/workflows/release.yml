@@ -10,7 +10,7 @@ on:
         type: choice
         options:
           - arch
-          - windows-preview
+          - windows
         default: arch
 
 permissions:
@@ -59,7 +59,7 @@ jobs:
 
   publish:
     if: github.event_name == 'push' && github.ref_type == 'tag'
-    needs: [arch, checks]
+    needs: [arch, windows, checks]
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -67,19 +67,27 @@ jobs:
       - uses: actions/download-artifact@v7
         with:
           name: chengyi-ime-x86_64
+          path: arch
+      - uses: actions/download-artifact@v7
+        with:
+          name: windows-x64
+          path: windows
       - name: Publish the release
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          sha256sum --check SHA256SUMS
+          (cd arch && sha256sum --check SHA256SUMS)
+          (cd windows && sha256sum --check SHA256SUMS)
+          # Both updaters look up their package by name in this one file.
+          cat arch/SHA256SUMS windows/SHA256SUMS > SHA256SUMS
           # Don't publish an earlier build after a tag was moved.
           test "$(gh api "repos/$GITHUB_REPOSITORY/commits/$GITHUB_REF_NAME" --jq .sha)" = "$GITHUB_SHA"
           gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" \
             --verify-tag --title "$GITHUB_REF_NAME" --generate-notes \
-            chengyi-ime-x86_64.pkg.tar.zst SHA256SUMS
+            arch/chengyi-ime-x86_64.pkg.tar.zst windows/chengyi-ime-windows-x64-setup.exe SHA256SUMS
 
   windows-data:
-    if: github.event_name == 'workflow_dispatch' && inputs.package == 'windows-preview'
+    if: github.event_name == 'push' || inputs.package == 'windows'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v5
@@ -110,7 +118,7 @@ jobs:
           path: ${{ runner.temp }}/windows-data
           if-no-files-found: error
 
-  windows-preview:
+  windows:
     needs: windows-data
     runs-on: windows-2022
     steps:
@@ -124,7 +132,7 @@ jobs:
           path: ${{ runner.temp }}/windows-data
       - run: python -m pip install aqtinstall==3.3.0
       - run: python -m aqt install-qt windows desktop 6.8.3 win64_msvc2022_64 --outputdir "${{ runner.temp }}/Qt"
-      - name: Build and archive the Windows x64 package
+      - name: Build the Windows x64 installer
         shell: pwsh
         run: |
           $data = Join-Path $env:RUNNER_TEMP 'windows-data'
@@ -145,25 +153,21 @@ jobs:
           $version = (cargo metadata --locked --no-deps --format-version 1 | ConvertFrom-Json).packages |
             Where-Object name -eq 'ime-daemon' | Select-Object -ExpandProperty version
           if (!$version) { throw 'Could not determine the Windows package version.' }
-          $name = "chengyi-ime-$version-windows-x64-preview.zip"
+          # The manager compares this version with the release tag.
+          if ($env:GITHUB_REF_TYPE -eq 'tag' -and "v$version" -ne $env:GITHUB_REF_NAME) {
+            throw "The tag $env:GITHUB_REF_NAME does not match version $version in Cargo.toml."
+          }
           $out = New-Item -ItemType Directory -Path "$env:RUNNER_TEMP/windows-release"
-          $zip = Join-Path $out.FullName $name
-          Compress-Archive -Path "$stage/*" -DestinationPath $zip
-          $hash = (Get-FileHash -LiteralPath $zip -Algorithm SHA256).Hash.ToLowerInvariant()
-          "$hash  $name" | Set-Content -LiteralPath "$out/SHA256SUMS" -Encoding ascii
-          "CHENGYI_RELEASE_ZIP=$zip" >> $env:GITHUB_ENV
           $exe = ./dist/windows/build-installer.ps1 -Stage $stage -Version $version -OutputDir $out.FullName
           $hash = (Get-FileHash -LiteralPath $exe -Algorithm SHA256).Hash.ToLowerInvariant()
-          "$hash  $(Split-Path -Leaf $exe)" | Add-Content -LiteralPath "$out/SHA256SUMS" -Encoding ascii
-          "CHENGYI_RELEASE_INSTALLER=$exe" >> $env:GITHUB_ENV
-      - name: Verify the archived package on Windows
-        shell: pwsh
-        run: ./dist/windows/smoke-package.ps1 -Zip $env:CHENGYI_RELEASE_ZIP
+          # sha256sum on Linux reads this file, so end the line with a bare LF.
+          [IO.File]::WriteAllText("$out/SHA256SUMS", "$hash  $(Split-Path -Leaf $exe)`n")
+          "CHENGYI_INSTALLER=$exe" >> $env:GITHUB_ENV
       - name: Verify the installer on Windows
         shell: pwsh
-        run: ./dist/windows/smoke-installer.ps1 -Installer $env:CHENGYI_RELEASE_INSTALLER
+        run: ./dist/windows/smoke-installer.ps1 -Installer $env:CHENGYI_INSTALLER -Complete
       - uses: actions/upload-artifact@v6
         with:
-          name: windows-x64-preview
+          name: windows-x64
           path: ${{ runner.temp }}/windows-release
           if-no-files-found: error

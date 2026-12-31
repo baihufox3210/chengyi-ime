@@ -1,11 +1,15 @@
 ﻿; Builds the single-file Windows installer from a package staged by build.ps1.
-; build-installer.ps1 passes StageDir, RedistDir, AppVersion, OutputDir and OutputName.
+; build-installer.ps1 passes Arch, StageDir, RedistDir, AppVersion, OutputDir and OutputName.
+
+#ifndef Arch
+  #define Arch "x64"
+#endif
 
 #ifndef StageDir
   #error Pass /DStageDir=<package staged by build.ps1>
 #endif
 #ifndef RedistDir
-  #error Pass /DRedistDir=<folder with vc_redist.x64.exe and vc_redist.x86.exe>
+  #error Pass /DRedistDir=<folder with vc_redist.<arch>.exe and vc_redist.x86.exe>
 #endif
 #ifndef AppVersion
   #define AppVersion "0.0.0"
@@ -25,8 +29,13 @@ AppPublisher=宋宣錕
 AppPublisherURL=https://github.com/baihufox3210/chengyi-ime
 DefaultDirName={autopf}\Chengyi IME
 DisableProgramGroupPage=yes
+#if Arch == "arm64"
+ArchitecturesAllowed=arm64
+ArchitecturesInstallIn64BitMode=arm64
+#else
 ArchitecturesAllowed=x64os
 ArchitecturesInstallIn64BitMode=x64os
+#endif
 PrivilegesRequired=admin
 MinVersion=10.0
 WizardStyle=modern
@@ -38,26 +47,37 @@ OutputBaseFilename={#OutputName}
 Compression=lzma2/max
 SolidCompression=yes
 ; The TSF DLL is loaded by every app that takes text, so never offer to close them all.
+; MoveFilesAside lets an upgrade replace it anyway.
 CloseApplications=no
 
 [Files]
 Source: "{#StageDir}\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs restartreplace uninsrestartdelete
 Source: "keyboard.ps1"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\..\shells\windows-tsf\chengyi.ico"; DestDir: "{app}"; Flags: ignoreversion
-Source: "{#RedistDir}\vc_redist.x64.exe"; Flags: dontcopy
+Source: "{#RedistDir}\vc_redist.{#Arch}.exe"; Flags: dontcopy
 Source: "{#RedistDir}\vc_redist.x86.exe"; Flags: dontcopy
 
 [InstallDelete]
-; Older manual installs started the daemon from a per-user shortcut.
+; Left by the older ZIP packages.
 Type: files; Name: "{userstartup}\Chengyi IME.lnk"
-; Packages now ship lexicon.bin.
 Type: files; Name: "{app}\lexicon.tsv"
+Type: files; Name: "{app}\setup.ps1"
+Type: files; Name: "{app}\package.json"
 
 [Icons]
 Name: "{commonstartup}\Chengyi IME"; Filename: "{app}\chengyi-ime-daemon.exe"; WorkingDir: "{app}"
 Name: "{autoprograms}\澄意注音設定"; Filename: "{app}\chengyi-ime-manager.exe"; WorkingDir: "{app}"; Flags: createonlyiffileexists
 
+[Messages]
+FinishedLabel=[name] 已安裝完成。已開啟的程式要重新開啟，才會使用新版輸入法。
+
 [Code]
+const
+  AsideMark = '.replaced-';
+
+var
+  AsideFrom, AsideTo: TStringList;
+
 function RunHidden(const Exe, Params: String): Integer;
 begin
   if not Exec(Exe, Params, '', SW_HIDE, ewWaitUntilTerminated, Result) then
@@ -70,6 +90,75 @@ var
 begin
   Exec(ExpandConstant('{sys}\taskkill.exe'), '/f /im chengyi-ime-daemon.exe', '', SW_HIDE, ewWaitUntilTerminated, Code);
   Exec(ExpandConstant('{sys}\taskkill.exe'), '/f /im chengyi-ime-manager.exe', '', SW_HIDE, ewWaitUntilTerminated, Code);
+end;
+
+{ Windows can rename a program, DLL or mapped file while it is in use, but cannot overwrite it.
+  Moving it aside lets new programs load the new version at once and leaves nothing pending on
+  the real name, which would block the next upgrade until a restart. }
+procedure MoveFileAside(const Path: String);
+var
+  Target: String;
+begin
+  if not FileExists(Path) then
+    exit;
+  Target := Path + AsideMark + GetDateTimeString('yyyymmddhhnnss', #0, #0);
+  if RenameFile(Path, Target) then begin
+    AsideFrom.Add(Path);
+    AsideTo.Add(Target);
+  end else
+    Log('Could not move ' + Path + ' aside.');
+end;
+
+procedure RemoveAsideFiles(const Dir: String);
+var
+  Found: TFindRec;
+begin
+  if not FindFirst(Dir + '\*' + AsideMark + '*', Found) then
+    exit;
+  try
+    repeat
+      if not DeleteFile(Dir + '\' + Found.Name) then
+        RestartReplace(Dir + '\' + Found.Name, '');
+    until not FindNext(Found);
+  finally
+    FindClose(Found);
+  end;
+end;
+
+procedure MoveFilesAside;
+begin
+  AsideFrom := TStringList.Create;
+  AsideTo := TStringList.Create;
+  MoveFileAside(ExpandConstant('{app}\chengyi-tsf.dll'));
+  MoveFileAside(ExpandConstant('{app}\chengyi-tsf-arm64.dll'));
+  MoveFileAside(ExpandConstant('{app}\chengyi-tsf-x64.dll'));
+  MoveFileAside(ExpandConstant('{app}\x86\chengyi-tsf.dll'));
+  MoveFileAside(ExpandConstant('{app}\lexicon.bin'));
+  MoveFileAside(ExpandConstant('{app}\bigram.bin'));
+  MoveFileAside(ExpandConstant('{app}\models\model.gguf'));
+  MoveFileAside(ExpandConstant('{app}\chengyi-ime-daemon.exe'));
+  MoveFileAside(ExpandConstant('{app}\chengyi-ime-manager.exe'));
+end;
+
+procedure CleanUpAsideFiles;
+begin
+  RemoveAsideFiles(ExpandConstant('{app}'));
+  RemoveAsideFiles(ExpandConstant('{app}\x86'));
+  RemoveAsideFiles(ExpandConstant('{app}\models'));
+  AsideFrom.Clear;
+  AsideTo.Clear;
+end;
+
+{ Puts back whatever an interrupted installation did not replace. }
+procedure RestoreAsideFiles;
+var
+  I: Integer;
+begin
+  if AsideFrom = nil then
+    exit;
+  for I := 0 to AsideFrom.Count - 1 do
+    if FileExists(AsideTo[I]) and not FileExists(AsideFrom[I]) then
+      RenameFile(AsideTo[I], AsideFrom[I]);
 end;
 
 procedure InstallRedist(const Arch: String);
@@ -103,23 +192,55 @@ begin
   Result := '';
 end;
 
-procedure CurStepChanged(CurStep: TSetupStep);
+procedure RegisterInputMethod;
 var
   Code: Integer;
 begin
-  if CurStep <> ssPostInstall then
-    exit;
   WizardForm.StatusLabel.Caption := 'Installing the Microsoft Visual C++ runtime...';
-  InstallRedist('x64');
+  InstallRedist('{#Arch}');
   InstallRedist('x86');
   WizardForm.StatusLabel.Caption := 'Registering the input method...';
-  RegisterDll(ExpandConstant('{sys}\regsvr32.exe'), '', ExpandConstant('{app}\chengyi-tsf.dll'));
+  { An ARM64X package registers one forwarder for ARM64 and x64 programs. }
+  if FileExists(ExpandConstant('{app}\chengyi-tsf-arm64.dll')) then
+    RegisterDll(ExpandConstant('{sys}\regsvr32.exe'), '/n /i:arm64x', ExpandConstant('{app}\chengyi-tsf.dll'))
+  else
+    RegisterDll(ExpandConstant('{sys}\regsvr32.exe'), '', ExpandConstant('{app}\chengyi-tsf.dll'));
   RegisterDll(ExpandConstant('{syswow64}\regsvr32.exe'), '/n /i:com-only', ExpandConstant('{app}\x86\chengyi-tsf.dll'));
-  { Adding the keyboard and starting the daemon happen for the signed-in user. }
+  { Adding the keyboard and starting the programs happen for the signed-in user. }
   if not ExecAsOriginalUser(ExpandConstant('{sys}\WindowsPowerShell\v1.0\powershell.exe'), KeyboardParams('Add'),
                             '', SW_HIDE, ewWaitUntilTerminated, Code) or (Code <> 0) then
     Log('Could not add the keyboard to the language list (code ' + IntToStr(Code) + ').');
+end;
+
+procedure StartPrograms;
+var
+  Code: Integer;
+begin
   ExecAsOriginalUser(ExpandConstant('{app}\chengyi-ime-daemon.exe'), '', ExpandConstant('{app}'), SW_HIDE, ewNoWait, Code);
+  { The manager's update button closes the manager and expects it back. }
+  if ExpandConstant('{param:RELAUNCH|0}') = '1' then
+    ExecAsOriginalUser(ExpandConstant('{app}\chengyi-ime-manager.exe'), '', ExpandConstant('{app}'), SW_SHOWNORMAL, ewNoWait, Code);
+end;
+
+procedure CurStepChanged(CurStep: TSetupStep);
+begin
+  if CurStep = ssInstall then
+    MoveFilesAside;
+  if CurStep <> ssPostInstall then
+    exit;
+  CleanUpAsideFiles;
+  { StopProcesses closed the daemon, so start it again even if a later step fails. An upgrade
+    keeps the registration of the previous version. }
+  try
+    RegisterInputMethod;
+  finally
+    StartPrograms;
+  end;
+end;
+
+procedure DeinitializeSetup;
+begin
+  RestoreAsideFiles;
 end;
 
 procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
@@ -130,4 +251,7 @@ begin
   RunHidden(ExpandConstant('{sys}\WindowsPowerShell\v1.0\powershell.exe'), KeyboardParams('Remove'));
   RunHidden(ExpandConstant('{syswow64}\regsvr32.exe'), '/s /u /n /i:com-only "' + ExpandConstant('{app}\x86\chengyi-tsf.dll') + '"');
   RunHidden(ExpandConstant('{sys}\regsvr32.exe'), '/s /u "' + ExpandConstant('{app}\chengyi-tsf.dll') + '"');
+  { Otherwise files in use would be deleted on restart, even if a new version was installed by then. }
+  MoveFilesAside;
+  CleanUpAsideFiles;
 end;

@@ -1,14 +1,14 @@
 # 澄意注音 Windows 版
 
-Windows 11 使用 TSF 輸入法。桌面應用程式透過每使用者的本機 named pipe 連到 `chengyi-ime-daemon.exe`，共用模型、個人詞庫和輸入紀錄。背景程序未啟動或處於 AppContainer／UI-less 模式時，TSF DLL 仍可用唯讀詞庫離線解碼。密碼、PIN 與私人欄位不送入引擎。歷史紀錄加密金鑰由目前 Windows 帳戶的 DPAPI 保護。
+Windows 11 使用 TSF 輸入法。桌面應用程式透過每使用者的本機 named pipe 連到 `chengyi-ime-daemon.exe`，共用模型、個人詞庫和輸入紀錄。背景程序未啟動或處於 AppContainer／UI-less 模式時，TSF DLL 仍可用唯讀詞庫和符號盤離線輸入。組字途中背景程序中斷時，會在離線模式接著組字。市集應用程式等 AppContainer 不會連到背景程序，避免它們讀取個人詞庫。密碼、PIN 與私人欄位不送入引擎。歷史紀錄加密金鑰由目前 Windows 帳戶的 DPAPI 保護。
 
-## 下載 Windows 11 x64 預覽版
+## 安裝與更新
 
-從 [GitHub Release](https://github.com/baihufox3210/chengyi-ime/releases/tag/windows-v1.4.0-preview.1) 下載 ZIP 和 `SHA256SUMS`。用 PowerShell 執行 `Get-FileHash .\chengyi-ime-1.4.0-windows-x64-preview.zip` 並核對 SHA-256。這是未簽署的預覽版。若 Windows 封鎖已核對的 ZIP，可在 ZIP 的內容視窗選擇「解除封鎖」再解壓縮。
+從 [最新的 GitHub Release](https://github.com/baihufox3210/chengyi-ime/releases/latest) 下載 `chengyi-ime-windows-x64-setup.exe` 並執行。它會一次完成全部步驟：安裝 Microsoft Visual C++ 執行階段（x64 與 x86）、複製檔案、註冊兩個 TSF DLL、把「澄意注音」加入目前使用者的鍵盤清單、設定登入時啟動 daemon 並立即啟動。安裝檔尚未簽署，可以用 `Get-FileHash` 和同一頁的 `SHA256SUMS` 核對。
 
-之後的預覽版另附單一安裝檔 `chengyi-ime-<版本>-windows-x64-setup.exe`，同樣列在 `SHA256SUMS`。執行後會一次完成全部步驟：安裝 Microsoft Visual C++ 執行階段（x64 與 x86）、複製檔案、註冊兩個 TSF DLL、把「澄意注音」加入目前使用者的鍵盤清單、設定登入時啟動 daemon 並立即啟動。解除安裝可從 Windows 的「已安裝的應用程式」移除。
+之後在管理器側邊欄底部按「更新」即可。它會下載最新正式版的安裝檔、核對 SHA-256，在系統授權後安裝，再重新開啟管理器。也可以直接執行新的安裝檔。更新時不必關閉其他程式或重新開機，使用中的舊檔會改名並在下次開機時刪除。已經開啟的程式要重新開啟，才會載入新版輸入法。
 
-使用 ZIP 時，先安裝 [Microsoft Visual C++ v14 Redistributable](https://learn.microsoft.com/en-us/cpp/windows/latest-supported-vc-redist/) 的 x64 與 x86 版本，然後依下方的安裝步驟執行 `setup.ps1`。
+解除安裝可從 Windows 的「已安裝的應用程式」移除。個人資料位於 `%LOCALAPPDATA%\chengyi-ime`，解除安裝時會保留。
 
 ## 建置套件
 
@@ -24,29 +24,23 @@ x64 套件同時編譯 x86 DLL，供 32 位元應用程式使用。ARM64 套件�
 
 `-SigningThumbprint` 使用目前使用者憑證存放區中的程式碼簽章憑證和 Windows SDK 的 SignTool。未提供憑證時產出開發套件。正式散布前須簽署並在目標 Windows 版本做安裝測試。 [Microsoft 第三方 IME 規格](https://learn.microsoft.com/en-us/windows/apps/design/input/input-method-editors)
 
-## 安裝與驗證
+### 產生安裝檔
 
-使用安裝檔時只需執行它，再跳到下方切換輸入法的測試。安裝檔由 `dist\windows\build-installer.ps1 -Stage <套件目錄> -Version <版本> -OutputDir <輸出目錄>` 以 Inno Setup 6 產生。
-
-使用 ZIP 時，解壓縮 ZIP 或使用建置腳本取得套件目錄。在該目錄開啟原生 **64 位元系統管理員 PowerShell** 後執行：
+`build.ps1` 會輸出套件目錄，再交給 Inno Setup 6：
 
 ```powershell
-Set-ExecutionPolicy -Scope Process RemoteSigned
-.\setup.ps1 -Action Install
+.\dist\windows\build-installer.ps1 -Stage <套件目錄> -Version <版本> -OutputDir <輸出目錄>
 ```
 
-回到一般使用者的 PowerShell 啟動 daemon，並設定登入時啟動：
+ARM64 套件加上 `-Architecture ARM64`。
 
-```powershell
-Set-ExecutionPolicy -Scope Process RemoteSigned
-& "$env:ProgramW6432\Chengyi IME\setup.ps1" -Action EnableStartup
-```
+## 驗證
 
-在 Windows 的 **設定 → 時間與語言 → 語言與地區 → 中文（繁體，台灣）→ 語言選項 → 鍵盤** 加入「澄意注音」。重新開啟記事本後按 `Win + Space` 切換。用範例詞庫可以輸入 `su3cl3`，按 `↓` 顯示候選，按 `1` 選字，接著輸入空白與大寫 `OK` 再按 `Enter` 送字。測試時也請確認 `Esc` 取消、切換視窗時候選窗關閉、密碼欄不攔截按鍵，以及停止 daemon 後仍能用唯讀詞庫輸入。
+在 Windows 的 **設定 → 時間與語言 → 語言與地區 → 中文（繁體，台灣）→ 語言選項 → 鍵盤** 確認已有「澄意注音」，沒有就手動加入。重新開啟記事本後按 `Win + Space` 切換。用範例詞庫可以輸入 `su3cl3`，按 `↓` 顯示候選，按 `1` 選字，接著輸入空白與大寫 `OK` 再按 `Enter` 送字。測試時也請確認 `Esc` 取消、切換視窗時候選窗關閉、密碼欄不攔截按鍵，以及停止 daemon 後仍能用唯讀詞庫輸入。
 
-連上背景程序時，`Ctrl+Alt+E` 開啟表情符號、`Ctrl+Alt+K` 開啟顏文字，輸入英文可搜尋。只有已安裝外掛登記的字母會被攔截，其他 `Ctrl+Alt` 快捷鍵與 AltGr 照常交給應用程式。
+`Ctrl+Alt+E` 開啟表情符號、`Ctrl+Alt+K` 開啟顏文字，輸入英文可搜尋。候選字、符號和翻頁按鈕都可以用滑鼠點選。只有已安裝外掛登記的字母會被攔截，其他 `Ctrl+Alt` 快捷鍵與 AltGr 照常交給應用程式。
 
-選字會參考游標前後的文字。終端機、密碼欄與透過 IMM32 相容層輸入的程式不讀取周邊文字。設定檔位於 `%LOCALAPPDATA%\chengyi-ime\config`，可在管理器修改每頁候選數和「參考後方文字」。管理器在 Windows 不提供線上更新，請下載新的安裝檔。
+選字會參考游標前後的文字。終端機、密碼欄與透過 IMM32 相容層輸入的程式不讀取周邊文字。設定檔位於 `%LOCALAPPDATA%\chengyi-ime\config`，可在管理器修改每頁候選數和「參考後方文字」。儲存後從下一次組字開始生效。
 
 有打包 Qt 管理器時，可從安裝目錄啟動 `chengyi-ime-manager.exe`，調整模型或個人詞庫。背景程序預設會在模型閒置後釋放記憶體，桌面按鍵回應走有逾時的 pipe，預測執行緒的優先級低於打字流程。
 
@@ -71,7 +65,7 @@ wine_test_prefix="$(mktemp -d)"
 WINEPREFIX="$wine_test_prefix" ctest --test-dir build/windows-tsf-wine --output-on-failure
 ```
 
-這兩項測試會檢查 DLL 載入、COM 類別工廠，以及 C++ 呼叫 Rust 時的組字、選字、UTF-16 游標和送字結果。Windows CI 也會在 MSVC 建置後執行。語言設定檔註冊、`Win + Space` 切換和記事本內的組字與候選窗，需要在 Windows 11 實機或虛擬機實測。
+這些測試會檢查 DLL 載入、COM 類別工廠、C++ 呼叫 Rust 時的組字、選字、UTF-16 游標和送字結果，以及候選窗的滑鼠操作。執行 `chengyi-tsf-popup-test capture` 可把候選窗和提示存成點陣圖檢查外觀。Windows CI 也會在 MSVC 建置後執行。語言設定檔註冊、`Win + Space` 切換和記事本內的組字與候選窗，需要在 Windows 11 實機或虛擬機實測。
 
 ### Linux 上的 Clangd 診斷
 
@@ -94,7 +88,3 @@ CARGO_TARGET_DIR="$PWD/build/windows-gnu-model" \
 CMAKE_PROJECT_ggml_INCLUDE="$PWD/shells/cmake/MinGWGgml.cmake" \
   cargo build --locked --release --target x86_64-pc-windows-gnu -p ime-daemon --features llama
 ```
-
-## 移除
-
-先從 Windows 語言選項移除澄意注音，關閉使用它的應用程式。在一般使用者的 PowerShell 執行 `setup.ps1 -Action DisableStartup`，再以系統管理員身分執行 `setup.ps1 -Action Unregister`。關閉 daemon 後即可刪除安裝目錄。個人資料位於 `%LOCALAPPDATA%\chengyi-ime`，取消註冊時會保留。

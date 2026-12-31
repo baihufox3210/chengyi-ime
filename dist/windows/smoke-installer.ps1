@@ -1,5 +1,9 @@
 [CmdletBinding()]
-param([Parameter(Mandatory)][string]$Installer)
+param(
+    [Parameter(Mandatory)][string]$Installer,
+    # Also check the model and the manager, which only complete packages contain.
+    [switch]$Complete
+)
 
 $ErrorActionPreference = 'Stop'
 $clsid = '{1FC34C90-3112-45ED-9E84-DD4B5059E886}'
@@ -12,12 +16,32 @@ $keys = @{
     'TSF profile' = "HKLM:\SOFTWARE\Microsoft\CTF\TIP\$clsid\LanguageProfile\0x00000404\$langProfile"
 }
 
-try {
+$loaded = [IntPtr]::Zero
+$started = @()
+Add-Type -Namespace Chengyi -Name Native -MemberDefinition @'
+[DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+public static extern IntPtr LoadLibraryW(string path);
+[DllImport("kernel32.dll")]
+public static extern bool FreeLibrary(IntPtr module);
+'@
+
+function Install-Package {
     # The installer leaves the daemon running, so wait for the installer alone, not its process tree.
     $p = Start-Process -FilePath $Installer -PassThru -ArgumentList @(
         '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', ('/DIR="' + $dir + '"'), ('/LOG="' + $log + '"'))
     if (!$p.WaitForExit(600000)) { throw 'The installer did not finish in 10 minutes.' }
     if ($p.ExitCode -ne 0) { throw "The installer exited with code $($p.ExitCode)." }
+    $daemon = Join-Path $dir 'chengyi-ime-daemon.exe'
+    $deadline = [DateTime]::UtcNow.AddSeconds(30)
+    do {
+        Start-Sleep -Milliseconds 250
+        & $daemon --check | Out-Null
+    } until ($LASTEXITCODE -eq 0 -or [DateTime]::UtcNow -ge $deadline)
+    if ($LASTEXITCODE -ne 0) { throw 'The installed daemon does not answer.' }
+}
+
+try {
+    Install-Package
     foreach ($name in $keys.Keys) {
         if (!(Test-Path -LiteralPath $keys[$name])) { throw "The installer did not register the $name." }
     }
@@ -25,8 +49,45 @@ try {
     if ([IO.Path]::GetFullPath($server) -ine (Join-Path $dir 'chengyi-tsf.dll')) {
         throw "The native COM server points to $server."
     }
-    if (!(Test-Path -LiteralPath (Join-Path $dir 'chengyi-ime-daemon.exe'))) { throw 'The daemon was not installed.' }
     Write-Host 'Installed the package silently and registered both TSF DLLs.'
+
+    if ($Complete) {
+        $endpoint = '\\.\pipe\chengyi-installer-' + [Guid]::NewGuid().ToString('N')
+        $daemonLog = "$dir-daemon.log"
+        $started += Start-Process -FilePath (Join-Path $dir 'chengyi-ime-daemon.exe') -PassThru `
+            -ArgumentList @('--no-history', '--endpoint', $endpoint) -RedirectStandardError $daemonLog
+        $started += Start-Process -FilePath (Join-Path $dir 'chengyi-ime-manager.exe') -PassThru
+        $deadline = [DateTime]::UtcNow.AddSeconds(30)
+        do {
+            Start-Sleep -Milliseconds 250
+            $model = (Get-Content -LiteralPath $daemonLog -Raw) -match '(?m)^\[chengyi-ime\].*llama\.cpp\r?$'
+            $started[1].Refresh()
+            $window = $started[1].MainWindowHandle -ne [IntPtr]::Zero
+        } until (($model -and $window) -or [DateTime]::UtcNow -ge $deadline)
+        if (!$model) { throw 'The installed daemon did not load the bundled model.' }
+        if (!$window) { throw 'The installed manager did not open a window.' }
+        Write-Host 'Loaded the bundled model and opened the manager.'
+    }
+
+    # Every program with a text field keeps the DLL loaded, so upgrades have to replace it in use.
+    $dll = Join-Path $dir 'chengyi-tsf.dll'
+    $loaded = [Chengyi.Native]::LoadLibraryW($dll)
+    if ($loaded -eq [IntPtr]::Zero) { throw 'Could not load the installed DLL.' }
+    foreach ($attempt in 1..2) {
+        Install-Package
+        if (!(Test-Path -LiteralPath $dll)) { throw 'The upgrade did not install the DLL.' }
+        if (!(Get-ChildItem -LiteralPath $dir -Filter 'chengyi-tsf.dll.replaced-*')) {
+            throw 'The upgrade did not move the loaded DLL aside.'
+        }
+    }
+    $pending = (Get-ItemProperty 'HKLM:\SYSTEM\CurrentControlSet\Control\Session Manager' `
+        -Name PendingFileRenameOperations -ErrorAction SilentlyContinue).PendingFileRenameOperations
+    if ($pending | Where-Object { $_.EndsWith('\chengyi-tsf.dll') }) {
+        throw 'The upgrade is still waiting for a restart.'
+    }
+    [Chengyi.Native]::FreeLibrary($loaded) | Out-Null
+    $loaded = [IntPtr]::Zero
+    Write-Host 'Upgraded twice while the DLL was in use.'
 
     $p = Start-Process -FilePath (Join-Path $dir 'unins000.exe') -PassThru `
         -ArgumentList @('/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART')
@@ -41,6 +102,9 @@ try {
     }
     Write-Host 'Uninstalled the package and removed the TSF registration.'
 } catch {
-    Get-Content -LiteralPath $log -ErrorAction SilentlyContinue
+    Get-Content -LiteralPath $log, "$dir-daemon.log" -ErrorAction SilentlyContinue
     throw
+} finally {
+    if ($loaded -ne [IntPtr]::Zero) { [Chengyi.Native]::FreeLibrary($loaded) | Out-Null }
+    $started | Where-Object { !$_.HasExited } | ForEach-Object { $_.Kill() }
 }

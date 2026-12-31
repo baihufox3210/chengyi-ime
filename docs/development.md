@@ -111,7 +111,7 @@ IME_LLAMA_MODEL=/usr/share/chengyi-ime/models/model.gguf \
 
 ## Releases
 
-Pushing a tag `v<version>` that matches `pkgver` in `dist/arch/PKGBUILD` starts the Arch package build and the reusable CI workflow for the same commit. Publication requires both to pass, a valid `SHA256SUMS`, and a tag that still points to the tested commit.
+Pushing a tag `v<version>` that matches `pkgver` in `dist/arch/PKGBUILD` starts the Arch package build, the Windows installer build and the reusable CI workflow for the same commit. The tag must also match `version` in `Cargo.toml`, which the Windows manager compares with the latest release. Publication requires all of them to pass, a valid `SHA256SUMS`, and a tag that still points to the tested commit.
 
 ```sh
 git tag v1.6.6
@@ -120,7 +120,7 @@ git push origin v1.6.6
 
 Running the `release` workflow by hand builds without publishing and keeps the package as an artifact. The lexicon and word-pair tables are not in the repository; the PKGBUILD downloads them from the release `data-stats-<hash>` (see [data.md](data.md)).
 
-For a Windows 11 x64 preview, dispatch the same workflow with `-f package=windows-preview` on the branch to package. It builds the CPU bundle with the pinned release data, tests installation and startup on Windows, and uploads the ZIP and SHA-256 manifest in the `windows-x64-preview` artifact. Download both files and attach them to a GitHub prerelease with a tag of the form `windows-v<version>-preview.<number>`. Use the build run's commit as the tag target so the release's source matches the binaries.
+To try a Windows build without publishing it, dispatch the same workflow with `-f package=windows`. It builds the installer with the pinned release data, tests installation, upgrades with the DLL in use and removal on Windows, and uploads the `windows-x64` artifact. Keep the asset name `chengyi-ime-windows-x64-setup.exe` and its line in `SHA256SUMS`: the update button in installed managers looks for both.
 
 ### Measuring selective reranking
 

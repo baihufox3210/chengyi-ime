@@ -43,7 +43,7 @@ No mode switch. Nothing leaves your computer.</p>
 
 ### Windows 11 x64
 
-Download the [Windows preview](https://github.com/baihufox3210/chengyi-ime/releases/tag/windows-v1.4.0-preview.1) and follow the [Windows installation guide](shells/windows-tsf/README.md). The ZIP includes the TSF input method, daemon, Qt manager, dictionaries and CPU model.
+Download `chengyi-ime-windows-x64-setup.exe` from the [latest release](https://github.com/baihufox3210/chengyi-ime/releases/latest) and run it. It installs the input method, daemon, manager, dictionaries and CPU model, and adds the keyboard. Use the update button at the bottom of the manager's sidebar to upgrade, or run a newer installer. No restart is needed, but programs that are already open keep the old version until you reopen them. The installer is not signed yet. See the [Windows guide](shells/windows-tsf/README.md) for details.
 
 ### Arch Linux
 
