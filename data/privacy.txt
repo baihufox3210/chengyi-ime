@@ -18,6 +18,8 @@ sensitive	pinentry
 sensitive	askpass
 sensitive	polkit
 sensitive	kdesu
+sensitive	keepass.exe
+sensitive	credentialuibroker.exe
 
 terminal	konsole
 terminal	yakuake
@@ -50,3 +52,5 @@ terminal	conhost
 terminal	cmd.exe
 terminal	powershell.exe
 terminal	pwsh.exe
+terminal	putty.exe
+terminal	mintty.exe
