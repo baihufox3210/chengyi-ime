@@ -64,8 +64,19 @@ The last lexicon step corrects single characters:
 `build_stats.py adjust` applies the same step to a lexicon that is already built. The package runs it on the released lexicon. `scripts/fetch_lexicon.sh` runs it without `--readings`, which only drops the simplified characters: the shares are tuned for use with the word pairs and lower accuracy slightly without them.
 
 ```sh
-python3 scripts/build_stats.py adjust --lexicon lexicon-f6f4f55.tsv \
+python3 scripts/build_stats.py adjust --lexicon lexicon-words.tsv \
   --simplified data/zh/simplified-only.txt --readings data/zh/char-readings.tsv > lexicon-adjusted.tsv
+```
+
+### Fragments of longer words
+
+`phrase.occ` also counts the pieces of longer words. 責人 inherits its count from 負責人, 看起 from 看起來, and 分之 from phrases such as 百分之五. Used as standalone frequencies, these counts beat real words with the same reading: 目前分支 became 目前分之.
+
+`build_stats.py fragments` lowers the standalone frequency of a word when all three signs agree: far fewer different words precede it than usual for its frequency, the word pairs explain less than half of its occurrences, and longer dictionary words contain it often. Spelling variants such as 台 and 臺 share their evidence. The bonuses of its listed pairs rise by the same amount, so a word keeps its probability after the words it is known to follow. The package runs this step on the released tables before `adjust`. It changes 643 words.
+
+```sh
+python3 scripts/build_stats.py fragments --lexicon lexicon-f6f4f55.tsv --bigram bigram-9f0b7c9.tsv \
+  --variants data/zh/moe-preferred.tsv --lexicon-out lexicon-words.tsv --bigram-out bigram-words.tsv
 ```
 
 ### Wikipedia, web and technical text

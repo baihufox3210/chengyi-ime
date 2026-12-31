@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- Write 分支 instead of 分之 unless a number comes before it, as in 目前分支 and 切換分支時. Fractions such as 三分之一 still work, including after digits you have already typed.
+- Stop counting pieces of longer words, such as 責人 from 負責人, as frequent words of their own.
+
 ## 1.15.7 — 2026-12-31
 
 - Let the language model look for one more conversion among the dictionary words that match your keys, including words that the usual candidate limit leaves out. It competes with the original conversion under the same scoring.

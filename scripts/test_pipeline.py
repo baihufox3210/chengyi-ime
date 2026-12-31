@@ -2,9 +2,10 @@
 
 import importlib.util
 import io
+import math
 import tempfile
 import unittest
-from contextlib import redirect_stdout
+from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
 from unittest.mock import patch
 
@@ -21,6 +22,7 @@ def load(path):
 boundary = load(Path("scripts/build_boundary_eval.py"))
 corpus = load(Path("scripts/build_corpus.py"))
 compare = load(Path("eval/bench/compare.py"))
+stats = load(Path("scripts/build_stats.py"))
 
 
 class PipelineTests(unittest.TestCase):
@@ -95,6 +97,43 @@ class PipelineTests(unittest.TestCase):
             self.assertIn("rewritten 對 base：略過", report.getvalue())
             self.assertIn("legacy 對 base：略過", report.getvalue())
             self.assertEqual(compare.ghost("new"), {"a:4": (3, 10)})
+
+    def test_fragments_lose_only_their_standalone_frequency(self):
+        # 40 ordinary words per band set the usual number of predecessors.
+        common = [chr(0x4E00 + i) + "常" for i in range(40)]
+        rare = [chr(0x4E00 + i) + "少" for i in range(40)]
+        freq = {w: 1000.0 for w in common} | {w: 100.0 for w in rare}
+        # 片段 is part of a longer word; 專名 is just as rare in pairs but stands alone;
+        # 台字 only lacks pairs because they are filed under 臺字.
+        freq |= {"片段": 1000.0, "長片段": 900.0, "專名": 1000.0}
+        freq |= {"台字": 1000.0, "臺字": 1000.0, "台字長": 900.0}
+        pairs = [(p, w, 1.0) for w in common + ["臺字", "長片段"] for p in common + rare]
+        pairs += [(p, w, 1.0) for w in rare for p in common]
+        pairs += [("一常", w, 2.0) for w in ("片段", "專名", "台字")]
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = Path(tmp)
+            (tmp / "lexicon").write_text("".join(f"{w}\tㄅ\t{f}\n" for w, f in freq.items()))
+            (tmp / "bigram").write_text(
+                "# note\n一常\t\t0.5000\n" + "".join(f"{p}\t{w}\t{b:.4f}\n" for p, w, b in pairs)
+            )
+            (tmp / "variants").write_text("臺灣\tㄅ\t0\t台灣\tsource\n")
+            args = ["fragments", "--lexicon", f"{tmp}/lexicon", "--bigram", f"{tmp}/bigram"]
+            args += ["--variants", f"{tmp}/variants"]
+            args += ["--lexicon-out", f"{tmp}/l", "--bigram-out", f"{tmp}/b"]
+            with patch("sys.argv", ["build_stats.py", *args]), redirect_stderr(io.StringIO()):
+                stats.main()
+            after = {r[0]: float(r[2]) for r in map(str.split, (tmp / "l").read_text().splitlines())}
+            self.assertEqual({w for w in freq if after[w] != freq[w]}, {"片段"})
+            self.assertLess(after["片段"], 200)
+            old = (tmp / "bigram").read_text().splitlines()
+            new = (tmp / "b").read_text().splitlines()
+            changed = [n for o, n in zip(old, new, strict=True) if o != n]
+            self.assertEqual([n.rsplit("\t", 1)[0] for n in changed], ["一常\t片段"])
+            # The listed part of the conditional probability stays the same.
+            bonus = float(changed[0].rsplit("\t", 1)[1])
+            self.assertAlmostEqual(
+                math.expm1(bonus) * after["片段"] / (math.expm1(2.0) * freq["片段"]), 1, places=3
+            )
 
 
 if __name__ == "__main__":

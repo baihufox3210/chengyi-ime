@@ -102,11 +102,14 @@ build_classicui() {
 
 prepare_data() {
   python3 -I scripts/convert_english.py "$srcdir/en_50k-${_freqwords:0:7}.txt" >"$srcdir/english.txt"
-  python3 -I scripts/add_names.py pairs data/zh/names.tsv "$srcdir/bigram-$_stats.tsv" >"$srcdir/name-pairs.tsv"
-  cat "$srcdir/bigram-$_stats.tsv" "$srcdir/name-pairs.tsv" >"$srcdir/bigram.tsv"
+  python3 -I scripts/build_stats.py fragments --lexicon "$srcdir/lexicon-$_lexicon.tsv" \
+    --bigram "$srcdir/bigram-$_stats.tsv" --variants data/zh/moe-preferred.tsv \
+    --lexicon-out "$srcdir/lexicon-words.tsv" --bigram-out "$srcdir/bigram-words.tsv"
+  python3 -I scripts/add_names.py pairs data/zh/names.tsv "$srcdir/bigram-words.tsv" >"$srcdir/name-pairs.tsv"
+  cat "$srcdir/bigram-words.tsv" "$srcdir/name-pairs.tsv" >"$srcdir/bigram.tsv"
   "${CARGO_TARGET_DIR:-target}/release/ime-cli" compile-bigram "$srcdir/bigram.tsv" "$srcdir/bigram.bin"
-  rm "$srcdir/bigram.tsv"
-  python3 -I scripts/build_stats.py adjust --lexicon "$srcdir/lexicon-$_lexicon.tsv" \
+  rm "$srcdir/bigram.tsv" "$srcdir/bigram-words.tsv"
+  python3 -I scripts/build_stats.py adjust --lexicon "$srcdir/lexicon-words.tsv" \
     --simplified data/zh/simplified-only.txt --readings data/zh/char-readings.tsv >"$srcdir/lexicon-adjusted.tsv"
   cat "$srcdir/lexicon-adjusted.tsv" data/zh/reading-adjust.tsv data/zh/supplement.tsv >"$srcdir/lexicon-base.tsv"
   python3 -I scripts/apply_moe.py "$srcdir/lexicon-base.tsv" "$srcdir/$_moe_name" \
