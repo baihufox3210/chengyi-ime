@@ -527,8 +527,7 @@ public:
             composition_.Reset();
             stopPolling();
             backendFocused_ = false;
-            candidates_.clear();
-            candidateUi_.clear();
+            closeCandidates();
             clearGhost();
             if (frontend_) chengyi_tsf_reset(frontend_.get());
         }
@@ -570,16 +569,20 @@ public:
     }
 
     HRESULT STDMETHODCALLTYPE OnLayoutChange(ITfContext *context, TfLayoutCode code, ITfContextView *) override {
-        if (!ghostCaret_ || context != context_.Get()) return S_OK;
+        if ((!ghostCaret_ && page_.empty()) || context != context_.Get()) return S_OK;
         if (code == TF_LC_DESTROY) {
             ghost_.hide();
+            candidates_.clear();
             return S_OK;
         }
         ComPtr<ITfTextInputProcessorEx> keepAlive(this);
         const auto current = context_;
         requestEdit(context, client_, TF_ES_ASYNCDONTCARE | TF_ES_READ,
                     [this, keepAlive, current](TfEditCookie cookie) {
-                        if (current.Get() == context_.Get()) positionGhost(current.Get(), cookie);
+                        if (current.Get() == context_.Get()) {
+                            positionCandidates(current.Get(), cookie);
+                            positionGhost(current.Get(), cookie);
+                        }
                         return S_OK;
                     });
         return S_OK;
@@ -623,8 +626,7 @@ private:
     void finishContext() {
         stopPolling();
         backendFocused_ = false;
-        candidates_.clear();
-        candidateUi_.clear();
+        closeCandidates();
         clearGhost();
         if (frontend_) chengyi_tsf_reset(frontend_.get());
         if (auto composition = std::move(composition_)) {
@@ -653,6 +655,23 @@ private:
             DisplayAttributes::clear(context, cookie, range.Get());
         }
         return composition->EndComposition(cookie);
+    }
+
+    void closeCandidates() {
+        page_ = {};
+        candidates_.clear();
+        candidateUi_.clear();
+    }
+
+    // Some programs lay out new text after the edit, and it can move without one.
+    void positionCandidates(ITfContext *context, TfEditCookie cookie) {
+        if (page_.empty()) return;
+        TF_SELECTION selection{};
+        ULONG count = 0;
+        if (FAILED(context->GetSelection(cookie, TF_DEFAULT_SELECTION, 1, &selection, &count)) || !count) return;
+        ComPtr<ITfRange> caret;
+        caret.Attach(selection.range);
+        candidates_.show(context, cookie, caret.Get(), page_);
     }
 
     void clearGhost() {
@@ -919,18 +938,10 @@ private:
                                   static_cast<UINT>(update.pageSize), !uiLess_)) {
             page = {};
         }
+        page_ = std::move(page);
         if (preedit.empty()) {
-            if (page.empty()) {
-                candidates_.clear();
-            } else {
-                TF_SELECTION selection{};
-                ULONG count = 0;
-                if (SUCCEEDED(context->GetSelection(cookie, TF_DEFAULT_SELECTION, 1, &selection, &count)) && count) {
-                    ComPtr<ITfRange> caret;
-                    caret.Attach(selection.range);
-                    candidates_.show(context, cookie, caret.Get(), std::move(page));
-                }
-            }
+            if (page_.empty()) candidates_.clear();
+            else positionCandidates(context, cookie);
             setGhost(context, cookie, std::move(ghost), update.picker);
             return S_OK;
         }
@@ -938,7 +949,7 @@ private:
             const auto hr = beginComposition(context, cookie, preedit);
             if (FAILED(hr)) return hr;
         }
-        const auto hr = replaceComposition(context, cookie, preedit, update.cursor, changed, &page, &segments);
+        const auto hr = replaceComposition(context, cookie, preedit, update.cursor, changed, &page_, &segments);
         if (SUCCEEDED(hr)) setGhost(context, cookie, std::move(ghost), update.picker);
         return hr;
     }
@@ -959,7 +970,7 @@ private:
     }
 
     HRESULT replaceComposition(ITfContext *context, TfEditCookie cookie, const std::wstring &content,
-                               size_t cursor, BOOL *eaten, CandidatePage *page = nullptr,
+                               size_t cursor, BOOL *eaten, const CandidatePage *page = nullptr,
                                const std::vector<Segment> *segments = nullptr) {
         auto composition = composition_;
         ComPtr<ITfRange> range;
@@ -983,7 +994,7 @@ private:
         if (FAILED(hr)) return hr;
         TF_SELECTION selection{range.Get(), {TF_AE_NONE, FALSE}};
         hr = context->SetSelection(cookie, 1, &selection);
-        if (SUCCEEDED(hr) && page) candidates_.show(context, cookie, range.Get(), std::move(*page));
+        if (SUCCEEDED(hr) && page) candidates_.show(context, cookie, range.Get(), *page);
         return hr;
     }
 
@@ -997,6 +1008,7 @@ private:
     NoticeWindow notice_;
     DisplayAttributes attributes_;
     CandidateUi candidateUi_;
+    CandidatePage page_; // What the candidate window shows, or will show once there is a layout.
     GhostText ghost_;
     std::wstring ghostText_;
     TfClientId client_ = 0;
