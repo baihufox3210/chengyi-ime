@@ -526,12 +526,14 @@ fn dispatch(shared: &Arc<Shared>, effects: Vec<Effect>) {
             Effect::Llm(job) => shared.predictor.submit(job),
             Effect::PrepareLlm(request) => {
                 let shared_weak = Arc::downgrade(shared);
-                shared.predictor.submit_request(request, move || {
-                    let shared = shared_weak.upgrade()?;
-                    let snapshot = lock(&shared.engine).snapshot_llm(request)?;
-                    let prepared = snapshot.prepare_if_current()?;
-                    lock(&shared.engine).install_llm(prepared)
-                });
+                shared
+                    .predictor
+                    .submit_guided(request, move |predictor, stale| {
+                        let shared = shared_weak.upgrade()?;
+                        let snapshot = lock(&shared.engine).snapshot_llm(request)?;
+                        let prepared = predictor.prepare(snapshot, stale)?;
+                        lock(&shared.engine).install_llm(prepared)
+                    });
             }
             // Private text must not linger in the asynchronous history queue.
             Effect::Committed { record: false, .. }

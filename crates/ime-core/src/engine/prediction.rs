@@ -8,6 +8,9 @@ const WORD_KEYS_PER_SYLLABLE: f32 = 3.0;
 const WORD_ATTENTION: f32 = 0.5;
 const WORD_TAIL_SEGMENTS: usize = 3;
 
+/// Select a dictionary edge given the editor context and the path walked so far.
+pub type EdgeSelector<'a> = dyn FnMut(&str, &str, &[String]) -> Option<usize> + 'a;
+
 pub struct LlmPreparation {
     request: LlmRequest,
     current: Weak<()>,
@@ -26,16 +29,24 @@ pub struct PreparedLlm {
 
 impl LlmPreparation {
     pub fn prepare(self) -> PreparedLlm {
-        self.build(false)
+        self.build(false, None)
             .expect("uncancelled candidate preparation")
     }
 
     /// Prepare on a background thread until the engine invalidates this snapshot.
     pub fn prepare_if_current(self) -> Option<PreparedLlm> {
-        self.build(true)
+        self.build(true, None)
     }
 
-    fn build(mut self, cancellable: bool) -> Option<PreparedLlm> {
+    pub fn prepare_guided(self, selector: &mut EdgeSelector<'_>) -> Option<PreparedLlm> {
+        self.build(true, Some(selector))
+    }
+
+    fn build(
+        mut self,
+        cancellable: bool,
+        selector: Option<&mut EdgeSelector<'_>>,
+    ) -> Option<PreparedLlm> {
         let stale = || cancellable && self.current.strong_count() == 0;
         if stale() {
             return None;
@@ -48,6 +59,7 @@ impl LlmPreparation {
             &lex,
             &self.en,
             self.max_candidates,
+            selector,
             &stale,
         )?;
         job.want_prediction = self.request.prediction && job.want_prediction;
@@ -204,7 +216,7 @@ impl Engine {
             .map(|(conf, rest)| CompletionHint { rest, conf })
     }
 
-    fn is_han(c: char) -> bool {
+    pub(super) fn is_han(c: char) -> bool {
         matches!(c, '\u{3400}'..='\u{9fff}' | '\u{f900}'..='\u{faff}')
     }
 
@@ -309,6 +321,7 @@ impl Engine {
         lex: &dyn Lexicon,
         en: &EnglishLexicon,
         max: usize,
+        selector: Option<&mut EdgeSelector<'_>>,
         stale: &dyn Fn() -> bool,
     ) -> Option<LlmJob> {
         let parts: Vec<_> = s.segments.iter().map(|g| s.seg_text(g)).collect();
@@ -316,27 +329,42 @@ impl Engine {
         let mut costs = vec![None];
         let mut job_alts = vec![None];
         let mut splits = vec![Vec::new()];
+        let mut guided_start = None;
         if max > 1 {
             costs[0] = Some(0.0);
+            // Joint search budgets live token paths, not the sum of all
+            // overlapping suffixes. Keep the old bound for editor suffixes
+            // and mixed text, which still use exhaustive scoring.
+            let joint = s.context.right().is_empty() && candidates[0].chars().all(Self::is_han);
             let mut spent = 0;
-            for e in window_edits(s, lex, &candidates[0], &parts, stale)? {
+            let walked = if joint && let Some(select) = selector {
+                guided_walk(s, lex, select, stale)?
+            } else {
+                Vec::new()
+            };
+            for e in window_edits(s, lex, &candidates[0], &parts, &walked, stale)? {
                 if candidates.len() >= max {
                     break;
                 }
                 if stale() {
                     return None;
                 }
-                let shared = e
-                    .text
-                    .chars()
-                    .zip(candidates[0].chars())
-                    .take_while(|(a, b)| a == b)
-                    .count();
-                let cost = e.text.chars().count() - shared;
-                if spent + cost > LLM_TOKEN_BUDGET {
-                    continue;
+                if !joint {
+                    let shared = e
+                        .text
+                        .chars()
+                        .zip(candidates[0].chars())
+                        .take_while(|(a, b)| a == b)
+                        .count();
+                    let cost = e.text.chars().count() - shared;
+                    if spent + cost > LLM_TOKEN_BUDGET {
+                        continue;
+                    }
+                    spent += cost;
                 }
-                spent += cost;
+                if e.extra {
+                    guided_start.get_or_insert(candidates.len());
+                }
                 splits.push(Self::split_variants(
                     s,
                     &parts,
@@ -409,6 +437,7 @@ impl Engine {
             },
             candidates,
             costs,
+            guided_start: guided_start.and_then(std::num::NonZeroUsize::new),
             splits,
             want_prediction: Self::wants_prediction(s),
             completion: None,

@@ -39,12 +39,20 @@ pub struct Recent {
     mail_context: bool,
     // Only the current field supplies these short exact-tone spellings.
     spellings: FxHashMap<[u32; 3], [char; 3]>,
+    by_first: FxHashMap<u32, Vec<[char; 2]>>,
 }
 
 fn han_runs(text: &str) -> impl Iterator<Item = Vec<char>> {
     text.split(|c| !is_han(c))
         .filter(|run| !run.is_empty())
         .map(|run| run.chars().collect())
+}
+
+pub(crate) fn pronoun_alternatives(a: char, b: char) -> bool {
+    a != b
+        && PRONOUNS
+            .iter()
+            .any(|group| group.contains(a) && group.contains(b))
 }
 
 pub(crate) fn is_referent_pronoun(word: &str) -> bool {
@@ -133,6 +141,17 @@ impl Recent {
                 else {
                     continue;
                 };
+                let head = pair[0].to_string();
+                let tail = pair[1].to_string();
+                if lex.bigram(&head, &tail) > lex.backoff(&head)
+                    || lex.reads_as_typed(&format!("{head}{tail}"), &[a, b])
+                {
+                    recent
+                        .by_first
+                        .entry(a.pack())
+                        .or_default()
+                        .push([pair[0], pair[1]]);
+                }
                 let key = [a.pack(), b.pack(), 0];
                 recent.spellings.insert(key, [pair[0], pair[1], '\0']);
                 if let Some(&ch) = run.get(i + 2)
@@ -304,7 +323,27 @@ impl RecentLexicon<'_> {
             [a, b, c] => [a.pack(), b.pack(), c.pack()],
             _ => return None,
         };
-        self.recent.spellings.get(&key).map(|cs| &cs[..syls.len()])
+        if let Some(cs) = self.recent.spellings.get(&key) {
+            return Some(&cs[..syls.len()]);
+        }
+        // A polyphonic final character may have a different primary reading.
+        // Require an exact alternate reading and an attested word or pair.
+        let [first, last] = syls else {
+            return None;
+        };
+        if last.is_pending() {
+            return None;
+        }
+        self.recent
+            .by_first
+            .get(&first.pack())?
+            .iter()
+            .rev()
+            .find_map(|pair| {
+                self.base
+                    .reads_as_typed(pair[1].encode_utf8(&mut [0; 4]), &[*last])
+                    .then_some(pair.as_slice())
+            })
     }
 
     fn keep_spelling(&self, entries: &mut [LookupEntry<'_>]) {

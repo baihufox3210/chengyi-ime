@@ -331,6 +331,13 @@ impl Reading<'_> {
             cost += best.cost;
             covered.push(self.raw[at].start..self.raw[at + len - 1].end);
             for (i, c) in best.text.chars().enumerate() {
+                // A pronoun used as a syntactic cue should retain the user's spelling.
+                let shown = self.shown[at + i];
+                let c = if set.len() > 1 && crate::recent::pronoun_alternatives(shown, c) {
+                    shown
+                } else {
+                    c
+                };
                 picks.push(Lock {
                     raw: self.raw[at + i].clone(),
                     text: c.to_string(),

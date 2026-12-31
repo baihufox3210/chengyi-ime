@@ -435,6 +435,7 @@ fn real_model_changes_english_word_choice_only_with_confidence() {
             right_context: String::new(),
             candidates: strings(cands),
             costs: vec![],
+            guided_start: None,
             splits: vec![],
             want_prediction: false,
             completion: None,
@@ -558,6 +559,7 @@ fn selection_prunes_only_losing_paths_and_preserves_full_scores() {
 #[test]
 fn cross_batch_bound_keeps_ties_and_never_replaces_the_score() {
     let control = TreeControl {
+        offsets: None,
         stop: &|| false,
         bound: Some((-3.0, &|_, upper, base| upper < base)),
         preview: &mut [-3.25, -3.5, f32::INFINITY],
@@ -607,4 +609,145 @@ fn shared_prefix_tightens_the_first_check_of_the_next_batch() {
         "{full:?} {upper} {first}"
     );
     assert!(close(&selected, &full));
+}
+
+#[test]
+fn beam_keeps_baseline_and_best_fused_prefix_without_charging_siblings() {
+    let mut groups = [vec![1], vec![2, 3], vec![0], vec![4]]
+        .map(|members| Group {
+            seq: MAIN,
+            depth: 0,
+            members,
+        })
+        .into_iter()
+        .collect::<Vec<_>>();
+    let mut scores = [-22., -1., -2., -2., -3.];
+    narrow(&mut groups, &mut scores, Some(&[0., -3., -4., 0., 0.]), 2);
+    assert_eq!(groups.len(), 2);
+    assert_eq!(groups[0].members, [0]);
+    assert_eq!(groups[1].members, [2, 3]);
+    assert_eq!(
+        scores,
+        [-22., f32::NEG_INFINITY, -2., -2., f32::NEG_INFINITY]
+    );
+}
+
+#[test]
+#[ignore = "需要 IME_LLAMA_MODEL 指向 GGUF 模型檔"]
+fn joint_paths_keep_exact_scores_for_survivors_and_release_scratch() {
+    let mut model = real_model_with_branches(Some(3));
+    let candidates = strings(&[
+        "今天晚上吃什麼",
+        "今天晚上吃甚麼",
+        "今天中午吃什麼",
+        "明天一起去公園",
+        "昨天一起去公園",
+        "後天一起去公園",
+        "明天晚上吃什麼",
+        "明天早上去哪裡",
+    ]);
+    let offsets = vec![0.; candidates.len()];
+    let ctx = "我想知道";
+    let full = model.score(ctx, &candidates).unwrap();
+    let joint = model
+        .search_paths(ctx, &candidates, &offsets, &|| false)
+        .unwrap();
+    assert!(joint[0].is_finite());
+    assert!(joint.contains(&f32::NEG_INFINITY));
+    for (i, &v) in joint.iter().enumerate() {
+        if v.is_finite() {
+            assert!((v - full[i]).abs() < 0.25, "{i} {joint:?} {full:?}");
+        }
+    }
+    assert!(
+        model
+            .search_paths(ctx, &candidates, &offsets, &|| true)
+            .is_none()
+    );
+    let polls = std::cell::Cell::new(0);
+    assert_eq!(
+        model
+            .search_paths(ctx, &candidates, &offsets, &|| {
+                polls.set(polls.get() + 1);
+                polls.get() > 2
+            })
+            .unwrap(),
+        joint
+    );
+    let mut offsets = offsets;
+    offsets[1] = -2.0;
+    let polls = std::cell::Cell::new(0);
+    assert!(
+        model
+            .search_paths(ctx, &candidates, &offsets, &|| {
+                polls.set(polls.get() + 1);
+                polls.get() > 2
+            })
+            .is_none()
+    );
+    assert!(model.last_search.is_none());
+    model
+        .search_paths("另一段", &candidates, &offsets, &|| false)
+        .unwrap();
+    model
+        .search_paths(ctx, &candidates, &offsets, &|| false)
+        .unwrap();
+    assert_eq!(model.last_search.as_ref().unwrap().context, ctx);
+    let mut reversed = candidates.clone();
+    reversed.reverse();
+    model
+        .search_paths(ctx, &reversed, &offsets, &|| false)
+        .unwrap();
+    assert_eq!(model.last_search.as_ref().unwrap().paths, reversed);
+    model.reset();
+    assert!(model.last_search.is_none());
+    assert!(close(&full, &model.score(ctx, &candidates).unwrap()));
+}
+
+#[test]
+#[ignore = "需要 IME_LLAMA_MODEL 指向 GGUF 模型檔"]
+fn smaller_search_reuses_only_completed_scores_in_requested_order() {
+    let mut model = real_model_with_branches(Some(3));
+    let paths = strings(&["下週開會", "下週開慧", "下週開惠"]);
+    let ctx = "請通知同事，";
+    let scores = model
+        .search_paths(ctx, &paths, &[0.; 3], &|| false)
+        .unwrap();
+    let subset = [paths[2].clone(), paths[0].clone()];
+    let polls = std::cell::Cell::new(0);
+    let reused = model
+        .search_paths(ctx, &subset, &[0., -1.], &|| {
+            polls.set(polls.get() + 1);
+            polls.get() > 4
+        })
+        .unwrap();
+    assert_eq!(reused, [scores[2], scores[0]]);
+    model.last_search.as_mut().unwrap().scores[0] = f32::NEG_INFINITY;
+    let refreshed = model
+        .search_paths(ctx, &subset, &[0., -2.], &|| false)
+        .unwrap();
+    assert!(refreshed.iter().all(|v| v.is_finite()));
+}
+
+#[test]
+fn token_choice_is_constrained_by_outgoing_words_and_prefers_longest_match() {
+    let index =
+        TokenPieces::new(["其他", "臺灣人", "台", "台灣", "灣"].map(|s| s.as_bytes().to_vec()));
+    let edges = strings(&["臺", "台", "臺灣", "臺灣人民"]);
+    assert_eq!(index.best_edge(&[9., 5., 3., 4., 2.], &edges), Some(2));
+    assert_eq!(index.best_edge(&[9., 3., 4., 5., 2.], &edges), Some(1));
+    assert_eq!(index.best_edge(&[9.; 5], &strings(&["無"])), None);
+}
+
+#[test]
+#[ignore = "需要 IME_LLAMA_MODEL 指向 GGUF 模型檔"]
+fn repeated_fork_rechecks_new_edges_and_clears_cached_logits_on_reset() {
+    let mut m = real_model();
+    let prefix = "今天";
+    assert_eq!(m.choose_edge(prefix, &strings(&["天"])), Some(0));
+    let len = m.edge_rows.len();
+    assert_eq!(m.choose_edge(prefix, &strings(&["", "氣"])), Some(1));
+    assert_eq!(m.edge_rows.len(), len);
+    m.reset();
+    assert!(m.edge_rows.is_empty());
 }

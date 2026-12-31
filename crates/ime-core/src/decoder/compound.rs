@@ -329,7 +329,8 @@ fn evidence(
         let old = original.next()?;
         let mut chars = g.text.chars();
         let ch = chars.next()?;
-        if chars.next().is_some() {
+        // Character position counts cannot identify a referent.
+        if chars.next().is_some() || crate::recent::pronoun_alternatives(old, ch) {
             return None;
         }
         let role = if pos == 0 {

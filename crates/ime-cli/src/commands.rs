@@ -78,18 +78,22 @@ pub(super) fn jobs(ime: &Ime, mode: JobsMode) -> CliResult<ExitCode> {
         return Err("jobs --llm 和 --gate 需要以 llama 功能編譯".into());
     }
     let score = mode == JobsMode::Scores;
-    let mut typist = Typist::without_model(ime, true);
+    let mut typist = if score {
+        Typist::new(ime, true)?
+    } else {
+        Typist::without_model(ime, true)
+    };
     let mut out = BufWriter::new(io::stdout().lock());
     #[cfg(feature = "llama")]
-    let mut predictor = match mode {
+    let mut gate = match mode {
         JobsMode::Candidates => None,
-        JobsMode::Scores => Some(load_predictor()?),
+        JobsMode::Scores => None,
         JobsMode::Gate => Some(configure_predictor(|| {
             Ok(Box::new(ime_predictor::NullModel))
         })?),
     };
     #[cfg(feature = "llama")]
-    if score && let Some(predictor) = &predictor {
+    if score && let Some(predictor) = &typist.predictor {
         let cfg = predictor.config();
         if [cfg.cost_weight, cfg.switch_bias, cfg.switch_margin]
             .iter()
@@ -110,7 +114,11 @@ pub(super) fn jobs(ime: &Ime, mode: JobsMode) -> CliResult<ExitCode> {
         let context = f.next().unwrap_or("");
         let (default, committed_bytes, job) = typist.job(keys, context);
         #[cfg(feature = "llama")]
-        let (scores, skip_rerank) = match (job.as_ref(), predictor.as_mut(), mode) {
+        let (scores, skip_rerank) = match (
+            job.as_ref(),
+            typist.predictor.as_mut().or(gate.as_mut()),
+            mode,
+        ) {
             (Some(job), Some(predictor), JobsMode::Scores) => {
                 (predictor.score_candidates(job), false)
             }
@@ -207,6 +215,7 @@ pub(super) enum EvalMode {
     ModelRight,
     DecoderRight,
     Candidates,
+    ModelCandidates,
 }
 
 // Minimum single-character insertions, deletions and substitutions.
@@ -236,7 +245,10 @@ fn unicode_edit_distance() {
 }
 
 pub(super) fn eval(ime: &Ime, path: &str, mode: EvalMode) -> CliResult<ExitCode> {
-    let use_model = matches!(mode, EvalMode::Model | EvalMode::ModelRight);
+    let use_model = matches!(
+        mode,
+        EvalMode::Model | EvalMode::ModelRight | EvalMode::ModelCandidates
+    );
     if use_model && !cfg!(feature = "llama") {
         return Err("--llm 需要以 llama 功能編譯：cargo run -p ime-cli --features llama".into());
     }
@@ -271,7 +283,7 @@ pub(super) fn eval(ime: &Ime, path: &str, mode: EvalMode) -> CliResult<ExitCode>
         let alternatives: Vec<&str> = fields.filter(|text| !text.is_empty()).collect();
         let matches = |text: &str| text == want || alternatives.contains(&text);
         total += 1;
-        if mode == EvalMode::Candidates {
+        if matches!(mode, EvalMode::Candidates | EvalMode::ModelCandidates) {
             let (shown, committed_len, job) = typist.job(keys, context);
             let (before, preedit) = shown.split_at(committed_len);
             if matches(&shown) {
@@ -314,7 +326,7 @@ pub(super) fn eval(ime: &Ime, path: &str, mode: EvalMode) -> CliResult<ExitCode>
     if total == 0 {
         return Err(format!("{path} 沒有任何評估案例").into());
     }
-    if mode == EvalMode::Candidates {
+    if matches!(mode, EvalMode::Candidates | EvalMode::ModelCandidates) {
         let misses = total - ok;
         writeln!(
             out,

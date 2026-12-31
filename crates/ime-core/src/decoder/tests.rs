@@ -1074,3 +1074,71 @@ fn a_frequency_winning_verb_keeps_its_evidence_for_reranking() {
         0.0
     );
 }
+
+#[test]
+fn directional_inference_requires_multiple_independent_links() {
+    let base = lex("宜\tㄧˊ\t100\n移\tㄧˊ\t40\n過來\tㄍㄨㄛˋ ㄌㄞˊ\t500\n");
+    let input = zh_run(&["ㄧˊ", "ㄍㄨㄛˋ", "ㄌㄞˊ"]);
+    let with_links = |n| {
+        base.with_bigrams(
+            ["往前", "往上", "往外"]
+                .into_iter()
+                .take(n)
+                .map(|p| ((p.to_owned(), "移".to_owned()), 5.0))
+                .collect(),
+        )
+    };
+    assert_eq!(texts(&decode(&input, &with_links(1))), ["宜", "過來"]);
+    let supported = with_links(3);
+    assert_eq!(texts(&decode(&input, &supported)), ["移", "過來"]);
+    let manual = Lock {
+        raw: 0..1,
+        text: "宜".into(),
+    };
+    assert_eq!(
+        texts(&Decoder::default().decode(&input, &supported, &[manual])),
+        ["宜", "過來"]
+    );
+}
+
+#[test]
+fn a_fronted_object_uses_the_reversed_pair_only_in_a_disposal_clause() {
+    let base = lex(
+        "把\tㄅㄚˇ\t100\n雨傘\tㄩˇ ㄙㄢˇ\t500\n鞋\tㄒㄧㄝˊ\t100\n攜\tㄒㄧㄝˊ\t40\n回去\tㄏㄨㄟˊ ㄑㄩˋ\t500\n",
+    );
+    let input = zh_run(&["ㄅㄚˇ", "ㄩˇ", "ㄙㄢˇ", "ㄒㄧㄝˊ", "ㄏㄨㄟˊ", "ㄑㄩˋ"]);
+    let pairs = base.with_bigrams(HashMap::from([(("攜".into(), "雨傘".into()), 4.0)]));
+    assert_eq!(texts(&decode(&input, &base)), ["把", "雨傘", "鞋", "回去"]);
+    assert_eq!(texts(&decode(&input, &pairs)), ["把", "雨傘", "攜", "回去"]);
+    assert_eq!(texts(&decode(&input[1..], &pairs)), ["雨傘", "鞋", "回去"]);
+}
+
+#[test]
+fn prior_roles_require_the_same_predicate_and_respect_a_manual_choice() {
+    let base = lex("他\tㄊㄚˉ\t100\n她\tㄊㄚˉ\t60\n問\tㄨㄣˋ\t100\n");
+    let input = zh_run(&["ㄊㄚˉ", "ㄨㄣˋ", "ㄊㄚˉ"]);
+    let mut decoder = Decoder::default();
+    decoder.set_lead("他看到她。");
+    assert_eq!(
+        texts(&decoder.decode(&input, &base, &[])),
+        ["他", "問", "他"]
+    );
+    decoder.set_lead("他問過她。");
+    assert_eq!(
+        texts(&decoder.decode(&input, &base, &[])),
+        ["他", "問", "她"]
+    );
+    decoder.set_lead("她問過他。");
+    assert_eq!(
+        texts(&decoder.decode(&input, &base, &[])),
+        ["她", "問", "他"]
+    );
+    let lock = Lock {
+        raw: 0..1,
+        text: "他".into(),
+    };
+    assert_eq!(
+        texts(&decoder.decode(&input, &base, &[lock])),
+        ["他", "問", "他"]
+    );
+}

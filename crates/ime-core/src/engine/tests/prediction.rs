@@ -1056,3 +1056,143 @@ fn common_homophone_does_not_erase_the_following_character_association() {
     let i = job.candidates.iter().position(|s| s == "再他").unwrap();
     assert!((job.cost(i).unwrap() - 3.0).abs() < 1e-5);
 }
+
+#[test]
+fn joint_search_can_reach_edits_beyond_the_shared_suffix_budget() {
+    let mut e = engine_with(
+        "履行\tㄌㄩˇ ㄒㄧㄥˊ\t20\n旅型\tㄌㄩˇ ㄒㄧㄥˊ\t10\n",
+        EngineConfig {
+            preedit_chars: 0,
+            ..Default::default()
+        },
+    );
+    type_str(&mut e, &"xm3vu/6".repeat(9));
+    let job = last_job(&mut e);
+    for i in 0..9 {
+        let text = format!("{}旅型{}", "履行".repeat(i), "履行".repeat(8 - i));
+        assert!(
+            job.candidates.contains(&text),
+            "{text}: {:?}",
+            job.candidates
+        );
+    }
+    assert_eq!(job.candidates.len(), job.costs.len());
+    assert_eq!(job.candidates.len(), job.splits.len());
+}
+
+fn snapshot_for_walk(e: &mut Engine) -> LlmPreparation {
+    let request = e
+        .take_deferred_effects()
+        .into_iter()
+        .rev()
+        .find_map(|effect| match effect {
+            Effect::PrepareLlm(req) => Some(req),
+            _ => None,
+        })
+        .unwrap();
+    e.snapshot_llm(request).unwrap()
+}
+
+#[test]
+fn model_expands_a_dictionary_edge_outside_the_span_limit_before_the_next_fork() {
+    let mut dict = String::from("好\tㄏㄠˇ\t10\n郝\tㄏㄠˇ\t5\n");
+    for (i, c) in "甲乙丙丁戊己庚辛壬癸子丑寅卯辰巳午未申酉戌亥"
+        .chars()
+        .enumerate()
+    {
+        dict.push_str(&format!("{c}\tㄋㄧˇ\t{}\n", 1000 / (i + 1)));
+    }
+    let mut e = engine_with(&dict, EngineConfig::default());
+    type_str(&mut e, "su3cl3");
+    let request = e
+        .take_deferred_effects()
+        .into_iter()
+        .rev()
+        .find_map(|effect| match effect {
+            Effect::PrepareLlm(req) => Some(req),
+            _ => None,
+        })
+        .unwrap();
+    let snap = e.snapshot_llm(request).unwrap();
+    let ordinary = e.snapshot_llm(request).unwrap().prepare();
+    let ordinary = e.install_llm(ordinary).unwrap();
+    assert!(!ordinary.candidates.iter().any(|s| s.starts_with('亥')));
+    let mut prefixes = Vec::new();
+    let guided = snap
+        .prepare_guided(&mut |_, prefix, edges| {
+            prefixes.push(prefix.to_owned());
+            edges
+                .iter()
+                .position(|s| s == if prefix.is_empty() { "亥" } else { "好" })
+        })
+        .unwrap();
+    assert_eq!(prefixes, ["", "亥"]);
+    let job = e.install_llm(guided).unwrap();
+    assert_eq!(job.ordinary_len(), ordinary.candidates.len());
+    assert!(job.candidates.starts_with(&ordinary.candidates));
+    assert!(job.costs.starts_with(&ordinary.costs));
+    let i = job.candidates.iter().position(|s| s == "亥好").unwrap();
+    assert!(job.cost(i).unwrap().is_finite());
+    assert!(
+        e.apply_llm(LlmResult {
+            best: Some(i),
+            ..LlmResult::empty(&job)
+        })
+        .is_some()
+    );
+    assert_eq!(e.composition(CTX), "亥好");
+}
+
+#[test]
+fn guided_walk_advances_by_word_and_stops_on_invalidated_snapshot() {
+    let mut e = engine_with(&format!("{LEX}郝\tㄏㄠˇ\t5\n"), EngineConfig::default());
+    type_str(&mut e, "su3cl3cl3");
+    let snap = snapshot_for_walk(&mut e);
+    let mut prefixes = Vec::new();
+    let prepared = snap.prepare_guided(&mut |_, prefix, edges| {
+        prefixes.push(prefix.to_owned());
+        if !prefix.is_empty() {
+            named(&mut e, NamedKey::Escape);
+        }
+        edges.iter().position(|s| s == "你好")
+    });
+    assert_eq!(prefixes, ["", "你好"]);
+    assert!(prepared.is_none());
+}
+
+#[test]
+fn edge_selector_sees_locked_text_as_context_and_cannot_replace_it() {
+    let mut e = engine_with(LEX_SPLIT, EngineConfig::default());
+    type_str(&mut e, "su3");
+    named(&mut e, NamedKey::Down);
+    press(&mut e, KeyEvent::char('2'));
+    type_str(&mut e, "cl3");
+    let snapshot = snapshot_for_walk(&mut e);
+    let mut seen = false;
+    let prepared = snapshot
+        .prepare_guided(&mut |_, prefix, edges| {
+            seen = true;
+            assert_eq!(prefix, "妳");
+            assert!(edges.iter().all(|s| s == "好" || s == "郝"));
+            edges.iter().position(|s| s == "郝")
+        })
+        .unwrap();
+    assert!(seen);
+    assert_eq!(
+        e.install_llm(prepared).unwrap().candidates,
+        ["妳好", "妳郝"]
+    );
+}
+
+#[test]
+fn unavailable_edge_selector_falls_back_to_normal_candidates() {
+    let mut e = engine_with(LEX_SPLIT, EngineConfig::default());
+    type_str(&mut e, "su3cl3");
+    let snapshot = snapshot_for_walk(&mut e);
+    let job = e
+        .install_llm(snapshot.prepare_guided(&mut |_, _, _| None).unwrap())
+        .unwrap();
+    let mut ordinary = engine_with(LEX_SPLIT, EngineConfig::default());
+    type_str(&mut ordinary, "su3cl3");
+    assert_eq!(job, last_job(&mut ordinary));
+}
