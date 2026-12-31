@@ -32,19 +32,10 @@ Item {
             }
         ]
 
-        Card {
+        Panel {
             Layout.fillWidth: true
-            Layout.fillHeight: true
-            Layout.minimumHeight: 200
-            Layout.preferredHeight: Math.max(200, plugins.contentHeight + heading.height + note.height + 4 * Theme.pad)
-            Layout.maximumHeight: Layout.preferredHeight
-            clip: true
 
             CardTitle {
-                id: heading
-                anchors.top: parent.top
-                anchors.left: parent.left
-                anchors.margins: Theme.pad
                 text: root.available ? "已載入 %1 個外掛".arg(root.pluginCount) : "無法讀取外掛清單"
             }
 
@@ -53,15 +44,12 @@ Item {
                 readonly property int columns: Math.max(1, Math.floor(width / 420))
                 cellWidth: width / columns
                 cellHeight: 104
-                anchors.top: heading.bottom
-                anchors.bottom: note.top
-                anchors.left: parent.left
-                anchors.right: parent.right
-                anchors.margins: Theme.pad
+                Layout.fillWidth: true
+                implicitHeight: Math.ceil(count / columns) * cellHeight
+                visible: count > 0
+                interactive: false
                 clip: true
-                boundsBehavior: Flickable.StopAtBounds
                 model: root.backend.plugins
-                ScrollBar.vertical: ScrollBar {}
 
                 delegate: Item {
                     id: card
@@ -125,10 +113,8 @@ Item {
             }
 
             GroupLabel {
-                anchors.centerIn: parent
-                width: parent.width - 2 * Theme.pad
+                Layout.fillWidth: true
                 visible: plugins.count === 0
-                horizontalAlignment: Text.AlignHCenter
                 textFormat: Text.PlainText
                 text: root.available
                     ? "尚未載入外掛。將含有 plugin.conf 的外掛放進外掛資料夾。"
@@ -136,18 +122,9 @@ Item {
             }
 
             GroupLabel {
-                id: note
-                anchors.bottom: parent.bottom
-                anchors.left: parent.left
-                anchors.right: parent.right
-                anchors.margins: Theme.pad
+                Layout.fillWidth: true
                 text: "新增或修改外掛後，重啟輸入法服務以載入。"
             }
-        }
-
-        Item {
-            Layout.fillHeight: true
-            Layout.preferredHeight: 0
         }
     }
 }

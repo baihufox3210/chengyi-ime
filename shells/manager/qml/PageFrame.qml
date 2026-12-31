@@ -1,14 +1,15 @@
 import QtQuick
+import QtQuick.Controls.Basic
 import QtQuick.Layouts
 import ChengyiManager
 
-// Common page geometry: the full width of the page area inside equal gutters, with
-// the title row at the top. Children are stacked under the title.
+// The title stays fixed while the cards below it scroll when needed.
 Item {
     id: root
 
     property alias title: header.title
     property alias actions: header.actions
+    property alias contentEnabled: viewport.enabled
     default property alias content: body.data
 
     ColumnLayout {
@@ -27,11 +28,35 @@ Item {
             Layout.fillWidth: true
             Layout.bottomMargin: 8
         }
-        ColumnLayout {
-            id: body
+        Item {
+            id: viewport
             Layout.fillWidth: true
             Layout.fillHeight: true
-            spacing: Theme.gap
+
+            Flickable {
+                id: flick
+                anchors.fill: parent
+                contentWidth: width
+                contentHeight: body.height
+                clip: true
+                boundsBehavior: Flickable.StopAtBounds
+
+                // Keep the scrollbar in the gutter, clear of the cards.
+                ScrollBar.vertical: ScrollBar {
+                    parent: viewport
+                    anchors.top: flick.top
+                    anchors.bottom: flick.bottom
+                    anchors.left: flick.right
+                    anchors.leftMargin: 6
+                }
+
+                ColumnLayout {
+                    id: body
+                    width: flick.width
+                    height: implicitHeight
+                    spacing: Theme.gap
+                }
+            }
         }
     }
 }

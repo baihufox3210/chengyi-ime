@@ -28,6 +28,8 @@ Item {
         Panel {
             Layout.fillWidth: true
 
+            CardTitle { text: "快速新增詞彙" }
+
             WordAddForm {
                 id: addForm
                 Layout.fillWidth: true
@@ -35,19 +37,10 @@ Item {
             }
         }
 
-        Card {
+        Panel {
             Layout.fillWidth: true
-            Layout.fillHeight: true
-            Layout.minimumHeight: 160
-            Layout.preferredHeight: Math.max(160, list.contentHeight + list.anchors.topMargin + 6)
-            Layout.maximumHeight: Layout.preferredHeight
-            clip: true
 
             CardTitle {
-                id: count
-                anchors.top: parent.top
-                anchors.left: parent.left
-                anchors.margins: Theme.pad
                 text: root.backend.connected ? "已收錄 " + root.backend.total + " 個詞" : "詞彙"
             }
 
@@ -56,13 +49,15 @@ Item {
                 readonly property int columns: Math.max(1, Math.floor(width / 360))
                 cellWidth: width / columns
                 cellHeight: 58
-                anchors.fill: parent
-                anchors.margins: 6
-                anchors.topMargin: count.height + Theme.pad + 10
+                Layout.fillWidth: true
+                // Keep large dictionaries virtualized in a compact list.
+                implicitHeight: Math.min(6, Math.ceil(count / columns)) * cellHeight
+                visible: count > 0
+                interactive: contentHeight > height
                 clip: true
                 model: root.backend.words
                 boundsBehavior: Flickable.StopAtBounds
-                ScrollBar.vertical: ScrollBar {}
+                ScrollBar.vertical: ScrollBar { policy: list.interactive ? ScrollBar.AsNeeded : ScrollBar.AlwaysOff }
 
                 delegate: Item {
                     id: row
@@ -74,16 +69,13 @@ Item {
 
                     Rectangle {
                         anchors.fill: parent
-                        anchors.leftMargin: 2
-                        anchors.rightMargin: 2
                         radius: Theme.radius
                         color: hover.hovered ? Theme.surfaceHover : "transparent"
                     }
 
                     RowLayout {
                         anchors.fill: parent
-                        anchors.leftMargin: Theme.pad - 6
-                        anchors.rightMargin: Theme.pad - 6
+                        anchors.rightMargin: 12
                         spacing: 12
 
                         ColumnLayout {
@@ -124,41 +116,32 @@ Item {
                         anchors.bottom: parent.bottom
                         anchors.left: parent.left
                         anchors.right: parent.right
-                        anchors.leftMargin: Theme.pad - 6
-                        anchors.rightMargin: Theme.pad - 6
+                        anchors.rightMargin: 12
                         visible: !hover.hovered
                     }
                 }
             }
 
             ColumnLayout {
-                anchors.centerIn: parent
-                width: Math.min(parent.width - 48, 320)
+                Layout.fillWidth: true
                 visible: list.count === 0
                 spacing: 6
 
                 Text {
-                    Layout.alignment: Qt.AlignHCenter
                     text: root.backend.busy ? "讀取中…"
                         : root.backend.connected ? "還沒有詞彙" : "無法連線到輸入法服務"
                     color: Theme.text
-                    font.pixelSize: Theme.sizeHeading
+                    font.pixelSize: Theme.sizeBody
                     font.weight: Font.DemiBold
                 }
                 GroupLabel {
                     Layout.fillWidth: true
                     visible: !root.backend.busy
-                    horizontalAlignment: Text.AlignHCenter
                     text: root.backend.connected
                         ? "在上方新增，或打字時選字組成新詞，就會出現在這裡。"
                         : "確認 chengyi-ime-daemon 已啟動後，再按右上角的重新整理按鈕。"
                 }
             }
-        }
-
-        Item {
-            Layout.fillHeight: true
-            Layout.preferredHeight: 0
         }
     }
 }
