@@ -600,11 +600,49 @@ mod tests {
         assert_eq!(protect_key(&blob, true).unwrap().as_slice(), raw);
     }
 
+    /// Elevated CI shells pass this on enabled, and it bypasses every process DACL.
+    fn drop_debug_privilege() {
+        use windows_sys::Win32::Security::{
+            AdjustTokenPrivileges, LookupPrivilegeValueW, TOKEN_ADJUST_PRIVILEGES, TOKEN_PRIVILEGES,
+        };
+        let mut token = null_mut();
+        success(unsafe {
+            OpenProcessToken(GetCurrentProcess(), TOKEN_ADJUST_PRIVILEGES, &mut token)
+        })
+        .unwrap();
+        let token = checked_handle(token).unwrap();
+        let mut privileges = TOKEN_PRIVILEGES {
+            PrivilegeCount: 1,
+            ..Default::default()
+        };
+        success(unsafe {
+            LookupPrivilegeValueW(
+                null(),
+                wide("SeDebugPrivilege").as_ptr(),
+                &mut privileges.Privileges[0].Luid,
+            )
+        })
+        .unwrap();
+        // Zero attributes disable the privilege; not holding it at all also succeeds.
+        success(unsafe {
+            AdjustTokenPrivileges(
+                token.as_raw_handle(),
+                0,
+                &privileges,
+                0,
+                null_mut(),
+                null_mut(),
+            )
+        })
+        .unwrap();
+    }
+
     #[test]
     fn hardened_processes_can_be_stopped_but_not_read() {
         use windows_sys::Win32::System::Threading::{
             OpenProcess, PROCESS_TERMINATE, PROCESS_VM_READ,
         };
+        drop_debug_privilege();
         harden_process().unwrap();
         let open = |access| {
             checked_handle(unsafe { OpenProcess(access, 0, std::process::id()) }).map(drop)
