@@ -6,6 +6,7 @@
 - With Num Lock off on Linux, the keypad's arrow, Home, End, Page Up, Page Down and Delete keys work in the composition and the candidate list.
 - On Windows, disconnect programs from the input method's background process once they are idle and no longer in front. Typing in many programs could use up its connections, leaving newly opened ones without the language model, history or settings.
 - On Windows, start the background process again for everyone who is signed in after an update, not only for whoever installed it.
+- On Windows, uninstalling with another administrator account also takes 澄意注音 off the keyboard list of everyone who is signed in.
 
 ## 1.15.7 — 2026-12-31
 

@@ -298,6 +298,8 @@ begin
     exit;
   StopProcesses;
   RunHidden(ExpandConstant('{sys}\WindowsPowerShell\v1.0\powershell.exe'), KeyboardParams('Remove'));
+  { An administrator may be removing it from the account of someone else. }
+  RunForUsers(ExpandConstant('{app}'), '-Action RemoveKeyboards');
   RunHidden(ExpandConstant('{syswow64}\regsvr32.exe'), '/s /u /n /i:com-only "' + ExpandConstant('{app}\x86\chengyi-tsf.dll') + '"');
   RunHidden(ExpandConstant('{sys}\regsvr32.exe'), '/s /u "' + ExpandConstant('{app}\chengyi-tsf.dll') + '"');
   { Otherwise files in use would be deleted on restart, even if a new version was installed by then. }
