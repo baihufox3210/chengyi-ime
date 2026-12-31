@@ -505,6 +505,8 @@ pub fn harden_process() -> io::Result<()> {
             return Err(io::Error::last_os_error());
         }
     }
+    #[cfg(windows)]
+    windows::harden_process()?;
     Ok(())
 }
 

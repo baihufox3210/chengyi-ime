@@ -16,12 +16,16 @@ use windows_sys::Win32::Security::Authorization::{
     SDDL_REVISION_1, SE_KERNEL_OBJECT,
 };
 use windows_sys::Win32::Security::{
-    EqualSid, GetTokenInformation, OWNER_SECURITY_INFORMATION, PSID, SECURITY_ATTRIBUTES,
+    DACL_SECURITY_INFORMATION, EqualSid, GetTokenInformation, OWNER_SECURITY_INFORMATION,
+    PROTECTED_DACL_SECURITY_INFORMATION, PSID, SECURITY_ATTRIBUTES, SetKernelObjectSecurity,
     TOKEN_QUERY, TOKEN_USER, TokenUser,
 };
 use windows_sys::Win32::Storage::FileSystem::{
     CreateFileW, FILE_FLAG_FIRST_PIPE_INSTANCE, FILE_FLAG_OVERLAPPED, OPEN_EXISTING,
     PIPE_ACCESS_DUPLEX, ReadFile, SECURITY_IDENTIFICATION, SECURITY_SQOS_PRESENT, WriteFile,
+};
+use windows_sys::Win32::System::Diagnostics::Debug::{
+    SEM_FAILCRITICALERRORS, SEM_NOGPFAULTERRORBOX, SetErrorMode,
 };
 use windows_sys::Win32::System::IO::{CancelIoEx, GetOverlappedResult, OVERLAPPED};
 use windows_sys::Win32::System::Pipes::{
@@ -490,6 +494,25 @@ impl Write for Stream {
     }
 }
 
+/// Keeps typed text out of crash dumps and other programs of the same user from reading it
+/// in memory. The owner entry also withholds the right to undo this.
+pub(super) fn harden_process() -> io::Result<()> {
+    unsafe { SetErrorMode(SEM_FAILCRITICALERRORS | SEM_NOGPFAULTERRORBOX) };
+    // PROCESS_TERMINATE | PROCESS_QUERY_LIMITED_INFORMATION | SYNCHRONIZE
+    const LIMITED: &str = "0x101001";
+    let sid = UserSid::current()?.text()?;
+    let (descriptor, _) = security_attributes(&format!(
+        "D:P(A;;GA;;;SY)(A;;{LIMITED};;;BA)(A;;{LIMITED};;;OW)(A;;{LIMITED};;;{sid})"
+    ))?;
+    success(unsafe {
+        SetKernelObjectSecurity(
+            GetCurrentProcess(),
+            DACL_SECURITY_INFORMATION | PROTECTED_DACL_SECURITY_INFORMATION,
+            descriptor.0,
+        )
+    })
+}
+
 pub(super) fn protect_key(input: &[u8], decrypt: bool) -> io::Result<zeroize::Zeroizing<Vec<u8>>> {
     use windows_sys::Win32::Security::Cryptography::{
         CRYPT_INTEGER_BLOB, CRYPTPROTECT_UI_FORBIDDEN, CryptProtectData, CryptUnprotectData,
@@ -575,5 +598,21 @@ mod tests {
         let blob = protect_key(&raw, false).unwrap();
         assert_ne!(blob.as_slice(), raw);
         assert_eq!(protect_key(&blob, true).unwrap().as_slice(), raw);
+    }
+
+    #[test]
+    fn hardened_processes_can_be_stopped_but_not_read() {
+        use windows_sys::Win32::System::Threading::{
+            OpenProcess, PROCESS_TERMINATE, PROCESS_VM_READ,
+        };
+        harden_process().unwrap();
+        let open = |access| {
+            checked_handle(unsafe { OpenProcess(access, 0, std::process::id()) }).map(drop)
+        };
+        assert_eq!(
+            open(PROCESS_VM_READ).unwrap_err().kind(),
+            io::ErrorKind::PermissionDenied
+        );
+        open(PROCESS_TERMINATE).unwrap();
     }
 }
