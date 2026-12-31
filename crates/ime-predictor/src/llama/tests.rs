@@ -485,3 +485,34 @@ fn long_shared_paths_cross_multiple_output_batches() {
         assert!((single - score).abs() < 0.25);
     }
 }
+
+#[test]
+fn tree_batch_counts_leaves_and_reserves_fork_paths() {
+    let a = [LlamaToken(1), LlamaToken(2), LlamaToken(3), LlamaToken(4)];
+    let b = [LlamaToken(1), LlamaToken(5), LlamaToken(6)];
+    let tails: &[&[LlamaToken]] = &[&a[..2], &a[..3], &a, &a, &b];
+    let order = [0, 1, 2, 3, 4];
+    assert_eq!(tree_batch_len(&order, tails, 1, 5), 4);
+    assert_eq!(tree_batch_len(&order, tails, 2, 4), 4);
+    assert_eq!(tree_batch_len(&order, tails, 2, 5), 5);
+    assert_eq!(tree_batch_len(&order, tails, 2, 2), 2);
+}
+
+#[test]
+#[ignore = "需要 IME_LLAMA_MODEL 指向 GGUF 模型檔"]
+fn many_shared_endings_match_individual_scores() {
+    let mut model = real_model_with_branches(Some(1));
+    let candidates = strings(&[
+        "開會時間改到星期三",
+        "開會時間改到星期五",
+        "開會時間改到星期三",
+        "開會時間",
+        "開會時間改到星期四",
+    ]);
+    let scores = model.score("通知大家，", &candidates).unwrap();
+    let individual: Vec<_> = candidates
+        .iter()
+        .map(|c| model.score("通知大家，", std::slice::from_ref(c)).unwrap()[0])
+        .collect();
+    assert!(close(&scores, &individual), "{scores:?} {individual:?}");
+}

@@ -189,6 +189,36 @@ fn split_by_token(items: &[usize], key: impl Fn(usize) -> Option<LlamaToken>) ->
     out.into_iter().map(|(_, v)| v).collect()
 }
 
+// Lexicographically sorted paths that end here or extend the previous
+// path share a sequence. Charge only the extension in that case. For a
+// fork reserve the entire path, even though the tree shares its prefix.
+fn tree_batch_len(
+    items: &[usize],
+    tails: &[&[LlamaToken]],
+    branches: usize,
+    budget: usize,
+) -> usize {
+    let mut previous: &[LlamaToken] = &[];
+    let mut leaves = 0;
+    let mut available = budget;
+    for (index, &id) in items.iter().enumerate() {
+        // The last token is scored from logits, never fed to the decoder.
+        let path = &tails[id][..tails[id].len() - 1];
+        let cost = if !previous.is_empty() && path.starts_with(previous) {
+            path.len() - previous.len()
+        } else {
+            leaves += 1;
+            path.len()
+        };
+        if leaves > branches || cost > available {
+            return index;
+        }
+        available -= cost;
+        previous = path;
+    }
+    items.len()
+}
+
 const MAIN: i32 = 0;
 const SCRATCH: i32 = 1;
 const MAX_BRANCHES: usize = 7;
@@ -683,6 +713,8 @@ impl LlamaModel {
             let flat = flat_take > 0;
             let take = if flat {
                 flat_take
+            } else if !self.on_gpu && !short_edit && rest.len() > branches {
+                tree_batch_len(rest, &tails, branches, budget)
             } else {
                 fitting(rest, budget)
             };
@@ -697,7 +729,7 @@ impl LlamaModel {
                 self.score_tree(start, group, &tails, &sets, &mut scores, stop)
             };
             // Both paths allocate scratch sequence IDs from the low end.
-            for b in 0..take {
+            for b in 0..take.min(branches) {
                 self.clear_seq(SCRATCH + b as i32);
             }
             ok?;
