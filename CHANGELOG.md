@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.15.8 — 2026-12-31
+
+- Fix the input method icon showing as a broken image after an update on Linux, in DankMaterialShell and other tray hosts that were already running.
+
 ## 1.15.7 — 2026-12-31
 
 - Let the language model look for one more conversion among the dictionary words that match your keys, including words that the usual candidate limit leaves out. It competes with the original conversion under the same scoring.
