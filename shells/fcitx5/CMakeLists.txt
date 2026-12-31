@@ -44,12 +44,10 @@ find_program(RSVG_CONVERT rsvg-convert REQUIRED)
 set(ICON_THEME_DIR "${CMAKE_CURRENT_SOURCE_DIR}/icons/hicolor")
 set(ICON_SOURCE "${ICON_THEME_DIR}/scalable/apps/chengyi-ime.svg")
 set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${ICON_SOURCE}")
-file(SHA256 "${ICON_SOURCE}" ICON_HASH)
-string(SUBSTRING "${ICON_HASH}" 0 16 ICON_HASH)
 
 foreach(SIZE IN ITEMS 16 22 24 32 48 64 128 256)
   set(ICON_OUTPUT_DIR "${CMAKE_CURRENT_BINARY_DIR}/icons/${SIZE}")
-  set(ICON_PNG "${ICON_OUTPUT_DIR}/chengyi-ime-${ICON_HASH}.png")
+  set(ICON_PNG "${ICON_OUTPUT_DIR}/chengyi-ime.png")
   add_custom_command(OUTPUT "${ICON_PNG}"
     COMMAND "${CMAKE_COMMAND}" -E make_directory "${ICON_OUTPUT_DIR}"
     COMMAND "${RSVG_CONVERT}" --width "${SIZE}" --height "${SIZE}"
@@ -58,17 +56,11 @@ foreach(SIZE IN ITEMS 16 22 24 32 48 64 128 256)
     VERBATIM)
   list(APPEND ICON_PNGS "${ICON_PNG}")
   set(ICON_DEST "${CMAKE_INSTALL_DATADIR}/icons/hicolor/${SIZE}x${SIZE}/apps")
-  install(FILES "${ICON_PNG}" RENAME chengyi-ime.png DESTINATION "${ICON_DEST}")
   install(FILES "${ICON_PNG}" DESTINATION "${ICON_DEST}")
 endforeach()
 add_custom_target(chengyi-icons ALL DEPENDS ${ICON_PNGS})
 
-# Status notifier hosts resolve the tray icon by theme name; an absolute path
-# makes Quickshell-based shells show a missing-image placeholder. A different
-# name after an artwork change also invalidates cached tray images.
-set(TRAY_ICON_NAME "chengyi-ime-${ICON_HASH}")
-configure_file(conf/chengyi-ime.conf.in chengyi-ime.conf @ONLY)
-install(FILES "${CMAKE_CURRENT_BINARY_DIR}/chengyi-ime.conf"
+install(FILES conf/chengyi-ime.conf
         DESTINATION "${CMAKE_INSTALL_DATADIR}/fcitx5/inputmethod")
 install(DIRECTORY "${ICON_THEME_DIR}/scalable" DESTINATION "${CMAKE_INSTALL_DATADIR}/icons/hicolor")
 install(DIRECTORY themes/ DESTINATION "${CMAKE_INSTALL_DATADIR}/fcitx5/themes")
