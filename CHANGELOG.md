@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.15.5 — 2026-12-31
+
+- Fix the tray icon showing as a missing image in Quickshell-based desktop shells. The input method now refers to its icon by theme name.
+
 ## 1.15.4 — 2026-12-31
 
 - Run the language model several times faster on processors with AVX2 when using the release package. The daemon picks the matching build at startup, and older x86-64 processors keep the compatible one. Packages built on your own machine already had this speed.
