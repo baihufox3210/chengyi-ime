@@ -305,8 +305,10 @@ impl<'a> From<Option<&'a str>> for After<'a> {
 }
 
 impl<'a> After<'a> {
-    pub(crate) fn right(text: &'a str) -> Self {
-        if text.starts_with(is_han) {
+    pub(crate) fn right(text: &'a str, can_resegment: bool) -> Self {
+        // Keep the dictionary's prior for a single syllable, where there
+        // is no word boundary to move within the composition.
+        if can_resegment && text.starts_with(is_han) {
             Self::Text(text)
         } else {
             Self::Word(BOUNDARY)
@@ -924,7 +926,7 @@ impl RunCache {
         let after = if syls.last().is_some_and(Syllable::is_pending) {
             After::Word(BOUNDARY)
         } else {
-            After::right(run.right)
+            After::right(run.right, syls.len() > 1)
         };
         let (cost, words) = self
             .lattice

@@ -379,47 +379,41 @@ impl Typist {
     }
 
     /// Runs the pending prediction and every follow-up it asks for.
-    fn settle(
-        &mut self,
-        done: &mut String,
-        #[cfg(feature = "llama")] mut rounds: Option<&mut Vec<trace::TypingRound>>,
-    ) {
+    #[cfg(feature = "llama")]
+    fn settle(&mut self, done: &mut String, mut rounds: Option<&mut Vec<trace::TypingRound>>) {
         let ctx = self.ctx;
         while let Some(job) = self.effects().into_iter().rev().find_map(|f| match f {
             Effect::Llm(job) if job.ctx == ctx => Some(job),
             _ => None,
         }) {
-            #[cfg(not(feature = "llama"))]
-            {
-                let _ = (job, done);
+            let Some(predictor) = self.predictor.as_mut() else {
                 break;
-            }
-            #[cfg(feature = "llama")]
-            {
-                let Some(predictor) = self.predictor.as_mut() else {
-                    break;
-                };
-                if let Some(rounds) = rounds.as_deref_mut() {
-                    let before = self.engine.composition(ctx);
-                    let committed_before = done.clone();
-                    let (result, ranking) = predictor.run_traced(&job);
-                    if let Some(actions) = self.engine.apply_llm(result.clone()) {
-                        done.push_str(&committed(&actions));
-                    }
-                    rounds.push(trace::TypingRound {
-                        job,
-                        ranking,
-                        result,
-                        before,
-                        after: self.engine.composition(ctx),
-                        committed: committed_before,
-                        committed_after: done.clone(),
-                    });
-                } else if let Some(actions) = self.engine.apply_llm(predictor.run(&job)) {
+            };
+            if let Some(rounds) = rounds.as_deref_mut() {
+                let before = self.engine.composition(ctx);
+                let committed_before = done.clone();
+                let (result, ranking) = predictor.run_traced(&job);
+                if let Some(actions) = self.engine.apply_llm(result.clone()) {
                     done.push_str(&committed(&actions));
                 }
+                rounds.push(trace::TypingRound {
+                    job,
+                    ranking,
+                    result,
+                    before,
+                    after: self.engine.composition(ctx),
+                    committed: committed_before,
+                    committed_after: done.clone(),
+                });
+            } else if let Some(actions) = self.engine.apply_llm(predictor.run(&job)) {
+                done.push_str(&committed(&actions));
             }
         }
+    }
+
+    #[cfg(not(feature = "llama"))]
+    fn settle(&mut self, _: &mut String) {
+        self.effects();
     }
 }
 

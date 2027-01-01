@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+## 1.16.1 — 2027-01-01
+
+- Fix the release check for builds without language model support.
+- Preserve the dictionary preference for single-syllable insertions while using right context to resolve competing word boundaries.
+
 ## 1.16.0 — 2027-01-01
 
 - Add `ime-cli trace` to show candidates, scores, and the text applied after each key, including follow-up rounds and context on either side of the cursor.

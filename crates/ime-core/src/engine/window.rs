@@ -89,7 +89,12 @@ fn fixed_word(s: &CtxState, g: &Segment) -> bool {
 
 fn after_window(s: &CtxState, j: usize) -> After<'_> {
     match s.segments.get(j + 1) {
-        None => After::right(s.context.right()),
+        None => After::right(
+            s.context.right(),
+            s.segments[j].syllables.len() > 1
+                || j.checked_sub(1)
+                    .is_some_and(|i| s.segments[i].kind == SegKind::Zh),
+        ),
         Some(g) if g.kind != SegKind::Zh => After::Word(BOUNDARY),
         Some(g) if g.auto_corrected || fixed_word(s, g) => After::Nothing,
         Some(g) => After::Word(&g.text),

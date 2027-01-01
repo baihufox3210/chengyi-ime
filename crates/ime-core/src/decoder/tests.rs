@@ -66,7 +66,7 @@ fn right_context_changes_the_best_segmentation_on_a_cached_lattice() {
         assert_eq!(texts(&words), expected);
         let path = decoder
             .prefixes(&spans, &learned, Before::Nothing)
-            .nbest_with_penalty(3, 1, After::right(right), |_| 0.0)
+            .nbest_with_penalty(3, 1, After::right(right, true), |_| 0.0)
             .remove(0);
         assert_eq!(texts(&path.1), expected);
         assert!((path.0 - decoder.runs[0].cost).abs() < EPS);
