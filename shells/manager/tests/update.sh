@@ -47,6 +47,7 @@ curl() {
 pacman() {
     case "$1" in
         -Q) echo "chengyi-ime $(cat "$dir/version")" ;;
+        -Qip) echo "Architecture : x86_64" ;;
         -Qp)
             echo "$2" >> "$dir/package-queries"
             if [[ $scenario == mismatch ]]; then echo 'other 2.0.0-1'

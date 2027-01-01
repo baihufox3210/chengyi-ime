@@ -30,12 +30,13 @@ void prepareUpdateProcess(QProcess &process) {
     process.setStandardErrorFile(QProcess::nullDevice());
 }
 
-bool startUpdateScript(QProcess &process, bool checkOnly) {
+bool startUpdateScript(QProcess &process, bool checkOnly, bool probe = false) {
     QFile script(QStringLiteral(":/update.sh"));
     if (!script.open(QIODevice::ReadOnly)) return false;
     prepareUpdateProcess(process);
     QStringList args{"-c", QString::fromUtf8(script.readAll()), "chengyi-update"};
     if (checkOnly) args.append({"--check", "--report-installed"});
+    if (probe) args.append("--probe");
     process.start("/usr/bin/bash", args);
     return true;
 }
@@ -78,6 +79,7 @@ Backend::Backend(const char *endpoint, QObject *parent)
     connect(&release_, &ReleaseUpdate::stateChanged, this, &Backend::updateChanged);
     connect(&release_, &ReleaseUpdate::checked, this, [this](const QString &tag, const QString &error) {
         updateCheckError_ = error;
+        if (error.isEmpty()) updateStatus_.clear();
         if (error.isEmpty()) {
             availableVersion_ = tag;
             lastUpdateCheck_ = QDateTime::currentDateTime();
@@ -136,6 +138,12 @@ Backend::Backend(const char *endpoint, QObject *parent)
     });
     connect(&updateCheck_, &QProcess::finished, this, [this](int code, QProcess::ExitStatus status) {
         auto output = QString::fromUtf8(updateCheck_.readAllStandardOutput()).trimmed();
+        if (output.startsWith("session-ready\n")) {
+            output = output.section(u'\n', 1);
+            reloadPending_ = false;
+            updateStatus_.clear();
+            QSettings().setValue("updates/reloadPending", false);
+        }
         if (output.startsWith("installed=")) {
             const auto newline = output.indexOf(u'\n');
             const auto line = newline < 0 ? output : output.left(newline);
@@ -227,7 +235,7 @@ void Backend::applyColorScheme(const QString &mode) {
 }
 
 void Backend::refresh() {
-    if (busy()) return;
+    if (wordsChannel_.deferRefresh([this] { refresh(); })) return;
     struct Result {
         QVariantList list;
         uint32_t total = 0;
@@ -251,6 +259,7 @@ void Backend::refresh() {
 }
 
 void Backend::refreshPlugins() {
+    if (pluginsChannel_.deferRefresh([this] { refreshPlugins(); })) return;
     struct Result {
         QVariantList list;
         bool ok = false;
@@ -314,7 +323,7 @@ void Backend::checkForUpdates() {
 #ifdef Q_OS_WIN
     release_.check();
 #else
-    if (!startUpdateScript(updateCheck_, true)) {
+    if (!startUpdateScript(updateCheck_, true, reloadPending_)) {
         updateCheckError_ = QStringLiteral("無法讀取更新程式。");
         emit updateChanged();
     }

@@ -81,7 +81,7 @@ Models::~Models() {
 }
 
 void Models::refresh() {
-    poll();
+    if (!channel_.deferRefresh([this] { poll(); })) poll();
 }
 
 void Models::poll() {
@@ -153,7 +153,7 @@ void Models::applyStatus(const ModelStatus &status) {
             switchTarget_.clear();
         }
     }
-    scan();
+    if (before != IME_MODEL_LOADING || state_ != IME_MODEL_LOADING) scan();
     emit statusChanged();
 }
 

@@ -80,7 +80,7 @@ const
 
 var
   AsideFrom, AsideTo: TStringList;
-  RestorePending: Boolean;
+  RestorePending, SetupIncomplete: Boolean;
 
 function RunHidden(const Exe, Params: String): Integer;
 begin
@@ -252,9 +252,40 @@ begin
   Result := '';
 end;
 
-procedure RegisterInputMethod;
+function CheckKeyboard: Boolean;
 var
   Code: Integer;
+begin
+  Result := ExecAsOriginalUser(ExpandConstant('{sys}\regsvr32.exe'),
+    '/s /n /i:check-user "' + ExpandConstant('{app}\chengyi-tsf.dll') + '"', '',
+    SW_HIDE, ewWaitUntilTerminated, Code) and (Code = 0);
+end;
+
+function AddKeyboard: Boolean;
+var
+  Code: Integer;
+begin
+  Result := ExecAsOriginalUser(ExpandConstant('{sys}\WindowsPowerShell\v1.0\powershell.exe'),
+    KeyboardParams('Add'), '', SW_HIDE, ewWaitUntilTerminated, Code) and (Code = 0);
+  if Result then Result := CheckKeyboard;
+  if not Result then Log('Could not enable keyboard for the current user. Code ' + IntToStr(Code));
+end;
+
+function RetrySetup(const MessageText: String): Boolean;
+begin
+  Log(MessageText);
+  Result := SuppressibleMsgBox(MessageText + ' 可重試，或取消後重新執行安裝程式修復。',
+    mbError, MB_RETRYCANCEL, IDCANCEL) = IDRETRY;
+  if not Result then SetupIncomplete := True;
+end;
+
+function GetCustomSetupExitCode: Integer;
+begin
+  Result := 0;
+  if SetupIncomplete then Result := 20;
+end;
+
+procedure RegisterInputMethod;
 begin
   WizardForm.StatusLabel.Caption := 'Installing the Microsoft Visual C++ runtime...';
   InstallRedist('{#Arch}');
@@ -267,9 +298,11 @@ begin
     RegisterDll(ExpandConstant('{sys}\regsvr32.exe'), '', ExpandConstant('{app}\chengyi-tsf.dll'));
   RegisterDll(ExpandConstant('{syswow64}\regsvr32.exe'), '/n /i:com-only', ExpandConstant('{app}\x86\chengyi-tsf.dll'));
   { Adding the keyboard and starting the programs happen for the signed-in user. }
-  if not ExecAsOriginalUser(ExpandConstant('{sys}\WindowsPowerShell\v1.0\powershell.exe'), KeyboardParams('Add'),
-                            '', SW_HIDE, ewWaitUntilTerminated, Code) or (Code <> 0) then
-    Log('Could not add the keyboard to the language list (code ' + IntToStr(Code) + ').');
+  if not RegKeyExists(HKLM64, 'SOFTWARE\Classes\CLSID\{1FC34C90-3112-45ED-9E84-DD4B5059E886}\InProcServer32') or
+     not RegKeyExists(HKLM32, 'SOFTWARE\Classes\CLSID\{1FC34C90-3112-45ED-9E84-DD4B5059E886}\InProcServer32') then
+    RaiseException('TSF 註冊不完整，請重新執行安裝程式。');
+  while not AddKeyboard do
+    if not RetrySetup('無法將澄意注音加入目前使用者的鍵盤清單。') then break;
 end;
 
 { The previous version may not include users.ps1. Use the copy from setup. }
@@ -287,11 +320,30 @@ begin
     for I := 0 to GetArrayLength(Lines) - 1 do Log('Daemon: ' + Lines[I]);
 end;
 
+function StartAndCheckDaemon: Boolean;
+var
+  Code, I: Integer;
+  Exe, Dir: String;
+begin
+  Dir := ExpandConstant('{app}');
+  Exe := Dir + '\chengyi-ime-daemon.exe';
+  Result := ExecAsOriginalUser(Exe, '', Dir, SW_HIDE, ewNoWait, Code);
+  if not Result then exit;
+  for I := 1 to 12 do begin
+    Sleep(250);
+    Result := ExecAsOriginalUser(Exe, '--check', Dir, SW_HIDE, ewWaitUntilTerminated, Code) and (Code = 0);
+    if Result then exit;
+  end;
+  Log('Daemon check failed with code ' + IntToStr(Code));
+end;
+
 procedure StartPrograms;
 var
   Code: Integer;
 begin
-  ExecAsOriginalUser(ExpandConstant('{app}\chengyi-ime-daemon.exe'), '', ExpandConstant('{app}'), SW_HIDE, ewNoWait, Code);
+  WizardForm.StatusLabel.Caption := '正在確認背景服務連線…';
+  while not StartAndCheckDaemon do
+    if not RetrySetup('背景服務未回應，請檢查防毒軟體及安裝目錄。') then break;
   { The manager's update button closes the manager and expects it back. }
   if ExpandConstant('{param:RELAUNCH|0}') = '1' then
     ExecAsOriginalUser(ExpandConstant('{app}\chengyi-ime-manager.exe'), '', ExpandConstant('{app}'), SW_SHOWNORMAL, ewNoWait, Code);
@@ -306,6 +358,14 @@ begin
   if CurStep <> ssPostInstall then
     exit;
   CleanUpAsideFiles;
+#if FileExists(StageDir + "\models\model.gguf")
+  if not FileExists(ExpandConstant('{app}\models\model.gguf')) or
+     not FileExists(ExpandConstant('{app}\lexicon.bin')) or
+     not FileExists(ExpandConstant('{app}\bigram.bin')) or
+     not FileExists(ExpandConstant('{app}\english.txt')) or
+     not FileExists(ExpandConstant('{app}\unigram.tsv')) then
+    RaiseException('缺少必要詞庫或模型，請重新下載完整安裝程式。');
+#endif
   { StopProcesses closed the daemon, so start it again even if a later step fails. An upgrade
     keeps the registration of the previous version. }
   try
@@ -313,6 +373,12 @@ begin
   finally
     StartPrograms;
   end;
+end;
+
+procedure CurPageChanged(CurPageID: Integer);
+begin
+  if (CurPageID = wpFinished) and SetupIncomplete then
+    WizardForm.FinishedLabel.Caption := '已安裝檔案，但輸入法尚未就緒。請重新執行安裝程式修復。';
 end;
 
 procedure DeinitializeSetup;

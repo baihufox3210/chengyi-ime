@@ -41,9 +41,11 @@ int main(int argc, char **argv) {
     channel.run(&app, [&gate, ui](ImeClient *) {
         return QThread::currentThread() != ui && gate.tryAcquire(1, 3000);
     }, [&](bool ok) {
-        app.exit(ok && !channel.busy() && QThread::currentThread() == ui ? 0 : 6);
+        if (!ok || channel.busy() || QThread::currentThread() != ui) qFatal("bad completion");
     });
     if (!channel.busy()) return 7;
+    channel.deferRefresh([] { qFatal("stale refresh"); });
+    if (!channel.deferRefresh([&] { app.exit(channel.busy() ? 12 : 0); })) return 11;
     channel.run(&app, [](ImeClient *) { return false; }, [](bool) { qFatal("overlapping request"); });
     QTimer::singleShot(0, &app, [&gate] { gate.release(); });
     QTimer::singleShot(5000, &app, [&app] { app.exit(8); });

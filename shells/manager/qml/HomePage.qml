@@ -89,6 +89,26 @@ Item {
     PageFrame {
         anchors.fill: parent
         title: "首頁"
+        actions: [
+            Btn {
+                text: "複製診斷資訊"
+                tone: "ghost"
+                onClicked: root.backend.diagnosticsRequested()
+            },
+            Btn {
+                iconName: "refresh"
+                text: "重新整理"
+                enabled: !root.backend.busy && !root.models.pending && !root.backend.updating
+                onClicked: root.activate()
+            }
+        ]
+
+        GroupLabel {
+            Layout.fillWidth: true
+            text: "背景服務" + (root.models.connected ? "已連線" : "未連線")
+                + "  ·  詞庫" + (root.backend.connected ? "正常" : "未連線")
+                + "  ·  外掛" + (root.backend.pluginsAvailable ? "正常" : "未連線")
+        }
 
         GridLayout {
             id: grid

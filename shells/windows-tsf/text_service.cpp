@@ -680,6 +680,7 @@ private:
     }
 
     void closeCandidates() {
+        ++pageGeneration_;
         page_ = {};
         candidates_.clear();
         candidateUi_.clear();
@@ -897,9 +898,9 @@ private:
         const auto context = context_;
         ComPtr<ITfTextInputProcessorEx> keepAlive(this);
         requestEdit(context.Get(), client_, TF_ES_ASYNCDONTCARE | TF_ES_READWRITE,
-                    [this, keepAlive, context, key](TfEditCookie cookie) {
+                    [this, keepAlive, context, key, generation = pageGeneration_](TfEditCookie cookie) {
                         // The list may have closed in the meantime. A digit would then be typed.
-                        if (context.Get() != context_.Get() || !candidates_.visible()) return S_OK;
+                        if (generation != pageGeneration_ || context.Get() != context_.Get() || !candidates_.visible()) return S_OK;
                         BOOL eaten = FALSE;
                         return editKey(context.Get(), cookie, key, &eaten);
                     });
@@ -975,6 +976,7 @@ private:
                                   static_cast<UINT>(update.pageSize), !uiLess_)) {
             page = {};
         }
+        ++pageGeneration_;
         page_ = std::move(page);
         if (preedit.empty()) {
             if (page_.empty()) candidates_.clear();
@@ -1045,6 +1047,7 @@ private:
     NoticeWindow notice_;
     DisplayAttributes attributes_;
     CandidateUi candidateUi_;
+    unsigned pageGeneration_ = 0;
     CandidatePage page_; // What the candidate window shows, or will show once there is a layout.
     GhostText ghost_;
     std::wstring ghostText_;

@@ -67,8 +67,13 @@ busctl() {
     esac
 }
 
+grep() { [[ $scenario == stale_ui || $scenario == patched_ui ]]; }
 stat() {
+    if [[ $3 == /usr/lib/chengyi-ime/fcitx5/libclassicui.so ]]; then
+        [[ $scenario == patched_ui ]] || return 1
+    else
     [[ $1 == -Lc && $3 == /usr/lib/fcitx5/chengyi-ime.so ]] || return 1
+    fi
     echo '259 8 123'
 }
 
@@ -77,7 +82,7 @@ awk() {
         $scenario != stale_addon ]]
 }
 
-export -f systemctl dbus-update-activation-environment sleep timeout busctl stat awk
+export -f systemctl dbus-update-activation-environment sleep timeout busctl stat awk grep
 
 test_reload() {
     export scenario=$1
@@ -90,6 +95,9 @@ test_reload() {
     fi
 }
 
+test_reload stale_ui 1 'Classic UI'
+test_reload patched_ui 0 ''
+bash "$script" --check
 test_reload ready 0 ''
 test_reload fallback 0 ''
 test_reload same_owner 1 'Fcitx5 未能重新載入'

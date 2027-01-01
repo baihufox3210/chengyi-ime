@@ -6,6 +6,27 @@
 #include <QQmlApplicationEngine>
 #include <QQuickStyle>
 #include <QVariant>
+#include <QClipboard>
+#include <QSysInfo>
+
+// Each read channel backs off independently. Only the status channel may
+// launch a daemon, and only when the default Windows endpoint is in use.
+class Retry {
+public:
+    QTimer timer;
+    int failures = 0;
+
+    Retry() { timer.setSingleShot(true); }
+    void observe(bool online) {
+        if (online) {
+            timer.stop();
+            failures = 0;
+        } else if (!timer.isActive() && failures < 6) {
+            const int delay[] = {400, 800, 1600, 3200, 4000, 4000};
+            timer.start(delay[failures++]);
+        }
+    }
+};
 
 #include "backend.h"
 #include "models.h"
@@ -24,47 +45,45 @@ int main(int argc, char *argv[]) {
     const QByteArray endpoint = qgetenv("CHENGYI_IME_ENDPOINT");
     Backend backend(endpoint.isEmpty() ? nullptr : endpoint.constData());
     Models models(endpoint.isEmpty() ? nullptr : endpoint.constData());
+    Retry words, plugins, service;
+    auto retryAllowed = [&] { return endpoint.isEmpty() && !backend.updating(); };
+    QObject::connect(&words.timer, &QTimer::timeout, &backend, [&] {
+        if (retryAllowed()) backend.refresh();
+    });
+    QObject::connect(&plugins.timer, &QTimer::timeout, &backend, [&] {
+        if (retryAllowed()) backend.refreshPlugins();
+    });
+    QObject::connect(&service.timer, &QTimer::timeout, &models, [&] {
+        if (!retryAllowed()) return;
 #ifdef Q_OS_WIN
-    // Give a daemon started by setup or login time to open its pipe.
-    QTimer retry;
-    retry.setSingleShot(true);
-    retry.setInterval(1000);
-    int attempts = 0;
-    bool retriedWords = false;
-    QObject::connect(&retry, &QTimer::timeout, &models, &Models::refresh);
-    // Word and plugin requests use separate pipes and can fail independently
-    // while the listener is starting. Recheck these channels once it answers.
-    QObject::connect(&backend, &Backend::wordsChanged, &retry, [&] {
-        if (backend.connected()) retriedWords = false;
-        else if (endpoint.isEmpty() && !retriedWords && !retry.isActive() && !attempts)
-            retry.start();
-    });
-    QObject::connect(&models, &Models::statusChanged, &retry, [&] {
-        if (models.connected()) {
-            retry.stop();
-            if (attempts || (!backend.connected() && !backend.busy() && !retriedWords)) {
-                retriedWords = true;
-                backend.refresh();
-            }
-            if (attempts || !backend.pluginsAvailable()) backend.refreshPlugins();
-            attempts = 0;
-            return;
-        }
-        if (!endpoint.isEmpty() || retry.isActive() || backend.updating()) return;
-        if (++attempts == 2) {
+        if (service.failures == 2 && !backend.connected() && !backend.pluginsAvailable()) {
             const QDir dir(QCoreApplication::applicationDirPath());
-            if (!QProcess::startDetached(dir.filePath(QStringLiteral("chengyi-ime-daemon.exe")), {}, dir.path())) {
-                emit backend.failed(QStringLiteral("無法啟動背景服務，請確認安裝目錄內有 chengyi-ime-daemon.exe。"));
-            }
+            if (!QProcess::startDetached(dir.filePath(QStringLiteral("chengyi-ime-daemon.exe")), {}, dir.path()))
+                emit backend.failed(QStringLiteral("無法啟動背景服務，請重新執行安裝程式修復。"));
         }
-        if (attempts < 15) {
-            retry.start();
-        } else {
-            attempts = 0;
-            emit backend.failed(QStringLiteral("背景服務未回應，請確認安裝完整後重新整理。"));
-        }
-    });
 #endif
+        models.refresh();
+    });
+    QObject::connect(&backend, &Backend::wordsChanged, &words.timer, [&] {
+        words.observe(backend.connected() || !retryAllowed());
+    });
+    QObject::connect(&backend, &Backend::pluginsChanged, &plugins.timer, [&] {
+        plugins.observe(backend.pluginsAvailable() || !retryAllowed());
+    });
+    QObject::connect(&models, &Models::statusChanged, &service.timer, [&] {
+        if (!models.connected() && service.failures == 6 && !service.timer.isActive())
+            emit backend.failed(QStringLiteral("背景服務未回應，請檢查安裝後重新整理。"));
+        service.observe(models.connected() || !retryAllowed());
+    });
+    QObject::connect(&backend, &Backend::diagnosticsRequested, &app, [&] {
+        // Whitelist only fixed status fields. Never copy input, file paths or raw errors.
+        const auto report = QStringLiteral("Chengyi %1 (%2 %3)\nwords=%4 plugins=%5 service=%6 model=%7 reloadPending=%8")
+            .arg(backend.installedVersion(), QSysInfo::productType(), QSysInfo::currentCpuArchitecture())
+            .arg(backend.connected()).arg(backend.pluginsAvailable()).arg(models.connected())
+            .arg(models.state()).arg(backend.reloadPending());
+        QGuiApplication::clipboard()->setText(report);
+        emit backend.notice(QStringLiteral("已複製診斷資訊，不含輸入內容。"));
+    });
     QQmlApplicationEngine engine;
     engine.setInitialProperties({
         {QStringLiteral("backend"), QVariant::fromValue(&backend)},
@@ -74,9 +93,10 @@ int main(int argc, char *argv[]) {
     QObject::connect(&engine, &QQmlApplicationEngine::objectCreationFailed, &app,
                      [] { QCoreApplication::exit(1); }, Qt::QueuedConnection);
     engine.loadFromModule("ChengyiManager", "Main");
-    backend.refresh();
-#ifdef Q_OS_WIN
-    models.refresh();
-#endif
+    // HomePage.activate refreshes all channels. The plugins shortcut bypasses it.
+    if (app.arguments().contains(QStringLiteral("--plugins"))) {
+        backend.refresh();
+        models.refresh();
+    }
     return app.exec();
 }

@@ -4,6 +4,7 @@
 # Downloads the latest release package, verifies its checksum, installs it,
 # enables the daemon and restarts fcitx5 with the patched Classic UI -- no
 # re-login needed. Run as your normal user; sudo is used only for pacman.
+#   --repair  restore the current user session without downloading or reinstalling
 #   --build   build the package from this git checkout instead of downloading
 set -euo pipefail
 
@@ -11,7 +12,15 @@ repo=https://github.com/baihufox3210/chengyi-ime
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 
-if [[ ${1:-} == --build ]]; then
+if [[ ${1:-} == --repair ]]; then
+  pacman -Q chengyi-ime >/dev/null || { echo "請先安裝澄意注音。" >&2; exit 1; }
+  [[ -x /usr/lib/chengyi-ime/reload-session ]] || { echo "缺少修復工具，請重新安裝套件。" >&2; exit 1; }
+  systemctl --user daemon-reload
+  systemctl --user enable chengyi-ime-daemon
+  /usr/lib/chengyi-ime/reload-session
+  echo "已修復目前使用者的輸入法服務。"
+  exit 0
+elif [[ ${1:-} == --build ]]; then
   cd "$(dirname "$(readlink -f "$0")")/dist/arch"
   makepkg -sfC --noconfirm
   pkg=$(makepkg --packagelist)
@@ -42,9 +51,20 @@ else
     CHENGYI_PACKAGE_SHA256=$(awk -v name="$asset" 'NF == 2 && $2 == name {print $1}' SHA256SUMS)
   fi
   [[ $CHENGYI_PACKAGE_SHA256 =~ ^[[:xdigit:]]{64}$ ]] || { echo "SHA-256 格式錯誤" >&2; exit 1; }
-  fetch -L --max-time 1800 -o "$asset" "$base/$asset"
+  [[ $(uname -m) == x86_64 ]] || { echo "僅支援 x86_64。" >&2; exit 1; }
+  cache=${XDG_CACHE_HOME:-$HOME/.cache}/chengyi-ime-update/$asset
+  if [[ $cache == /* && -f $cache && ! -L $cache && -O $cache ]] &&
+      [[ $(stat -c %s "$cache") -le 268435456 ]] &&
+      cp -T --reflink=auto "$cache" "$asset" &&
+      printf '%s  %s\n' "$CHENGYI_PACKAGE_SHA256" "$asset" | sha256sum --check --status -; then
+    echo "已驗證快取中的 $tag 套件。"
+  else
+    fetch -L --max-time 1800 --max-filesize 268435456 -o "$asset" "$base/$asset"
+  fi
   printf '%s  %s\n' "$CHENGYI_PACKAGE_SHA256" "$asset" | sha256sum -c -
   pkg=$PWD/$asset
+  arch=$(LC_ALL=C pacman -Qip "$pkg" | awk '$1 == "Architecture" {print $NF}')
+  [[ $arch == x86_64 ]] || { echo "套件架構不符。" >&2; exit 1; }
   package=$(LC_ALL=C pacman -Qp "$pkg")
   release=${package##*-}
   if [[ ! $release =~ ^[0-9]+$ || $package != "chengyi-ime ${tag#v}-$release" ]]; then

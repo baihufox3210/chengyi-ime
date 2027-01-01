@@ -112,6 +112,7 @@ public:
                                        int gpuLayers, int ghostChars, int pageSize, bool history);
 
 signals:
+    void diagnosticsRequested();
     void updateChanged();
     void busyChanged();
     void wordAdded(const QString &zhuyin, const QString &text);

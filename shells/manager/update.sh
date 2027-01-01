@@ -8,16 +8,21 @@ asset=chengyi-ime-x86_64.pkg.tar.zst
 max_cache_size=$((256 * 1024 * 1024))
 installed=$(pacman -Q chengyi-ime 2>/dev/null) || fail '僅支援以 pacman 安裝的澄意注音。'
 if [[ ${1:-} == --check && ${2:-} == --report-installed ]]; then
+    if [[ ${3:-} == --probe && -x /usr/lib/chengyi-ime/reload-session ]] &&
+        grep -Fq -- '== --check ]]' /usr/lib/chengyi-ime/reload-session &&
+        bash /usr/lib/chengyi-ime/reload-session --check >/dev/null 2>&1; then
+        echo session-ready
+    fi
     printf 'installed=%s\n' "${installed#chengyi-ime }"
 fi
 command -v curl >/dev/null || fail '請先安裝 curl 再檢查更新。'
 fetch() {
     curl -q -fsSL --proto '=https' --proto-redir '=https' --connect-timeout 15 \
-        --speed-limit 1024 --speed-time 60 "$@"
+        --retry 3 --speed-limit 1024 --speed-time 60 "$@"
 }
 
 # Pin both downloads to the same stable release, even if latest changes.
-redirect=$(curl -q -fsSI --proto '=https' --max-time 30 -o /dev/null -w '%{redirect_url}' "$repo/latest") ||
+redirect=$(curl -q --retry 3 -fsSI --proto '=https' --max-time 30 -o /dev/null -w '%{redirect_url}' "$repo/latest") ||
     fail '無法連線到 GitHub，請稍後再試。'
 tag=${redirect#"$repo/tag/"}
 [[ $tag =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || fail '無法辨識正式版版本號。'
@@ -73,6 +78,10 @@ verify_package() {
         echo '套件校驗失敗，已停止更新。'
         return 1
     fi
+    if [[ $(pacman -Qip "$work/$asset" | awk '$1 == "Architecture" {print $NF}') != x86_64 ]]; then
+        echo '套件架構不符。'
+        return 1
+    fi
     if ! package=$(pacman -Qp "$work/$asset"); then
         echo '無法讀取套件資訊。'
         return 1
@@ -93,6 +102,7 @@ if ! newer "$installed"; then
     echo "目前安裝的 ${installed#chengyi-ime } 已是最新或較新版本。"
     exit 0
 fi
+[[ $(uname -m) == x86_64 ]] || fail '僅支援 x86_64。'
 cache_verified=false
 if [[ -n $cache && -f $cache/$asset && -r $cache/$asset && ! -L $cache/$asset ]] &&
     cache_size_ok "$cache/$asset"; then
@@ -105,7 +115,7 @@ if "$cache_verified"; then
 else
     if [[ -n $cache ]]; then rm -f -- "$cache/$asset" 2>/dev/null || :; fi
     echo "正在下載 $tag，請保持視窗開啟。"
-    fetch --max-time 1800 -o "$asset" "$base/$asset" ||
+    fetch --max-time 1800 --max-filesize "$max_cache_size" -o "$asset" "$base/$asset" ||
         fail '套件下載失敗，請檢查網路和可用空間。'
     echo "正在驗證 $tag。"
     verify_package || exit 1

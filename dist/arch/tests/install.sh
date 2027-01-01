@@ -34,6 +34,11 @@ pacman() {
         esac
         return
     fi
+    if [[ $1 == -Qip ]]; then
+        if [[ $scenario == wrong_arch ]]; then echo 'Architecture : aarch64'
+        else echo 'Architecture : x86_64'; fi
+        return
+    fi
     [[ $1 == -Qp ]] || return 1
     case "$scenario" in
         wrong_name) echo 'other 2.0.0-1' ;;
@@ -58,7 +63,7 @@ sudo() {
     exit 42
 }
 export -f curl pacman sudo vercmp
-for scenario in normal upgrade current newer concurrent corrupt wrong_name wrong_version pinned; do
+for scenario in normal upgrade current newer concurrent corrupt wrong_name wrong_arch wrong_version pinned; do
     export scenario
     case "$scenario" in
         normal|upgrade|pinned) expected=42 ;;

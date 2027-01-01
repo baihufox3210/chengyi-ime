@@ -236,6 +236,18 @@ extern "C" HRESULT WINAPI DllUnregisterServer() {
 
 extern "C" HRESULT WINAPI DllInstall(BOOL install, LPCWSTR options) {
     const std::wstring_view mode = options ? options : L"";
+    if (install && mode == L"check-user") {
+        const ComInitialization com;
+        if (!com.usable()) return com.hr;
+        ComPtr<ITfInputProcessorProfiles> profiles;
+        auto hr = CoCreateInstance(CLSID_TF_InputProcessorProfiles, nullptr, CLSCTX_INPROC_SERVER,
+                                   IID_PPV_ARGS(profiles.GetAddressOf()));
+        if (FAILED(hr)) return hr;
+        BOOL enabled = FALSE;
+        hr = profiles->IsEnabledLanguageProfile(kTextService, kLanguage, kLanguageProfile, &enabled);
+        if (FAILED(hr)) return hr;
+        return enabled ? S_OK : E_FAIL;
+    }
     if (mode == L"com-only") {
         return install ? registerServer(true, false) : removeClass();
     }

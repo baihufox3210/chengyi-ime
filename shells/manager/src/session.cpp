@@ -87,6 +87,9 @@ void ImeSession::watch() {
     if (retry_.interval() != interval) retry_.setInterval(interval);
 #else
     const int fd = ime_client_fd(client_);
+    // A live Linux socket already has a notifier. Wake the timer only on loss.
+    if (fd >= 0) retry_.stop();
+    else if (!retry_.isActive()) retry_.start();
     setConnected(fd >= 0);
     if (fd == watchedFd_ && notifier_) return;
     notifier_.reset();
@@ -99,6 +102,7 @@ void ImeSession::watch() {
         if (ime_client_current_fd(client_) != watchedFd_) {
             notifier_.reset();
             watchedFd_ = -1;
+            retry_.start();
             setConnected(false);
             clearComposition();
         }

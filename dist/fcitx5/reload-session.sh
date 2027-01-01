@@ -49,7 +49,7 @@ wait_for_daemon() {
 }
 
 check_addon() {
-    local owner=$1 pid reply module major minor inode device
+    local owner=$1 pid reply
     [[ $(fcitx_call "$owner" AddonForIM s chengyi-ime) == 's "chengyi-ime"' ]] || return 1
     # GetConfig loads an on-demand addon without changing the selected input method.
     fcitx_call "$owner" GetConfig s fcitx://config/addon/chengyi-ime >/dev/null || return 1
@@ -57,7 +57,16 @@ check_addon() {
     reply=$(dbus_call GetConnectionUnixProcessID s "$owner") || return 1
     [[ $reply =~ ^u\ ([0-9]+)$ ]] || return 1
     pid=${BASH_REMATCH[1]}
-    module=$(stat -Lc '%Hd %Ld %i' /usr/lib/fcitx5/chengyi-ime.so) || return 1
+    mapped "$pid" /usr/lib/fcitx5/chengyi-ime.so || return 1
+    # Other frontends (e.g. Kimpanel) need not load Classic UI.
+    if grep -q '/libclassicui.so' "/proc/$pid/maps"; then
+        mapped "$pid" /usr/lib/chengyi-ime/fcitx5/libclassicui.so || return 2
+    fi
+}
+
+mapped() {
+    local pid=$1 module major minor inode device
+    module=$(stat -Lc '%Hd %Ld %i' "$2") || return 1
     read -r major minor inode <<< "$module"
     printf -v device '%02x:%02x' "$major" "$minor"
     # Package replacement can leave an old library mapped at the same path.
@@ -67,13 +76,37 @@ check_addon() {
     ' "/proc/$pid/maps" 2>/dev/null
 }
 
+verify_session() {
+    local owner=$1 result=0
+    check_addon "$owner" || result=$?
+    if [[ $result == 2 ]]; then
+        echo "Fcitx5 仍使用舊版 Classic UI，請重新登入。"
+        return 1
+    fi
+    if [[ $result != 0 || $(fcitx_owner) != "$owner" ]]; then
+        echo "Fcitx5 無法確認新版澄意注音已載入。"
+        return 1
+    fi
+}
+
+if [[ ${1:-} == --check ]]; then
+    systemctl --user is-active --quiet chengyi-ime-daemon || exit 1
+    timeout 3s /usr/bin/chengyi-ime-daemon --check >/dev/null 2>&1 || exit 1
+    owner=$(fcitx_owner) || exit 1
+    verify_session "$owner"
+    exit 0
+fi
+
 export FCITX_ADDON_DIRS=/usr/lib/chengyi-ime/fcitx5:/usr/lib/fcitx5
 export CHENGYI_SYMBOL_GRID=1
 systemctl --user import-environment FCITX_ADDON_DIRS CHENGYI_SYMBOL_GRID >/dev/null 2>&1 || true
 dbus-update-activation-environment FCITX_ADDON_DIRS CHENGYI_SYMBOL_GRID >/dev/null 2>&1 || true
 
 daemon_ok=true
-if ! systemctl --user daemon-reload || ! systemctl --user restart chengyi-ime-daemon; then
+if ! systemctl --user daemon-reload; then
+    echo "systemd 使用者服務設定重載失敗。"
+    daemon_ok=false
+elif ! systemctl --user restart chengyi-ime-daemon; then
     daemon_ok=false
 fi
 
@@ -96,7 +129,4 @@ if [[ $daemon_ok != true ]] || ! wait_for_daemon; then
     exit 1
 fi
 
-if ! check_addon "$new_owner" || [[ $(fcitx_owner) != "$new_owner" ]]; then
-    echo "Fcitx5 已重新載入，但無法確認新版澄意注音已載入。"
-    exit 1
-fi
+verify_session "$new_owner"
