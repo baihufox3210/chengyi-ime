@@ -178,6 +178,7 @@ pub(super) fn guided_walk(
                     if entry.text.chars().count() == n
                         && entry.text.chars().all(Engine::is_han)
                         && lex.reads_as_typed(&entry.text, typed)
+                        && !lex.is_rare_reading(&entry.text, typed)
                     {
                         edges.push(entry.text.into_owned());
                     }
@@ -532,7 +533,13 @@ pub(super) fn window_edits(
                             .any(|o| o.raw == g.raw && o.text == g.text)
                         && !lex.reads_as_typed(&g.text, &g.syllables)
                 });
-                if retoned {
+                let rare = path.iter().any(|g| {
+                    !segs[i..=j]
+                        .iter()
+                        .any(|o| o.raw == g.raw && o.text == g.text)
+                        && lex.is_rare_reading(&g.text, &g.syllables)
+                });
+                if retoned || rare {
                     continue;
                 }
                 // Distinguish references to people, animals and things without

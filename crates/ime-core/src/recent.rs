@@ -537,6 +537,10 @@ impl Lexicon for RecentLexicon<'_> {
                 .is_some_and(|cs| text.chars().eq(cs.iter().copied()))
     }
 
+    fn is_rare_reading(&self, text: &str, typed: &[Syllable]) -> bool {
+        self.base.is_rare_reading(text, typed)
+    }
+
     fn preferred_spelling(&self, text: &str) -> Option<&str> {
         self.base.preferred_spelling(text).filter(|&standard| {
             self.recent.standard_of(text, self.style).as_deref() != Some(standard)

@@ -762,3 +762,18 @@ fn shared_partner_requires_both_orders_and_discounts_common_characters() {
     rows.push_str("天丙\tㄊㄧㄢˉ ㄅㄧㄥˇ\t1\n");
     assert!(score(&rows) < rare);
 }
+
+#[test]
+fn the_model_is_not_offered_a_character_at_a_seldom_used_reading() {
+    let lex = MemLexicon::from_tsv(
+        "噁\tㄜˇ\t400\n我\tㄜˇ\t100\n我\tㄨㄛˇ\t100000\n得\tㄉㄜ˙\t100000\n得\tㄉㄟˇ\t1000\n",
+    )
+    .unwrap();
+    assert!(lex.is_rare_reading("我", &syls("ㄜˇ")));
+    assert!(!lex.is_rare_reading("我", &syls("ㄨㄛˇ")));
+    assert!(!lex.is_rare_reading("噁", &syls("ㄜˇ")));
+    // Still the first choice for its reading, however seldom it is used.
+    assert!(!lex.is_rare_reading("得", &syls("ㄉㄟˇ")));
+    // It can still be chosen by hand.
+    assert_eq!(texts(&lex.lookup(&syls("ㄜˇ"))), vec!["噁", "我"]);
+}

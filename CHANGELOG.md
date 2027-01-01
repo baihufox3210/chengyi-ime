@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+## 1.16.2 — 2027-01-01
+
+- Stop the language model from switching a character to one that seldom has the typed reading, so 噁不噁心 no longer becomes 我不噁心. The model judges only the text, not how it is pronounced. Such characters can still be picked from the candidate list, and words, your own entries and nearby-key correction work as before.
+
 ## 1.16.1 — 2027-01-01
 
 - Fix the blurry input method icon in Linux trays and switch popups. Small sizes are now drawn from the SVG instead of scaled from a smaller bitmap. If the icon is blank right after upgrading, restart the panel or log in again.

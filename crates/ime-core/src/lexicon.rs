@@ -56,6 +56,8 @@ const CONFIRMED_USER_WORD_COUNT: u32 = 2;
 const COMMON_CHAR_FREQ: f64 = 100.0;
 const WORD_PENALTY: &str = "word-penalty";
 const SPELLING_PENALTY: f32 = 2.5;
+// ln 50: a reading with under about 2% of the usual one's frequency.
+const RARE_READING_GAP: f32 = 3.9;
 const CHAR_PRIOR_WEIGHT: f32 = 0.05;
 const CHAR_PRIOR_CAP: f32 = 4.0;
 const CONTEXT_WORD_CHARS: usize = 4;
@@ -306,6 +308,13 @@ pub trait Lexicon: Send + Sync {
         true
     }
 
+    /// A lone character at a reading it seldom has, such as 我 at ㄜˇ, unless
+    /// it is still the first choice for that reading.
+    /// The model judges only the text, so it must not pick these.
+    fn is_rare_reading(&self, _text: &str, _typed: &[Syllable]) -> bool {
+        false
+    }
+
     fn spelling_style(&self) -> SpellingStyle {
         SpellingStyle::default()
     }
@@ -370,7 +379,7 @@ pub struct MemLexicon {
     common: Arc<HashSet<Syllable>>,
     followers: Arc<FxHashMap<char, Vec<char>>>,
     positions: Arc<FxHashMap<(char, usize), [u32; 3]>>,
-    primary: Arc<FxHashMap<char, Syllable>>,
+    primary: Arc<FxHashMap<char, (Syllable, f32)>>,
     style: SpellingStyle,
     boost: HashMap<String, f32>,
     weights: Arc<HashMap<String, f32>>,
@@ -628,7 +637,7 @@ impl MemLexicon {
         counts
     }
 
-    fn primary_readings(index: &Index) -> FxHashMap<char, Syllable> {
+    fn primary_readings(index: &Index) -> FxHashMap<char, (Syllable, f32)> {
         let mut best: HashMap<char, (f32, u32)> = HashMap::new();
         for g in 0..index.group_count() {
             let &[syl] = index.key(g) else {
@@ -645,7 +654,7 @@ impl MemLexicon {
             }
         }
         best.into_iter()
-            .map(|(c, (_, code))| (c, Syllable::unpack(code)))
+            .map(|(c, (cost, code))| (c, (Syllable::unpack(code), cost)))
             .collect()
     }
 
@@ -877,7 +886,24 @@ impl Lexicon for MemLexicon {
     }
 
     fn primary_reading(&self, ch: char) -> Option<Syllable> {
-        self.primary.get(&ch).copied()
+        self.primary.get(&ch).map(|&(syl, _)| syl)
+    }
+
+    fn is_rare_reading(&self, text: &str, typed: &[Syllable]) -> bool {
+        let mut chars = text.chars();
+        let (Some(ch), None, [_]) = (chars.next(), chars.next(), typed) else {
+            return false;
+        };
+        let Some(&(_, usual)) = self.primary.get(&ch) else {
+            return false;
+        };
+        !self.is_user_word(text, typed)
+            && self.index.get(&index::pack(typed)).is_some_and(|g| {
+                self.index
+                    .entries(g)
+                    .skip(1)
+                    .any(|(word, cost)| word == text && cost - usual > RARE_READING_GAP)
+            })
     }
 
     fn is_user_word(&self, text: &str, typed: &[Syllable]) -> bool {

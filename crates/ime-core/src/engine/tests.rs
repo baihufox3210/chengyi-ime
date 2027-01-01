@@ -829,3 +829,24 @@ fn a_lone_interjection_comes_first_until_the_user_prefers_another_word() {
     let boost = [("喝".to_string(), 3.0)].into_iter().collect();
     assert_eq!(typed(plain().with_boost(boost), "").composition(CTX), "喝");
 }
+
+#[test]
+fn a_seldom_used_reading_is_never_sent_to_the_model() {
+    let mut e = engine_with(
+        "噁\tㄜˇ\t400\n我\tㄜˇ\t100\n惡\tㄜˇ\t200\n我\tㄨㄛˇ\t100000\n",
+        EngineConfig::default(),
+    );
+    focus(&mut e, 0);
+    type_str(&mut e, "k3");
+    let job = last_job(&mut e);
+    assert!(
+        job.candidates.iter().any(|c| c == "惡"),
+        "{:?}",
+        job.candidates
+    );
+    assert!(
+        !job.candidates.iter().any(|c| c == "我"),
+        "{:?}",
+        job.candidates
+    );
+}
