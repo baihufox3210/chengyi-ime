@@ -29,6 +29,8 @@ mod ghost;
 mod keys;
 mod ngram;
 mod replay;
+#[cfg(feature = "llama")]
+mod trace;
 
 use bench_lm::bench_lm;
 use commands::{EvalMode, JobsMode, decode, eval, jobs, nbest};
@@ -45,6 +47,8 @@ const USAGE: &str = "\
 用法：
   ime-cli decode [按鍵...]       顯示分段與轉換結果；沒有按鍵參數時從 stdin 逐行讀取
   ime-cli nbest <k> [按鍵...]    列出前 k 名整句候選；沒有按鍵參數時從 stdin 逐行讀取
+  ime-cli trace [--burst] [--right] <cases.tsv>
+                                 逐鍵追蹤候選、評分和實際選字，輸入格式與 eval 相同（需 llama 功能）
   ime-cli eval [--llm] --right <cases.tsv>  欄位依序為按鍵、期望文字、前文、後文、其他可接受寫法
   ime-cli eval [--llm] <cases.tsv>
                                  跑評估集（按鍵<TAB>期望文字[<TAB>前文[<TAB>可接受的其他寫法…]]），有失敗案例時結束碼為 1；
@@ -217,15 +221,6 @@ struct Typist {
     ctx: CtxId,
 }
 
-#[cfg(feature = "llama")]
-struct TypingStep {
-    key: char,
-    composition: String,
-    candidates: Vec<String>,
-    best: Option<usize>,
-    ghost: Option<String>,
-}
-
 impl Typist {
     fn new(ime: &Ime, llm: bool) -> CliResult<Self> {
         let typist = Self::without_model(ime, llm);
@@ -309,55 +304,6 @@ impl Typist {
         self.engine.take_effects()
     }
 
-    #[cfg(feature = "llama")]
-    fn type_steps(&mut self, keys: &str, context: &str) -> Vec<TypingStep> {
-        self.ctx += 1;
-        let ctx = self.ctx;
-        self.engine.handle(ShellMsg::FocusIn {
-            ctx,
-            program: "ime-cli".into(),
-            caps: 0,
-        });
-        if !context.is_empty() {
-            self.engine.handle(ShellMsg::Surrounding {
-                ctx,
-                text: context.into(),
-                cursor: u32::try_from(context.len()).unwrap_or(u32::MAX),
-            });
-        }
-        let mut steps = Vec::new();
-        let mut done = String::new();
-        for c in keys.chars() {
-            let r = self.engine.handle(ShellMsg::Key {
-                ctx,
-                key: KeyEvent::char(c),
-            });
-            done.push_str(&committed(&r.actions));
-            let job = self.effects().into_iter().rev().find_map(|f| match f {
-                Effect::Llm(job) if job.ctx == ctx => Some(job),
-                _ => None,
-            });
-            let (cands, best) = match (job, self.predictor.as_mut()) {
-                (Some(job), Some(p)) => {
-                    let res = p.run(&job);
-                    let best = res.best;
-                    self.engine.apply_llm(res);
-                    (job.candidates.clone(), best)
-                }
-                _ => (Vec::new(), None),
-            };
-            steps.push(TypingStep {
-                key: c,
-                composition: format!("{done}{}", self.engine.composition(ctx)),
-                candidates: cands,
-                best,
-                ghost: self.engine.ghost(ctx),
-            });
-        }
-        self.engine.handle(ShellMsg::Destroy { ctx });
-        steps
-    }
-
     fn convert(&mut self, keys: &str, context: &str, right: &str) -> String {
         self.type_out(keys, context, right, false)
     }
@@ -366,6 +312,24 @@ impl Typist {
     /// someone typing slower than it answers. Otherwise it only sees the
     /// completed input.
     fn type_out(&mut self, keys: &str, context: &str, right: &str, paced: bool) -> String {
+        self.replay_keys(
+            keys,
+            context,
+            right,
+            paced,
+            #[cfg(feature = "llama")]
+            None,
+        )
+    }
+
+    fn replay_keys(
+        &mut self,
+        keys: &str,
+        context: &str,
+        right: &str,
+        paced: bool,
+        #[cfg(feature = "llama")] mut steps: Option<&mut Vec<trace::TypingStep>>,
+    ) -> String {
         self.ctx += 1;
         let ctx = self.ctx;
         self.engine.handle(ShellMsg::FocusIn {
@@ -381,43 +345,80 @@ impl Typist {
             });
         }
         let mut done = String::new();
-        for c in keys.chars() {
+        let mut keys = keys.chars().peekable();
+        while let Some(c) = keys.next() {
             let r = self.engine.handle(ShellMsg::Key {
                 ctx,
                 key: KeyEvent::char(c),
             });
             done.push_str(&committed(&r.actions));
-            if paced {
-                self.settle(&mut done);
+            #[cfg(feature = "llama")]
+            let mut step = steps.as_ref().map(|_| trace::TypingStep {
+                key: c,
+                before: self.engine.composition(ctx),
+                committed: done.clone(),
+                rounds: Vec::new(),
+                ghost: None,
+            });
+            if paced || keys.peek().is_none() {
+                self.settle(
+                    &mut done,
+                    #[cfg(feature = "llama")]
+                    step.as_mut().map(|step| &mut step.rounds),
+                );
+            }
+            #[cfg(feature = "llama")]
+            if let (Some(steps), Some(mut step)) = (steps.as_deref_mut(), step) {
+                step.ghost = self.engine.ghost(ctx);
+                steps.push(step);
             }
         }
-        self.settle(&mut done);
         let out = done + &self.engine.composition(ctx);
         self.engine.handle(ShellMsg::Destroy { ctx });
         out
     }
 
     /// Runs the pending prediction and every follow-up it asks for.
-    fn settle(&mut self, done: &mut String) {
-        while let Some(result) = self.answer() {
-            if let Some(actions) = self.engine.apply_llm(result) {
-                done.push_str(&committed(&actions));
-            }
-        }
-    }
-
-    fn answer(&mut self) -> Option<ime_core::llm::LlmResult> {
+    fn settle(
+        &mut self,
+        done: &mut String,
+        #[cfg(feature = "llama")] mut rounds: Option<&mut Vec<trace::TypingRound>>,
+    ) {
         let ctx = self.ctx;
-        let job = self.effects().into_iter().rev().find_map(|f| match f {
+        while let Some(job) = self.effects().into_iter().rev().find_map(|f| match f {
             Effect::Llm(job) if job.ctx == ctx => Some(job),
             _ => None,
-        })?;
-        #[cfg(feature = "llama")]
-        return Some(self.predictor.as_mut()?.run(&job));
-        #[cfg(not(feature = "llama"))]
-        {
-            drop(job);
-            None
+        }) {
+            #[cfg(not(feature = "llama"))]
+            {
+                let _ = (job, done);
+                break;
+            }
+            #[cfg(feature = "llama")]
+            {
+                let Some(predictor) = self.predictor.as_mut() else {
+                    break;
+                };
+                if let Some(rounds) = rounds.as_deref_mut() {
+                    let before = self.engine.composition(ctx);
+                    let committed_before = done.clone();
+                    let (result, ranking) = predictor.run_traced(&job);
+                    if let Some(actions) = self.engine.apply_llm(result.clone()) {
+                        done.push_str(&committed(&actions));
+                    }
+                    rounds.push(trace::TypingRound {
+                        job,
+                        ranking,
+                        result,
+                        before,
+                        after: self.engine.composition(ctx),
+                        committed: committed_before,
+                        committed_after: done.clone(),
+                    });
+                } else if let Some(actions) = self.engine.apply_llm(predictor.run(&job)) {
+                    done.push_str(&committed(&actions));
+                }
+            }
         }
     }
 }
@@ -545,7 +546,11 @@ fn run() -> CliResult<ExitCode> {
             corpus_keys(&Ime::load()?, every)
         }
         #[cfg(feature = "llama")]
-        "type" => commands::type_sim(&Ime::load()?),
+        "type" => trace::type_sim(&Ime::load()?),
+        #[cfg(feature = "llama")]
+        "trace" => trace::run(&Ime::load()?, rest),
+        #[cfg(not(feature = "llama"))]
+        "trace" => Err("trace 需要以 llama 功能編譯".into()),
         "eval" => match rest {
             [flag, mode, path] if flag == "--llm" && mode == "--candidates" => {
                 eval(&Ime::load()?, path, EvalMode::ModelCandidates)

@@ -82,6 +82,25 @@ target/release/ime-cli eval --llm --right eval/lm/selection-cursor.tsv
 target/release/ime-cli eval --llm --paced --right eval/lm/selection-cursor.tsv
 ```
 
+## 逐鍵候選追蹤
+
+沿用評測的詞庫、詞頻、詞對與 GGUF 模型設定。從評測檔取出要重打的一行，保留按鍵欄中的空格。
+
+```sh
+rg -F '到回收廠見嗎' eval/lm/selection.tsv > /tmp/ime-trace.tsv
+target/release/ime-cli trace /tmp/ime-trace.tsv
+target/release/ime-cli trace --burst /tmp/ime-trace.tsv
+target/release/ime-cli trace --right eval/lm/selection-cursor.tsv
+```
+
+`trace` 預設每鍵等模型完成，並列出同一鍵發起的所有後續修正輪次。`--burst` 在最後一鍵才評分，對應 `eval --llm`。`--right` 採用 `eval --right` 的欄位順序。混合中英文輸入仍會印出實際結果，期望前綴只比對可對齊的漢字。
+
+- 期望前綴候選的編號從 1 開始，對應同一輪列出的候選。清單沒有期望前綴時，先查候選產生。
+- 有期望前綴時，對照解碼成本、整句評分、語境淨分、首輪選擇和最終提案。語境淨分已扣除解碼成本和切換門檻，會在首輪參與比較。正值支持候選，負值支持保留原候選。評分欄為「—」時，該輪沒有可用分數。分數來自同一次執行，用於同一輪內的比較。
+- 看「套用後」確認引擎實際保留哪些文字。後續輪次可能只採納提案的一部分，也可能重新評估較早的選字。
+
+輸出包含輸入文字及游標前後文，只以提供的 TSV 重打。即使最終文字與期望不同，`trace` 也會完整輸出診斷結果。需要準確率和失敗結束碼時，使用 `eval`。
+
 ## 分詞與後文挑戰集
 
 `continuation.tsv` 收錄 216 組連續輸入，保留目前仍會選錯的例子。前 131 組用來檢查分詞、字形與常用短語，後 85 組加入不同地點、受詞和日常句子。測試逐字比對，連「台北」和「臺北」也會算成不同結果。這些例子用於開發比較，不能代表日常輸入的準確率。

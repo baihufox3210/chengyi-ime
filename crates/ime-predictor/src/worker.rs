@@ -215,7 +215,7 @@ impl PredictorWorker {
                             {
                                 predictor.cfg.ghost_max_chars =
                                     worker.ghost_chars.load(Ordering::Relaxed);
-                                predictor.work(&job, &stale, &send);
+                                predictor.work(&job, &stale, None, &send);
                             }
                             if timing_enabled() && stale() {
                                 eprintln!("[ime-llm] cancelled during inference");

@@ -220,6 +220,27 @@ fn fuses_model_score_with_decoder_cost() {
 }
 
 #[test]
+fn tracing_reports_the_actual_scores_without_an_extra_model_call() {
+    let mut j = job(&["你好", "你郝"]);
+    j.costs = vec![Some(0.0), Some(1.0)];
+    let scores = Some(vec![-20.0, -8.0]);
+    let (mut normal, normal_calls) = scripted(scores.clone(), None);
+    let (mut traced, traced_calls) = scripted(scores.clone(), None);
+    let (result, trace) = traced.run_traced(&j);
+    assert_eq!(result, normal.run(&j));
+    assert_eq!(*traced_calls.lock().unwrap(), *normal_calls.lock().unwrap());
+    assert_eq!(trace.scores, scores);
+    assert_eq!(trace.first_pick, Some(1));
+    assert!(!trace.skipped_rerank);
+
+    j.costs[1] = Some(8.0);
+    let (_, trace) = traced.run_traced(&j);
+    assert!(trace.skipped_rerank);
+    assert_eq!(trace.scores, None);
+    assert_eq!(trace.first_pick, None);
+}
+
+#[test]
 fn decisive_decoder_job_skips_reranking_but_still_predicts_ghost() {
     let (mut p, seen) = scripted(Some(vec![-20.0, -8.0]), Some("今天"));
     let mut j = job(&["你好", "擬好"]);
@@ -1349,17 +1370,75 @@ fn common_continuation_needs_support_from_the_left_context() {
 }
 
 #[test]
+fn clause_evidence_can_select_a_candidate_in_the_first_ranking() {
+    struct ContextualScores {
+        sentence: Vec<f32>,
+        clause: Vec<f32>,
+    }
+    impl LanguageModel for ContextualScores {
+        fn local_rescore(&self) -> bool {
+            true
+        }
+        fn score(&mut self, context: &str, _: &[String]) -> Option<Vec<f32>> {
+            if context == "。" {
+                Some(self.clause.clone())
+            } else {
+                Some(self.sentence.clone())
+            }
+        }
+        fn predict(&mut self, _: &str, _: usize, _: f32, _: &dyn Fn() -> bool) -> Option<String> {
+            None
+        }
+        fn name(&self) -> &str {
+            "contextual-scores"
+        }
+    }
+
+    let mut j = job(&["甲乙丙丁戊己", "甲乙丙丁庚己"]);
+    j.costs = vec![Some(0.), Some(3.)];
+    let mut p = Predictor::new(
+        Box::new(ContextualScores {
+            sentence: vec![-39., -40.],
+            clause: vec![0., 0., 0., -0.2, -3., 0.7],
+        }),
+        PredictorConfig::default(),
+    );
+    let (result, trace) = p.run_traced(&j);
+    assert_eq!(trace.scores, Some(vec![-39., -40.]));
+    assert!(matches!(trace.clause_margins.as_slice(), [(1, margin)] if *margin > 0.0));
+    assert_eq!(trace.first_pick, Some(1));
+    assert_eq!(result.best, Some(1));
+
+    // When the contextual winner is on screen, a rejected reversal must
+    // keep competing with a lower-ranked edit to a different character.
+    j.candidates.swap(0, 1);
+    j.candidates.push("甲乙丙辛庚己".into());
+    j.costs = vec![Some(0.), Some(-3.), Some(0.)];
+    let mut p = Predictor::new(
+        Box::new(ContextualScores {
+            sentence: vec![-40., -39., -38.],
+            clause: vec![-0.2, -3., 0.7, 0., 0., 0.],
+        }),
+        PredictorConfig::default(),
+    );
+    let (result, trace) = p.run_traced(&j);
+    assert!(matches!(trace.clause_margins.as_slice(), [(1, margin)] if *margin < 0.0));
+    assert_eq!(trace.first_pick, Some(0));
+    assert_eq!(result.best, None);
+}
+
+#[test]
 fn clause_context_compares_multiple_homophones_before_an_unchanged_ending() {
     let mut j = job(&["甲乙丙丁戊", "甲乙丙己戊", "甲乙丙庚戊", "甲乙丙辛戊"]);
     j.costs = vec![Some(0.), Some(1.), Some(2.), Some(1.)];
     let (mut p, _) = scripted(Some(vec![0., 0., 2., 1., 1., -3., -2., -8.]), None);
     // 己 wins even in the short context. 辛 gains in the full
     // context but still loses. Only 庚 reverses the ranking.
-    assert_eq!(p.clause_choice(&j, 0, &|| false), Some(2));
-    assert_eq!(p.clause_choice(&j, 0, &|| true), None);
+    assert!(matches!(p.clause_margins(&j, &|| false).as_slice(), [(2, margin)] if *margin > 0.0));
+    assert!(p.clause_margins(&j, &|| true).is_empty());
     j.costs[2] = Some(5.);
     let (mut p, _) = scripted(Some(vec![0., 0., 2., 1., -2., -8.]), None);
-    assert_eq!(p.clause_choice(&j, 0, &|| false), None);
+    assert!(p.clause_margins(&j, &|| false).is_empty());
 }
 
 #[test]
@@ -1367,7 +1446,7 @@ fn clause_context_checks_the_same_pair_when_the_decoder_baseline_reverses() {
     let mut j = job(&["甲乙丙己戊", "甲乙丙丁戊"]);
     j.costs = vec![Some(0.), Some(-2.)];
     let (mut p, _) = scripted(Some(vec![0., 0., -1., 3.]), None);
-    assert_eq!(p.clause_choice(&j, 1, &|| false), Some(0));
+    assert!(matches!(p.clause_margins(&j, &|| false).as_slice(), [(1, margin)] if *margin < 0.0));
 }
 
 #[test]
@@ -1376,7 +1455,10 @@ fn clause_context_discounts_a_single_shorter_window_when_the_full_clause_disagre
     j.costs = vec![Some(0.), Some(3.)];
     for (full_gain, expected) in [(-0.2, Some(1)), (-0.9, None)] {
         let (mut p, _) = scripted(Some(vec![0., 0., 0., full_gain, -3., 0.7]), None);
-        assert_eq!(p.clause_choice(&j, 0, &|| false), expected);
+        assert_eq!(
+            p.clause_margins(&j, &|| false).first().map(|&(i, _)| i),
+            expected
+        );
     }
 }
 
@@ -1386,7 +1468,10 @@ fn clause_context_can_back_off_to_two_overlapping_windows() {
     j.costs = vec![Some(0.), Some(2.)];
     for (shorter_gain, expected) in [(0.9, Some(1)), (-0.5, None)] {
         let (mut p, _) = scripted(Some(vec![0., 0., 0., 0., -4., -3., shorter_gain, 1.]), None);
-        assert_eq!(p.clause_choice(&j, 0, &|| false), expected);
+        assert_eq!(
+            p.clause_margins(&j, &|| false).first().map(|&(i, _)| i),
+            expected
+        );
     }
 }
 

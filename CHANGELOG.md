@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+## 1.16.0 — 2027-01-01
+
+- Add `ime-cli trace` to show candidates, scores, and the text applied after each key, including follow-up rounds and context on either side of the cursor.
+- Include local context evidence in the first candidate ranking, so phrases such as 到回收廠見嗎 can select the intended homophone immediately. Keep context-confirmed text stable in follow-up rounds.
+
 ## 1.15.16 — 2027-01-01
 
 - Compare nearby and full-clause context when choosing homophones, so phrases such as 到回收廠見嗎 and 要在不調整 can select the intended characters.

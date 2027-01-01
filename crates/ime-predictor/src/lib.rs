@@ -21,6 +21,19 @@ mod softmax;
 struct Pick {
     index: usize,
     keep: Vec<bool>,
+    contextual: bool,
+}
+
+/// Observations from the same ranking pass that produced the result.
+#[derive(Debug, Default)]
+pub struct RankingTrace {
+    pub skipped_rerank: bool,
+    /// Scores in candidate order. Non-finite entries have no usable score.
+    pub scores: Option<Vec<f32>>,
+    /// Pairwise margins against candidate zero, when the clause resolves the pair.
+    pub clause_margins: Vec<(usize, f32)>,
+    /// Choice after primary ranking and word verification, before follow-up checks.
+    pub first_pick: Option<usize>,
 }
 
 impl Pick {
@@ -28,6 +41,7 @@ impl Pick {
         Self {
             index,
             keep: Vec::new(),
+            contextual: false,
         }
     }
 }
@@ -523,7 +537,13 @@ impl Predictor {
             && Self::uniform_han(job)
     }
 
-    fn pick(&mut self, context: &str, job: &LlmJob, stale: &dyn Fn() -> bool) -> Option<Pick> {
+    fn pick(
+        &mut self,
+        context: &str,
+        job: &LlmJob,
+        stale: &dyn Fn() -> bool,
+        mut trace: Option<&mut RankingTrace>,
+    ) -> Option<Pick> {
         let candidates = &job.candidates;
         if candidates.len() < 2 {
             return Some(Pick::whole(0));
@@ -595,29 +615,73 @@ impl Predictor {
         if scores.len() != candidates.len() || !scores[0].is_finite() {
             return None;
         }
+        let clause = if self.uses_local_rescore() {
+            self.clause_margins(job, stale)
+        } else {
+            Vec::new()
+        };
+        if let Some(trace) = &mut trace {
+            trace.clause_margins.clone_from(&clause);
+        }
+        if stale() {
+            return None;
+        }
+        let scores = if let Some(trace) = trace {
+            trace.scores.insert(scores).as_slice()
+        } else {
+            &scores
+        };
+        let cfg = &self.cfg;
         let calibrated_ranks = self
             .calibration
-            .and_then(|profile| profile.ranks(job, &scores));
+            .and_then(|profile| profile.ranks(job, scores));
         let mut best = None;
         let mut independent = None;
-        for i in (1..scores.len()).filter(|&i| scores[i].is_finite()) {
+        let mut defended_baseline: Option<f64> = None;
+        for i in 1..scores.len() {
+            let contextual = clause
+                .iter()
+                .find(|(index, _)| *index == i)
+                .map(|(_, margin)| *margin);
+            if !scores[i].is_finite() && contextual.is_none_or(|margin| margin <= 0.0) {
+                continue;
+            }
             let score = match &calibrated_ranks {
                 Some(ranks) => ranks[i],
                 None => {
-                    let score = Self::fused(&self.cfg, job, scores[i], i);
-                    if score < scores[0] {
+                    let contextual_score = contextual
+                        .filter(|&margin| margin > 0.0)
+                        .map(|margin| scores[0] + margin);
+                    let score = if scores[i].is_finite() {
+                        Self::fused(cfg, job, scores[i], i)
+                    } else {
+                        f32::NEG_INFINITY
+                    };
+                    if score < scores[0] && contextual_score.is_none() {
                         continue;
                     }
                     // Use the fitted cost weight only to break competition between
                     // viable corrections. It must never veto the sole correction.
-                    if long_han {
+                    let score = if long_han {
                         let delta = job.cost(i)? - job.cost(0)?;
-                        f64::from(
-                            score - (Self::LONG_HAN_COST_WEIGHT - self.cfg.cost_weight) * delta,
-                        )
+                        score - (Self::LONG_HAN_COST_WEIGHT - self.cfg.cost_weight) * delta
                     } else {
-                        f64::from(score)
+                        score
+                    };
+                    if contextual.is_some_and(|margin| margin < 0.0) {
+                        // This proposal met the primary threshold, but the
+                        // contextual comparison preferred keeping the text.
+                        // Keep that verdict in competition with other edits.
+                        let rank = f64::from(score);
+                        if rank.is_finite() {
+                            defended_baseline =
+                                Some(defended_baseline.map_or(rank, |prev| prev.max(rank)));
+                        }
+                        continue;
                     }
+                    // Both passes already account for the decoder prior.
+                    // Compare their margins without adding the prior twice.
+                    f64::from(contextual_score.map_or(score, |contextual| score.max(contextual)))
                 }
             };
             if !score.is_finite() {
@@ -630,16 +694,27 @@ impl Predictor {
                 independent = Some((i, score));
             }
         }
-        let Some((index, _)) = best else {
-            return Some(Pick::whole(0));
-        };
-        let keep = self.confident_words(context, job, index, &scores, stale);
-        if keep.is_empty() || keep.contains(&true) {
-            return Some(Pick { index, keep });
+        let beats_baseline = |rank: f64| defended_baseline.is_none_or(|base| rank > base);
+        let mut winner = best.filter(|&(_, rank)| beats_baseline(rank));
+        let mut keep = winner.map_or_else(Vec::new, |(i, _)| {
+            self.confident_words(context, job, i, scores, stale)
+        });
+        if !keep.is_empty() && !keep.contains(&true) {
+            // Reuse the best independent edit when a joint edit is rejected.
+            winner = independent.filter(|&(_, rank)| beats_baseline(rank));
+            keep.clear();
         }
-        // Candidates without independent word changes already passed every
-        // applicable check. Reuse their scores when a joint edit is rejected.
-        Some(Pick::whole(independent.map_or(0, |(index, _)| index)))
+        let index = winner.map_or(0, |(i, _)| i);
+        let contextual = if index == 0 {
+            defended_baseline.is_some()
+        } else {
+            clause.iter().any(|&(i, margin)| i == index && margin > 0.0)
+        };
+        Some(Pick {
+            index,
+            keep,
+            contextual,
+        })
     }
 
     fn confident_words(
@@ -698,8 +773,25 @@ impl Predictor {
     }
 
     pub fn run_until(&mut self, job: &LlmJob, stale: &dyn Fn() -> bool) -> Option<LlmResult> {
+        self.collect(job, stale, None)
+    }
+
+    pub fn run_traced(&mut self, job: &LlmJob) -> (LlmResult, RankingTrace) {
+        let mut trace = RankingTrace::default();
+        let result = self
+            .collect(job, &|| false, Some(&mut trace))
+            .unwrap_or_else(|| LlmResult::empty(job));
+        (result, trace)
+    }
+
+    fn collect(
+        &mut self,
+        job: &LlmJob,
+        stale: &dyn Fn() -> bool,
+        trace: Option<&mut RankingTrace>,
+    ) -> Option<LlmResult> {
         let merged: RefCell<Option<LlmResult>> = RefCell::new(None);
-        self.work(job, stale, &|res| {
+        self.work(job, stale, trace, &|res| {
             let mut merged = merged.borrow_mut();
             match merged.as_mut() {
                 Some(m) => {
@@ -771,22 +863,27 @@ impl Predictor {
         Self::uniform_han(job)
     }
 
-    fn rerank(&mut self, job: &LlmJob, stale: &dyn Fn() -> bool) -> Option<Pick> {
+    fn rerank(
+        &mut self,
+        job: &LlmJob,
+        stale: &dyn Fn() -> bool,
+        mut trace: Option<&mut RankingTrace>,
+    ) -> Option<Pick> {
         let scoring = self.scoring_context(&job.context);
         if self.skips_rerank(job) {
+            if let Some(trace) = trace {
+                trace.skipped_rerank = true;
+            }
             if timing_enabled() {
                 eprintln!("[ime-llm] rerank skipped");
             }
             return Some(Pick::whole(0));
         }
-        let pick = self.pick(scoring, job, stale)?;
-        let defaults = PredictorConfig::default();
-        if !self.model.local_rescore()
-            || self.calibration.is_some()
-            || self.cfg.cost_weight != defaults.cost_weight
-            || self.cfg.switch_bias != defaults.switch_bias
-            || stale()
-        {
+        let pick = self.pick(scoring, job, stale, trace.as_deref_mut())?;
+        if let Some(trace) = trace {
+            trace.first_pick = Some(pick.index);
+        }
+        if pick.contextual || !self.uses_local_rescore() || stale() {
             return Some(pick);
         }
         // Keep independent word checks and cursor-specific rescoring intact.
@@ -794,9 +891,6 @@ impl Predictor {
             && job.right_context.is_empty()
             && let Some(index) = self.continuation_choice(job, pick.index, stale)
         {
-            return Some(Pick::whole(index));
-        }
-        if let Some(index) = self.clause_choice(job, pick.index, stale) {
             return Some(Pick::whole(index));
         }
         // The clause comparison below only handles single-character edits.
@@ -816,6 +910,14 @@ impl Predictor {
             Some(false) => Pick::whole(0),
             None => pick,
         })
+    }
+
+    fn uses_local_rescore(&self) -> bool {
+        let defaults = PredictorConfig::default();
+        self.model.local_rescore()
+            && self.calibration.is_none()
+            && self.cfg.cost_weight == defaults.cost_weight
+            && self.cfg.switch_bias == defaults.switch_bias
     }
 
     // A frequent prefix can win even when it predicts the rest of the input
@@ -913,12 +1015,15 @@ impl Predictor {
     // Compare a suffix in the whole clause and with only its adjacent
     // character. The difference measures what the decoder's word pairs
     // cannot see: support for the reading from farther back in the clause.
-    fn clause_choice(
+    fn clause_margins(&mut self, job: &LlmJob, stale: &dyn Fn() -> bool) -> Vec<(usize, f32)> {
+        self.score_clause_margins(job, stale).unwrap_or_default()
+    }
+
+    fn score_clause_margins(
         &mut self,
         job: &LlmJob,
-        proposed: usize,
         stale: &dyn Fn() -> bool,
-    ) -> Option<usize> {
+    ) -> Option<Vec<(usize, f32)>> {
         let base = job.candidates.first()?;
         if stale() || !job.right_context.is_empty() || !Self::uniform_han(job) {
             return None;
@@ -936,7 +1041,6 @@ impl Predictor {
         let near = &full_left[tail_start(&full_left, 1)..];
         let far = &full_left[tail_start(&full_left, 8)..];
         let endings: Vec<_> = (1..job.ordinary_len())
-            .filter(|&i| proposed == 0 || proposed == i)
             .filter_map(|i| {
                 let alt = &job.candidates[i];
                 let (at, _, _) = Self::single_edit(base, alt)?;
@@ -967,7 +1071,7 @@ impl Predictor {
         }
         let mut rows = scores.chunks_exact(contexts.len());
         let baseline = rows.next()?;
-        let mut best = None;
+        let mut margins = Vec::new();
         for (&(index, gap, _), row) in endings.iter().zip(rows) {
             if !row.iter().chain(baseline).all(|score| score.is_finite()) {
                 continue;
@@ -975,11 +1079,7 @@ impl Predictor {
             let gain = |j| row[j] - baseline[j];
             // Evaluate the same pair in both directions when a refinement
             // presents the previous correction as the decoder baseline.
-            let sign = if gain(1) > 0.0 && proposed != 0 {
-                -1.0
-            } else {
-                1.0
-            };
+            let sign = if gain(1) > 0.0 { -1.0 } else { 1.0 };
             let near = sign * gain(1);
             let full = sign * gain(0);
             let support = match row.len() {
@@ -992,16 +1092,11 @@ impl Predictor {
             };
             let margin =
                 support - near - self.cfg.cost_weight * (sign * gap) - self.cfg.switch_bias;
-            if support > 0.0
-                && near < 0.0
-                && margin.is_finite()
-                && margin > 0.0
-                && best.is_none_or(|(_, previous)| margin > previous)
-            {
-                best = Some((if sign > 0.0 { index } else { 0 }, margin));
+            if support > 0.0 && near < 0.0 && margin.is_finite() && margin > 0.0 {
+                margins.push((index, sign * margin));
             }
         }
-        best.map(|(index, _)| index)
+        Some(margins)
     }
 
     fn single_edit(base: &str, alt: &str) -> Option<(usize, char, char)> {
@@ -1199,7 +1294,13 @@ impl Predictor {
         !stale() && scores.is_some_and(|s| s.len() == 2 && s[1] - s[0] > MARGIN)
     }
 
-    fn work(&mut self, job: &LlmJob, stale: &dyn Fn() -> bool, send: &dyn Fn(LlmResult) -> bool) {
+    fn work(
+        &mut self,
+        job: &LlmJob,
+        stale: &dyn Fn() -> bool,
+        trace: Option<&mut RankingTrace>,
+        send: &dyn Fn(LlmResult) -> bool,
+    ) {
         if stale() {
             return;
         }
@@ -1214,7 +1315,7 @@ impl Predictor {
             });
             return;
         }
-        let pick = timed("rerank", || self.rerank(job, stale));
+        let pick = timed("rerank", || self.rerank(job, stale, trace));
         if stale() {
             return;
         }

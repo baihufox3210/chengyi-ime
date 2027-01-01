@@ -178,36 +178,6 @@ pub(super) fn jobs(ime: &Ime, mode: JobsMode) -> CliResult<ExitCode> {
     Ok(ExitCode::SUCCESS)
 }
 
-#[cfg(feature = "llama")]
-pub(super) fn type_sim(ime: &Ime) -> CliResult<ExitCode> {
-    let mut typist = Typist::new(ime, true)?;
-    let mut out = BufWriter::new(io::stdout().lock());
-    for line in io::stdin().lock().lines() {
-        let line = line?;
-        let mut f = line.split('\t');
-        let keys = f.next().unwrap_or("");
-        let context = f.next().unwrap_or("");
-        let steps = typist.type_steps(keys, context);
-        writeln!(out, "{keys:?} 前文={context:?}")?;
-        for TypingStep {
-            key,
-            composition,
-            candidates,
-            best,
-            ghost,
-        } in steps
-        {
-            let ghost = ghost.map_or(String::new(), |g| format!("   幽靈={g:?}"));
-            writeln!(
-                out,
-                "  +{key:?} → {composition}   LLM候選={candidates:?} 選={best:?}{ghost}"
-            )?;
-        }
-    }
-    out.flush()?;
-    Ok(ExitCode::SUCCESS)
-}
-
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum EvalMode {
     Decoder,
@@ -218,6 +188,45 @@ pub(super) enum EvalMode {
     DecoderRight,
     Candidates,
     ModelCandidates,
+}
+
+pub(super) struct EvalCase<'a> {
+    pub keys: &'a str,
+    pub want: &'a str,
+    pub context: &'a str,
+    pub right: &'a str,
+    pub alternatives: Vec<&'a str>,
+}
+
+pub(super) fn eval_case<'a>(
+    line: &'a str,
+    path: &str,
+    line_no: usize,
+    with_right: bool,
+) -> CliResult<Option<EvalCase<'a>>> {
+    let line = line.trim_end_matches('\r');
+    if line.trim().is_empty() || line.trim_start().starts_with('#') {
+        return Ok(None);
+    }
+    let mut fields = line.split('\t');
+    let (Some(keys), Some(want)) = (fields.next(), fields.next()) else {
+        return Err(format!("{path}:{line_no}：缺少 <TAB> 分隔的期望文字").into());
+    };
+    let context = fields.next().unwrap_or("");
+    let right = if with_right {
+        fields
+            .next()
+            .ok_or_else(|| format!("{path}:{line_no}：需提供前文與後文欄位"))?
+    } else {
+        ""
+    };
+    Ok(Some(EvalCase {
+        keys,
+        want,
+        context,
+        right,
+        alternatives: fields.filter(|text| !text.is_empty()).collect(),
+    }))
 }
 
 // Minimum single-character insertions, deletions and substitutions.
@@ -266,28 +275,22 @@ pub(super) fn eval(ime: &Ime, path: &str, mode: EvalMode) -> CliResult<ExitCode>
     let (mut covered, mut top3, mut top5) = (0, 0, 0);
     let (mut edits, mut chars) = (0usize, 0usize);
 
+    let with_right = matches!(
+        mode,
+        EvalMode::DecoderRight | EvalMode::ModelRight | EvalMode::ModelPacedRight
+    );
     for (i, line) in src.lines().enumerate() {
         let line_no = i + 1;
-        let line = line.trim_end_matches('\r');
-        if line.trim().is_empty() || line.trim_start().starts_with('#') {
+        let Some(EvalCase {
+            keys,
+            want,
+            context,
+            right,
+            alternatives,
+        }) = eval_case(line, path, line_no, with_right)?
+        else {
             continue;
-        }
-        let mut fields = line.split('\t');
-        let (Some(keys), Some(want)) = (fields.next(), fields.next()) else {
-            return Err(format!("{path}:{line_no}：缺少 <TAB> 分隔的期望文字").into());
         };
-        let context = fields.next().unwrap_or("");
-        let right = if matches!(
-            mode,
-            EvalMode::DecoderRight | EvalMode::ModelRight | EvalMode::ModelPacedRight
-        ) {
-            fields
-                .next()
-                .ok_or_else(|| format!("{path}:{line_no}：需提供前文與後文欄位"))?
-        } else {
-            ""
-        };
-        let alternatives: Vec<&str> = fields.filter(|text| !text.is_empty()).collect();
         let matches = |text: &str| text == want || alternatives.contains(&text);
         total += 1;
         if matches!(mode, EvalMode::Candidates | EvalMode::ModelCandidates) {
