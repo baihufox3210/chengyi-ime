@@ -39,6 +39,7 @@ ArchitecturesInstallIn64BitMode=x64os
 PrivilegesRequired=admin
 MinVersion=10.0
 WizardStyle=modern
+ChangesAssociations=yes
 SetupIconFile=..\..\shells\windows-tsf\chengyi.ico
 UninstallDisplayIcon={app}\chengyi.ico
 UninstallDisplayName=澄意注音
@@ -67,8 +68,8 @@ Type: files; Name: "{app}\setup.ps1"
 Type: files; Name: "{app}\package.json"
 
 [Icons]
-Name: "{commonstartup}\Chengyi IME"; Filename: "{app}\chengyi-ime-daemon.exe"; WorkingDir: "{app}"
-Name: "{autoprograms}\澄意注音設定"; Filename: "{app}\chengyi-ime-manager.exe"; WorkingDir: "{app}"; Flags: createonlyiffileexists
+Name: "{commonstartup}\Chengyi IME"; Filename: "{app}\chengyi-ime-daemon.exe"; WorkingDir: "{app}"; IconFilename: "{app}\chengyi.ico"
+Name: "{autoprograms}\澄意注音設定"; Filename: "{app}\chengyi-ime-manager.exe"; WorkingDir: "{app}"; IconFilename: "{app}\chengyi.ico"; Flags: createonlyiffileexists
 
 [Messages]
 FinishedLabel=[name] 已安裝完成。已開啟的程式要重新開啟，才會使用新版輸入法。
@@ -221,7 +222,8 @@ var
   Code: Integer;
 begin
   Code := RunHidden(ExpandConstant('{sys}\WindowsPowerShell\v1.0\powershell.exe'),
-                    '-NoProfile -ExecutionPolicy Bypass -File "' + Dir + '\users.ps1" ' + Params);
+                    '-NoProfile -NonInteractive -ExecutionPolicy Bypass -File "' + Dir + '\users.ps1" ' +
+                    Params + ' -AppDir "' + ExpandConstant('{app}') + '"');
   Result := Code = 0;
   if not Result then
     Log('users.ps1 ' + Params + ' failed with code ' + IntToStr(Code) + '.');
@@ -233,11 +235,15 @@ begin
 end;
 
 function PrepareToInstall(var NeedsRestart: Boolean): String;
+var
+  Details: TArrayOfString;
 begin
   if not FileExists(ExpandConstant('{tmp}\users.ps1')) then
     ExtractTemporaryFile('users.ps1');
   if not RunForUsers(ExpandConstant('{tmp}'), '-Action SaveDaemonUsers -List "' + DaemonUsers + '"') or
      not FileExists(DaemonUsers) then begin
+    if LoadStringsFromFile(DaemonUsers + '.error', Details) then
+      if GetArrayLength(Details) > 0 then Log(Details[0]);
     Result := '無法記錄使用中的輸入法服務，請重試。';
     exit;
   end;
@@ -275,7 +281,7 @@ begin
   if not RestorePending then exit;
   RestorePending := False;
   if not RunForUsers(ExpandConstant('{tmp}'), '-Action StartDaemons -List "' + DaemonUsers +
-                     '" -AppDir "' + ExpandConstant('{app}') + '"') then
+                     '"') then
     SuppressibleMsgBox('部分使用者的輸入法服務可能未啟動，請重新登入。', mbError, MB_OK, IDOK);
   if LoadStringsFromFile(DaemonUsers + '.results', Lines) then
     for I := 0 to GetArrayLength(Lines) - 1 do Log('Daemon: ' + Lines[I]);

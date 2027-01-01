@@ -7,6 +7,7 @@
 #include <QNetworkReply>
 #include <QNetworkRequest>
 #include <QRegularExpression>
+#include <QStandardPaths>
 #include <QSysInfo>
 #include <QVersionNumber>
 
@@ -27,13 +28,31 @@ QByteArray digestOf(const QByteArray &sums, const QByteArray &name) {
     return {};
 }
 
-// The installer closes this program while it still runs from its download folder.
+QString downloadRoot() {
+    const auto cache = QStandardPaths::writableLocation(QStandardPaths::CacheLocation);
+    return cache.isEmpty() ? QString() : QDir(cache).filePath(QStringLiteral("updates"));
+}
+
+// The installer closes the manager while running. Windows keeps its executable
+// in use, so leave the marker for the next cleanup if the file cannot be removed.
 void removeOldDownloads() {
+    const auto root = downloadRoot();
+    if (root.isEmpty()) return;
     const auto old = QDateTime::currentDateTime().addSecs(-3600);
-    const QDir temp(QDir::tempPath());
-    for (const auto &entry : temp.entryInfoList({QLatin1String(kDirectoryPrefix) + u'*'},
-                                                QDir::Dirs | QDir::NoSymLinks)) {
-        if (entry.lastModified() < old) QDir(entry.filePath()).removeRecursively();
+    const QDir downloads(root);
+    for (const auto &entry : downloads.entryInfoList({QLatin1String(kDirectoryPrefix) + u'*'},
+                                                     QDir::Dirs | QDir::NoSymLinks)) {
+        const QDir dir(entry.filePath());
+        const QFileInfo marker(dir.filePath(QStringLiteral(".chengyi-update")));
+        if (!marker.isFile() || marker.isSymLink() || marker.lastModified() >= old) continue;
+        QLockFile lock(dir.filePath(QStringLiteral("download.lock")));
+        lock.setStaleLockTime(0);
+        if (!lock.tryLock()) continue;
+        const auto exe = dir.filePath(ReleaseUpdate::installerName());
+        if (QFile::exists(exe) && !QFile::remove(exe)) continue;
+        QFile::remove(marker.filePath());
+        lock.unlock();
+        downloads.rmdir(entry.fileName());
     }
 }
 
@@ -87,6 +106,7 @@ void ReleaseUpdate::install() {
 void ReleaseUpdate::finish(const QString &tag, const QString &error) {
     const bool checking = state_ == State::Checking;
     file_.reset();
+    downloadLock_.reset();
     directory_.reset();
     setState(State::Idle);
     if (checking) emit checked(tag, error);
@@ -150,9 +170,22 @@ void ReleaseUpdate::readChecksums(const QString &tag) {
 }
 
 void ReleaseUpdate::download(const QString &tag, const QByteArray &digest) {
-    directory_ = std::make_unique<QTemporaryDir>(QDir(QDir::tempPath()).filePath(QLatin1String(kDirectoryPrefix)));
+    const auto root = downloadRoot();
+    if (root.isEmpty() || !QDir().mkpath(root)) {
+        finish({}, QStringLiteral("無法建立更新目錄。"));
+        return;
+    }
+    directory_ = std::make_unique<QTemporaryDir>(QDir(root).filePath(QLatin1String(kDirectoryPrefix)));
+    if (!directory_->isValid()) {
+        finish({}, QStringLiteral("無法建立更新暫存目錄。"));
+        return;
+    }
+    downloadLock_ = std::make_unique<QLockFile>(directory_->filePath(QStringLiteral("download.lock")));
+    QFile marker(directory_->filePath(QStringLiteral(".chengyi-update")));
     file_ = std::make_unique<QFile>(directory_->filePath(installerName()));
-    if (!directory_->isValid() || !file_->open(QIODevice::WriteOnly)) {
+    if (!downloadLock_->tryLock() || !marker.open(QIODevice::NewOnly | QIODevice::WriteOnly) ||
+        !file_->open(QIODevice::WriteOnly)) {
+        marker.close();
         finish({}, QStringLiteral("無法建立更新暫存檔，請檢查可用空間。"));
         return;
     }

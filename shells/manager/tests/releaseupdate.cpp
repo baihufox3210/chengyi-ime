@@ -2,8 +2,12 @@
 
 #include <QCoreApplication>
 #include <QCryptographicHash>
+#include <QDateTime>
+#include <QDir>
 #include <QEventLoop>
 #include <QFile>
+#include <QStandardPaths>
+#include <QUuid>
 #include <QTcpServer>
 #include <QTcpSocket>
 #include <QTimer>
@@ -61,8 +65,36 @@ static Outcome run(bool install, const QString &installed, const QString &latest
     return out;
 }
 
+static bool testCleanup() {
+    const QDir root(QStandardPaths::writableLocation(QStandardPaths::CacheLocation) + "/updates");
+    if (!root.mkpath(".")) return false;
+    QTemporaryDir unrelated(root.filePath("chengyi-setup-XXXXXX"));
+    QTemporaryDir active(root.filePath("chengyi-setup-XXXXXX"));
+    QTemporaryDir stale(root.filePath("chengyi-setup-XXXXXX"));
+    for (const auto *dir : {&unrelated, &active, &stale}) {
+        if (!dir->isValid()) return false;
+        QFile exe(dir->filePath(ReleaseUpdate::installerName()));
+        if (!exe.open(QIODevice::WriteOnly)) return false;
+        if (dir == &unrelated) continue;
+        QFile marker(dir->filePath(".chengyi-update"));
+        if (!marker.open(QIODevice::WriteOnly) ||
+            !marker.setFileTime(QDateTime::currentDateTime().addDays(-1), QFileDevice::FileModificationTime))
+            return false;
+    }
+    QLockFile lock(active.filePath("download.lock"));
+    if (!lock.tryLock()) return false;
+    const auto outcome = run(false, "1.0.0", "v1.0.0", {}, {});
+    return outcome.done && !QDir(stale.path()).exists() &&
+           QFile::exists(active.filePath(ReleaseUpdate::installerName())) &&
+           QFile::exists(unrelated.filePath(ReleaseUpdate::installerName()));
+}
+
 int main(int argc, char **argv) {
     QCoreApplication app(argc, argv);
+    QStandardPaths::setTestModeEnabled(true);
+    app.setApplicationName("chengyi-test-" + QUuid::createUuid().toString(QUuid::Id128));
+    const QDir cache(QStandardPaths::writableLocation(QStandardPaths::CacheLocation));
+    if (!testCleanup()) return 11;
     const auto name = ReleaseUpdate::installerName().toLatin1();
     const QByteArray program = "not a program";
     const auto digest = QCryptographicHash::hash(program, QCryptographicHash::Sha256).toHex();
@@ -93,5 +125,7 @@ int main(int argc, char **argv) {
     if (!out.done || out.failure.isEmpty() || out.failure.contains(QStringLiteral("校驗")) ||
         !out.messages.last().contains(QStringLiteral("即將安裝")) ||
         out.paths.last() != QStringLiteral("/releases/download/v1.16.0/") + QString::fromLatin1(name)) return 8;
+    cache.rmdir("updates");
+    QDir().rmdir(cache.path());
     return 0;
 }

@@ -56,6 +56,11 @@ try {
         $daemonLog = "$dir-daemon.log"
         $started += Start-Process -FilePath (Join-Path $dir 'chengyi-ime-daemon.exe') -PassThru `
             -ArgumentList @('--no-history', '--endpoint', $endpoint) -RedirectStandardError $daemonLog
+        # Simulate a missing login daemon. The manager must recover on its own.
+        $daemonExe = Join-Path $dir 'chengyi-ime-daemon.exe'
+        Get-Process -Name chengyi-ime-daemon | Where-Object {
+            $_.Path -eq $daemonExe -and $_.Id -ne $started[0].Id
+        } | Stop-Process -Force
         $started += Start-Process -FilePath (Join-Path $dir 'chengyi-ime-manager.exe') -PassThru
         $deadline = [DateTime]::UtcNow.AddSeconds(30)
         do {
@@ -63,7 +68,10 @@ try {
             $model = (Get-Content -LiteralPath $daemonLog -Raw) -match '(?m)^\[chengyi-ime\].*llama\.cpp\r?$'
             $started[1].Refresh()
             $window = $started[1].MainWindowHandle -ne [IntPtr]::Zero
-        } until (($model -and $window) -or [DateTime]::UtcNow -ge $deadline)
+            & $daemonExe --check | Out-Null
+            $online = $LASTEXITCODE -eq 0
+        } until (($model -and $window -and $online) -or [DateTime]::UtcNow -ge $deadline)
+        if (!$online) { throw 'The manager did not recover the default daemon.' }
         if (!$model) { throw 'The installed daemon did not load the bundled model.' }
         if (!$window) { throw 'The installed manager did not open a window.' }
         $started[0].Refresh()

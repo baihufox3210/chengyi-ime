@@ -53,5 +53,5 @@ try {
     $results = Get-Content "$list.results"
     if ($results.Count -ne 3 -or $results[2] -ne "$third started") { throw 'Missing recovery results' }
 } finally {
-    Remove-Item -LiteralPath $list, "$list.results" -ErrorAction SilentlyContinue
+    Remove-Item -LiteralPath $list, "$list.results", "$list.error" -ErrorAction SilentlyContinue
 }

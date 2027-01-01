@@ -850,19 +850,19 @@ private:
             stopPolling();
             return;
         }
-        if (idle >= kIdlePoll && !composition_) {
+        const bool idleField = idle >= kIdlePoll && !composition_;
+        if (idleField) {
             // The daemon serves few connections, and TSF does not promise to say when another
             // program takes the focus. The next key connects again.
             if (!threadHasFocus()) {
                 finishContext();
                 return;
             }
-            if (!ghostCaret_) {
-                setPollInterval(kIdlePoll);
-                return;
-            }
         }
-        if (idle >= 5'000 && !setPollInterval(kSlowPoll)) return;
+        // Even an idle field can receive its first prediction after the model loads.
+        const auto interval = idleField && !ghostCaret_ ? kIdlePoll
+                            : idle >= 5'000 ? kSlowPoll : kFastPoll;
+        if (!setPollInterval(interval)) return;
         // Take a document lock only when the daemon has sent something.
         if (pollPending_ || !chengyi_tsf_ready(frontend_.get())) return;
         pollPending_ = true;

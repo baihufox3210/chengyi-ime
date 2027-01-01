@@ -8,12 +8,20 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
-$daemon = Join-Path $AppDir 'chengyi-ime-daemon.exe'
+trap {
+    if ($List -and [IO.Directory]::Exists([IO.Path]::GetDirectoryName($List))) {
+        [IO.File]::WriteAllText("$List.error", $_.Exception.Message, [Text.Encoding]::UTF8)
+    }
+    break
+}
+if (!$AppDir) { $AppDir = $PSScriptRoot }
+$daemon = [IO.Path]::Combine($AppDir, 'chengyi-ime-daemon.exe')
 $tip = '0404:{1FC34C90-3112-45ED-9E84-DD4B5059E886}{261469A0-B4F8-4619-B775-63AD3D3657E8}'
 # Local, domain and Microsoft Entra accounts, but no services.
 $person = '^S-1-(5-21|12-1)-[0-9-]+$'
 
 function Get-DaemonUser {
+    if (!(Get-Process -Name chengyi-ime-daemon -ErrorAction SilentlyContinue)) { return }
     Get-CimInstance Win32_Process -Filter "Name = 'chengyi-ime-daemon.exe'" | ForEach-Object {
         # The process can end in the meantime.
         $process = $_
