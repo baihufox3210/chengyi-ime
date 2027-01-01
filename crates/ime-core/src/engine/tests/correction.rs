@@ -316,7 +316,7 @@ fn unfinished_keys_keep_the_reviewed_text_until_the_next_tone() {
 fn pause_during_the_next_syllable_can_still_correct_the_unreviewed_prefix() {
     let mut e = engine_with(LEX_SPLIT, EngineConfig::default());
     type_str(&mut e, "su3c");
-    pick_while_typing(&mut e, "妳c", "妳c");
+    pick_while_typing(&mut e, "妳", "妳c");
     e.take_effects();
     type_str(&mut e, "l");
     assert_eq!(e.composition(CTX), "妳cl");
@@ -352,4 +352,30 @@ fn an_explicit_english_letter_is_new_context() {
     e.apply_llm(LlmResult::empty(&job));
     type_str(&mut e, "C");
     assert!(last_job(&mut e).candidates[0].ends_with('C'));
+}
+
+#[test]
+fn an_english_word_that_is_also_a_pending_syllable_keeps_the_prefix() {
+    let mut e = Engine::new(
+        Box::new(Dachen),
+        lex("注\tㄓㄨˋ\t100\n住\tㄓㄨˋ\t90\n音\tㄧㄣ\t100\n注音\tㄓㄨˋ ㄧㄣ\t500\n"),
+        Arc::new(EnglishLexicon::from_list("the\t100000\nup\t10\n").unwrap()),
+        EngineConfig::default(),
+    );
+    focus(&mut e, 0);
+    type_str(&mut e, "5j4");
+    let job = last_job(&mut e);
+    answer(&mut e, &job, "注");
+    e.take_effects();
+    type_str(&mut e, "up");
+    assert_eq!(e.composition(CTX), "注up");
+    assert_eq!(e.ctxs[&CTX].segments.last().unwrap().kind, SegKind::En);
+    assert!(!e.take_effects().iter().any(|f| matches!(f, Effect::Llm(_))));
+    type_str(&mut e, " ");
+    assert_eq!(last_job(&mut e).candidates[0], "注音");
+    named(&mut e, NamedKey::Escape);
+    type_str(&mut e, "5j4up");
+    let burst = last_job(&mut e);
+    assert_eq!(burst.candidates, job.candidates);
+    assert_eq!(e.composition(CTX), "注up");
 }

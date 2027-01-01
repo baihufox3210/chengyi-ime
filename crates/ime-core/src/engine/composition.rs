@@ -127,17 +127,18 @@ impl Engine {
         }
     }
 
-    // An isolated initial may still look like a one-letter English word.
+    // An initial can look like ASCII, and even a whole pending syllable
+    // can spell an English word (e.g. up for ㄧㄣ before the tone key).
     fn unfinished_tail(s: &CtxState, km: &dyn Keymap, tail: &Span) -> bool {
         match &tail.kind {
             SpanKind::Zhuyin(y) => y.is_pending(),
             SpanKind::English(_) => {
-                tail.end == tail.start + 1
-                    && s.raw[tail.start].hint == LangHint::Auto
-                    && matches!(
-                        km.map(s.raw[tail.start].ch),
-                        Some(crate::keymap::ZhuyinKey::Initial(_))
-                    )
+                let keys = &s.raw[tail.start..tail.end];
+                keys.len() <= 3
+                    && keys.iter().all(|k| k.hint == LangHint::Auto)
+                    && (matches!(keys, [k] if matches!(km.map(k.ch), Some(crate::keymap::ZhuyinKey::Initial(_))))
+                        || crate::segment::parse_syllable(keys, 0, km)
+                            .is_some_and(|(n, y)| n == keys.len() && y.is_pending()))
             }
         }
     }

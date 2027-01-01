@@ -26,6 +26,7 @@ pub struct LlmPreparation {
     lex: Arc<dyn Lexicon>,
     en: Arc<EnglishLexicon>,
     max_candidates: usize,
+    ambiguous_tail: bool,
     completion: Option<f32>,
 }
 
@@ -94,6 +95,7 @@ impl LlmPreparation {
             &lex,
             &self.en,
             self.max_candidates,
+            self.ambiguous_tail,
             selector,
             &stale,
         )?;
@@ -226,6 +228,11 @@ impl Engine {
             lex: Arc::clone(&self.lex),
             en: Arc::clone(&self.en),
             max_candidates: self.cfg.max_llm_candidates,
+            ambiguous_tail: s
+                .segments
+                .last()
+                .is_some_and(|g| g.kind == SegKind::En && !g.locked)
+                && Self::reviewed_prefix(s, &*self.keymap).is_some(),
             completion: self.cfg.word_completion.filter(|_| request.completion),
         })
     }
@@ -409,6 +416,7 @@ impl Engine {
         lex: &dyn Lexicon,
         en: &EnglishLexicon,
         max: usize,
+        ambiguous_tail: bool,
         selector: Option<&mut EdgeBatchRanker<'_>>,
         stale: &dyn Fn() -> bool,
     ) -> Option<LlmJob> {
@@ -523,7 +531,13 @@ impl Engine {
                 .map_or(ShownCandidate::Missing, ShownCandidate::Ranked)
         });
         s.job_alts = job_alts;
-        let pending = s.segments.iter().rev().take_while(|g| g.pending).count();
+        // A fast typist may reach the ambiguous ASCII suffix before the
+        // first answer. Score the same completed prefix in either order.
+        let pending = if ambiguous_tail {
+            1
+        } else {
+            s.segments.iter().rev().take_while(|g| g.pending).count()
+        };
         let typing = parts[parts.len() - pending..].concat();
         if !typing.is_empty() {
             for c in candidates.iter_mut().chain(splits.iter_mut().flatten()) {

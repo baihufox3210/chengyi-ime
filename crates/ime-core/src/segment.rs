@@ -416,7 +416,11 @@ fn is_better(cand: &State, cur: Option<&State>) -> bool {
     }
 }
 
-fn parse_syllable(raw: &[RawKey], start: usize, km: &dyn Keymap) -> Option<(usize, Syllable)> {
+pub(crate) fn parse_syllable(
+    raw: &[RawKey],
+    start: usize,
+    km: &dyn Keymap,
+) -> Option<(usize, Syllable)> {
     let key_at = |j: usize| -> Option<ZhuyinKey> {
         let k = raw.get(j)?;
         if k.hint == LangHint::En {
