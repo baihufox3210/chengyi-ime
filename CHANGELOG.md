@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+## 1.15.11 — 2027-01-01
+
+- Explore up to three dictionary choices at each fork while keeping the original decoder candidates first. The model scores independent branches together and shares their common prefix.
+- Start predictions sooner after a completed syllable when the worker is free. Reuse both ranking batches and matching final-token scores on the bundled CPU model.
+
 ## 1.15.10 — 2027-01-01
 
 - Start accepting input while the language model loads. The manager retries each connection separately and can copy a diagnostic summary without input text.

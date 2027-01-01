@@ -30,7 +30,7 @@ mod slide;
 mod state;
 mod window;
 
-pub use prediction::{EdgeSelector, LlmPreparation, PreparedLlm};
+pub use prediction::{EdgeBatchRanker, EdgeRanker, EdgeSelector, LlmPreparation, PreparedLlm};
 use slide::*;
 use state::*;
 use window::*;

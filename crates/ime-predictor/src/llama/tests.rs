@@ -559,6 +559,7 @@ fn selection_prunes_only_losing_paths_and_preserves_full_scores() {
 #[test]
 fn cross_batch_bound_keeps_ties_and_never_replaces_the_score() {
     let control = TreeControl {
+        reuse_edges: false,
         offsets: None,
         stop: &|| false,
         bound: Some((-3.0, &|_, upper, base| upper < base)),
@@ -734,9 +735,16 @@ fn token_choice_is_constrained_by_outgoing_words_and_prefers_longest_match() {
     let index =
         TokenPieces::new(["其他", "臺灣人", "台", "台灣", "灣"].map(|s| s.as_bytes().to_vec()));
     let edges = strings(&["臺", "台", "臺灣", "臺灣人民"]);
-    assert_eq!(index.best_edge(&[9., 5., 3., 4., 2.], &edges), Some(2));
-    assert_eq!(index.best_edge(&[9., 3., 4., 5., 2.], &edges), Some(1));
-    assert_eq!(index.best_edge(&[9.; 5], &strings(&["無"])), None);
+    assert_eq!(index.ranked_edges(&[9., 5., 3., 4., 2.], &edges), [2, 0, 1]);
+    assert_eq!(
+        index.ranked_edges(&[9., f32::NAN, 3., f32::INFINITY], &edges),
+        [1]
+    );
+    assert_eq!(index.ranked_edges(&[9., 3., 4., 5., 2.], &edges), [1, 2, 0]);
+    assert_eq!(
+        index.ranked_edges(&[9.; 5], &strings(&["無"])),
+        Vec::<usize>::new()
+    );
 }
 
 #[test]
@@ -747,7 +755,204 @@ fn repeated_fork_rechecks_new_edges_and_clears_cached_logits_on_reset() {
     assert_eq!(m.choose_edge(prefix, &strings(&["天"])), Some(0));
     let len = m.edge_rows.len();
     assert_eq!(m.choose_edge(prefix, &strings(&["", "氣"])), Some(1));
+    assert_eq!(m.choose_edge(prefix, &strings(&["氣", ""])), Some(0));
     assert_eq!(m.edge_rows.len(), len);
     m.reset();
     assert!(m.edge_rows.is_empty());
+    assert!(m.ranked_forks.is_empty());
+}
+
+#[test]
+#[ignore = "需要 IME_LLAMA_MODEL 指向 GGUF 模型檔"]
+fn repeated_ranked_forks() {
+    let mut m = real_model();
+    let edges = strings(&["好", "郝", "號", "浩", "豪"]);
+    let mut first = Vec::new();
+    for round in 0..4 {
+        let t = std::time::Instant::now();
+        let choices: Vec<_> = ["今天", "今天你", "今天妳", "今天尼"]
+            .into_iter()
+            .map(|prefix| m.rank_edges(prefix, &edges))
+            .collect();
+        eprintln!("forks {round} {:?}", t.elapsed());
+        if round == 0 {
+            assert!(choices.iter().all(|v| v.len() == 3));
+            assert_eq!(m.ranked_forks.len(), 4);
+            first = choices;
+        } else {
+            assert_eq!(choices, first);
+            assert_eq!(m.ranked_forks.len(), 4);
+        }
+    }
+}
+
+#[test]
+#[ignore = "需要 IME_LLAMA_MODEL 指向 GGUF 模型檔"]
+fn edge_batch_shares_prefix_and_matches_serial_rankings() {
+    let mut m = real_model_with_branches(Some(3));
+    let edges = strings(&["好", "郝", "號", "浩", "豪", "號碼", "嗎", "是", "的", "我"]);
+    let prefixes = [
+        "今天早上去公園，大家都說你",
+        "今天早上去公園，大家都說妳們",
+        "今天早上去公園，大家都說擬定計畫",
+    ];
+    let requests = prefixes.map(|p| (p, edges.as_slice()));
+    let tokens = prefixes.map(|p| m.prefix_tokens(p).unwrap());
+    let keep = tokens
+        .iter()
+        .fold(tokens[0].len(), |n, t| common_prefix(&tokens[0][..n], t));
+    assert!(keep > 0);
+    m.ensure_pieces();
+    let mut expected = Vec::new();
+    for round in 0..3 {
+        m.reset();
+        m.sync_main(&tokens[0][..keep]).unwrap();
+        let t = std::time::Instant::now();
+        let serial: Vec<_> = requests.iter().map(|&(p, e)| m.rank_edges(p, e)).collect();
+        let serial_time = t.elapsed();
+        m.reset();
+        m.sync_main(&tokens[0][..keep]).unwrap();
+        let t = std::time::Instant::now();
+        let batch = m.rank_edge_batch(&requests, &|| false);
+        eprintln!(
+            "edge batch {round}: serial {serial_time:?}, batch {:?}",
+            t.elapsed()
+        );
+        assert_eq!(m.cached, tokens[0][..keep]);
+        assert_eq!(batch, serial);
+        assert!(batch.iter().all(|row| !row.is_empty()));
+        for id in SCRATCH..SCRATCH + 3 {
+            assert_eq!(m.ctx.kv_cache_seq_pos_max(id), -1);
+        }
+        expected = serial;
+    }
+    m.reset();
+    assert_eq!(m.rank_edges(prefixes[1], &edges), expected[1]);
+    assert_eq!(m.rank_edge_batch(&requests, &|| false), expected);
+    assert_eq!(m.rank_edge_batch(&requests, &|| false), expected);
+    assert_eq!(m.ranked_forks.len(), 3);
+}
+
+#[test]
+#[ignore = "需要 IME_LLAMA_MODEL 指向 GGUF 模型檔"]
+fn edge_batch_short_forks_cancel_and_fall_back_cleanly() {
+    let mut m = real_model_with_branches(Some(3));
+    let edges = strings(&["好", "郝", "號", "是", "嗎"]);
+    let requests = ["今天，天", "今天，人", "今天，我"].map(|p| (p, edges.as_slice()));
+    let tokens = requests.map(|(p, _)| m.prefix_tokens(p).unwrap());
+    let keep = tokens
+        .iter()
+        .fold(tokens[0].len(), |n, t| common_prefix(&tokens[0][..n], t));
+    assert!(keep > 0);
+    m.ensure_pieces();
+    for _ in 0..3 {
+        m.reset();
+        m.sync_main(&tokens[0][..keep]).unwrap();
+        let t = std::time::Instant::now();
+        let serial: Vec<_> = requests.iter().map(|&(p, e)| m.rank_edges(p, e)).collect();
+        let elapsed = t.elapsed();
+        m.reset();
+        m.sync_main(&tokens[0][..keep]).unwrap();
+        let t = std::time::Instant::now();
+        let got = m.rank_edge_batch(&requests, &|| false);
+        eprintln!("short forks serial {elapsed:?}, batch {:?}", t.elapsed());
+        assert_eq!(got, serial);
+    }
+    let expected = m.rank_edge_batch(&requests, &|| false);
+    m.reset();
+    // Cancel just after the suffix decode, before publishing any rankings.
+    let calls = std::cell::Cell::new(0);
+    let cancelled = m.rank_edge_batch(&requests, &|| {
+        calls.set(calls.get() + 1);
+        calls.get() >= 8
+    });
+    assert!(cancelled.is_empty());
+    assert!(m.ranked_forks.is_empty());
+    for id in SCRATCH..SCRATCH + 3 {
+        assert_eq!(m.ctx.kv_cache_seq_pos_max(id), -1);
+    }
+    assert_eq!(m.rank_edge_batch(&requests, &|| false), expected);
+    m.reset();
+    m.branches = 1;
+    assert_eq!(m.rank_edge_batch(&requests, &|| false), expected);
+}
+
+#[test]
+fn edge_batch_plan_counts_shared_tokens_once_and_maps_duplicate_rows() {
+    let tokens =
+        |ids: &[i32]| -> Arc<[LlamaToken]> { ids.iter().copied().map(LlamaToken).collect() };
+    let paths = [
+        (2, tokens(&[1, 2, 3])),
+        (4, tokens(&[1, 2])),
+        (6, tokens(&[1, 2, 4, 5])),
+        (7, tokens(&[1, 2, 3])),
+    ];
+    let plan = EdgeBatchPlan::new(&paths, 5).unwrap();
+    assert_eq!(plan.keep, 2);
+    assert_eq!(plan.total, 3);
+    assert_eq!(plan.slots, [Some(0), None, Some(1), Some(0)]);
+    assert!(EdgeBatchPlan::new(&paths, 4).is_none());
+    assert!(EdgeBatchPlan::new(&[(0, tokens(&[1])), (1, tokens(&[2]))], 8).is_none());
+}
+
+#[test]
+#[ignore = "需要 IME_LLAMA_MODEL 指向 GGUF 模型檔"]
+fn alternating_guided_and_ordinary_searches_reuse_only_exact_batches() {
+    let mut m = real_model();
+    let ctx = "明天，";
+    let ordinary = strings(&["我們見面", "我們建面"]);
+    let guided = strings(&["我們見面", "我們劍面"]);
+    let weights = [0., -1.];
+    let a = m.search_paths(ctx, &ordinary, &weights, &|| false).unwrap();
+    let b = m.search_paths(ctx, &guided, &weights, &|| false).unwrap();
+    for (batch, expected) in [(&ordinary, a), (&guided, b)] {
+        let calls = std::cell::Cell::new(0);
+        let hit = m.search_paths(ctx, batch, &weights, &|| {
+            calls.set(calls.get() + 1);
+            calls.get() > 2
+        });
+        assert_eq!(hit, Some(expected));
+    }
+    m.reset();
+    assert!(m.previous_search.is_none());
+}
+
+#[test]
+#[ignore = "需要 IME_LLAMA_MODEL 指向 GGUF 模型檔"]
+fn cached_leaf_requires_full_prefix_and_no_continuing_child() {
+    let mut m = real_model();
+    let ctx = m.prefix_tokens("今天早上，").unwrap();
+    m.sync_main(&ctx).unwrap();
+    let tok = LlamaToken(1);
+    let mut prefix = ctx.clone();
+    prefix.push(tok);
+    m.edge_rows.push_back(EdgeRow {
+        prefix: prefix.into(),
+        logits: vec![0., 0.].into(),
+    });
+    let mut groups = vec![Group {
+        seq: MAIN,
+        depth: 0,
+        members: vec![0, 1],
+    }];
+    let sets = [Arc::from([tok]), Arc::from([tok])];
+    let mut scores = [0., 0.];
+    m.finish_cached_leaves(
+        &mut groups,
+        &[&[tok, tok], &[tok, tok, tok]],
+        &sets,
+        &mut scores,
+    )
+    .unwrap();
+    assert_eq!(groups.len(), 1);
+    let tails = [&[tok, tok][..], &[tok, tok][..]];
+    m.sync_main(&ctx[..ctx.len() - 1]).unwrap();
+    m.finish_cached_leaves(&mut groups, &tails, &sets, &mut scores)
+        .unwrap();
+    assert_eq!(groups.len(), 1);
+    m.sync_main(&ctx).unwrap();
+    m.finish_cached_leaves(&mut groups, &tails, &sets, &mut scores)
+        .unwrap();
+    assert!(groups.is_empty());
+    assert!(close(&scores, &[-std::f32::consts::LN_2; 2]));
 }

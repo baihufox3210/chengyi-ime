@@ -49,6 +49,23 @@ pub trait LanguageModel: Send {
         None
     }
 
+    fn rank_edges(&mut self, prefix: &str, edges: &[String]) -> Vec<usize> {
+        self.choose_edge(prefix, edges).into_iter().collect()
+    }
+
+    /// Rank independent graph vertices in order. Each prefix includes editor context.
+    fn rank_edge_batch(
+        &mut self,
+        requests: &[(&str, &[String])],
+        stop: &dyn Fn() -> bool,
+    ) -> Vec<Vec<usize>> {
+        requests
+            .iter()
+            .take_while(|_| !stop())
+            .map(|&(prefix, edges)| self.rank_edges(prefix, edges))
+            .collect()
+    }
+
     fn cpu_rerank(&self) -> bool {
         false
     }
@@ -326,15 +343,25 @@ impl Predictor {
             return None;
         }
         let mut lead = None;
-        let prepared = snapshot.prepare_guided(&mut |context, path, edges| {
-            if stale() {
-                return None;
+        let mut prefixes = Vec::<String>::new();
+        let prepared = snapshot.prepare_batched(&mut |context, requests, invalid| {
+            let stop = || stale() || invalid();
+            if stop() {
+                return Vec::new();
             }
-            let mut prefix = lead
-                .get_or_insert_with(|| self.scoring_context(context).to_owned())
-                .clone();
-            prefix.push_str(path);
-            self.model.choose_edge(&prefix, edges)
+            let lead = lead.get_or_insert_with(|| self.scoring_context(context).to_owned());
+            prefixes.resize_with(requests.len(), String::new);
+            let batch: Vec<_> = prefixes
+                .iter_mut()
+                .zip(requests)
+                .map(|(prefix, &(path, edges))| {
+                    prefix.clear();
+                    prefix.push_str(lead);
+                    prefix.push_str(path);
+                    (prefix.as_str(), edges)
+                })
+                .collect();
+            self.model.rank_edge_batch(&batch, &stop)
         });
         if stale() { None } else { prepared }
     }

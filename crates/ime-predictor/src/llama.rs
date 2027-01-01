@@ -118,7 +118,14 @@ struct TokenPieces {
     bytes: Vec<u8>,
     offsets: Vec<usize>,
     ascii_heads: [Vec<LlamaToken>; 128],
-    byte_pairs: HashMap<[u8; 2], Vec<LlamaToken>>,
+    heads: HashMap<[u8; 3], Vec<LlamaToken>>,
+}
+
+// Two bytes suffice for ASCII prefixes. Include the third byte for Han
+// so neighbouring characters do not all scan the same token bucket.
+fn piece_head(bytes: &[u8]) -> Option<[u8; 3]> {
+    let &[a, b, ..] = bytes else { return None };
+    Some([a, b, if a >= 0xe0 { *bytes.get(2)? } else { 0 }])
 }
 
 impl TokenPieces {
@@ -127,7 +134,7 @@ impl TokenPieces {
             bytes: Vec::new(),
             offsets: vec![0],
             ascii_heads: std::array::from_fn(|_| Vec::new()),
-            byte_pairs: HashMap::new(),
+            heads: HashMap::new(),
         };
         for (id, piece) in (0..).zip(pieces) {
             index.bytes.extend_from_slice(&piece);
@@ -136,12 +143,8 @@ impl TokenPieces {
             if let [first @ 0..=127, ..] = piece.as_slice() {
                 index.ascii_heads[usize::from(*first)].push(token);
             }
-            if let [first, second, ..] = piece.as_slice() {
-                index
-                    .byte_pairs
-                    .entry([*first, *second])
-                    .or_default()
-                    .push(token);
+            if let Some(head) = piece_head(&piece) {
+                index.heads.entry(head).or_default().push(token);
             }
         }
         index
@@ -157,30 +160,36 @@ impl TokenPieces {
     // The winning token may contain several characters. Prefer the
     // longest legal dictionary edge it covers, and rescore the entire
     // selected prefix after every step to preserve tokenizer merges.
-    fn best_edge(&self, logits: &[f32], edges: &[String]) -> Option<usize> {
-        let mut best = None;
-        let mut top = f32::NEG_INFINITY;
-        let mut length = 0;
+    fn ranked_edges(&self, logits: &[f32], edges: &[String]) -> Vec<usize> {
+        let mut ranked = Vec::with_capacity(3);
         for (i, edge) in edges.iter().enumerate() {
             let bytes = edge.as_bytes();
-            let [a, b, ..] = bytes else { continue };
-            let Some(ids) = self.byte_pairs.get(&[*a, *b]) else {
+            let Some(ids) = piece_head(bytes).and_then(|h| self.heads.get(&h)) else {
                 continue;
             };
+            let mut top = f32::NEG_INFINITY;
             for token in ids {
                 let id = token.0 as usize;
-                let value = *logits.get(id)?;
-                if value.is_finite()
-                    && (value > top || (value == top && bytes.len() > length))
+                if let Some(&value) = logits.get(id)
+                    && value.is_finite()
+                    && value > top
                     && self.piece(id).starts_with(bytes)
                 {
                     top = value;
-                    length = bytes.len();
-                    best = Some(i);
                 }
             }
+            if !top.is_finite() {
+                continue;
+            }
+            let pos = ranked.partition_point(|&(score, len, _)| {
+                score > top || (score == top && len >= bytes.len())
+            });
+            if pos < 3 {
+                ranked.truncate(2);
+                ranked.insert(pos, (top, bytes.len(), i));
+            }
         }
-        best
+        ranked.into_iter().map(|(_, _, i)| i).collect()
     }
 
     fn matching(&self, token: LlamaToken) -> Arc<[LlamaToken]> {
@@ -192,7 +201,7 @@ impl TokenPieces {
         }
         match piece {
             [first] => self.ascii_heads[usize::from(*first)].as_slice().into(),
-            [first, second, ..] => self.byte_pairs[&[*first, *second]]
+            [_, _, ..] => self.heads[&piece_head(piece).unwrap()]
                 .iter()
                 .copied()
                 .filter(|t| self.piece(t.0 as usize).starts_with(piece))
@@ -298,6 +307,7 @@ fn narrow(groups: &mut Vec<Group>, scores: &mut [f32], offsets: Option<&[f32]>, 
 }
 
 struct TreeControl<'a> {
+    reuse_edges: bool,
     offsets: Option<&'a [f32]>,
     stop: &'a dyn Fn() -> bool,
     // A completed baseline and a test for whether a partial score loses.
@@ -355,8 +365,65 @@ struct EdgeRow {
     logits: Box<[f32]>,
 }
 
+// Several forks can evict one another's dense rows on large vocabularies.
+// An exact hit also avoids tokenization and leaves the main sequence intact.
+struct RankedFork {
+    prefix: String,
+    edges: Vec<String>,
+    choices: Vec<usize>,
+}
+
+// Identical token prefixes can arrive through different word boundaries.
+// They need one logit row but may have different legal outgoing words.
+struct EdgeBatchPlan<'a> {
+    keep: usize,
+    total: usize,
+    tails: Vec<&'a [LlamaToken]>,
+    slots: Vec<Option<usize>>,
+}
+
+impl<'a> EdgeBatchPlan<'a> {
+    fn new(pending: &'a [(usize, Arc<[LlamaToken]>)], capacity: usize) -> Option<Self> {
+        let first = &pending.first()?.1;
+        let keep = pending.iter().skip(1).fold(first.len(), |n, (_, tokens)| {
+            common_prefix(&first[..n], tokens)
+        });
+        if keep == 0 || keep > capacity {
+            return None;
+        }
+        let mut tails = Vec::new();
+        let mut slots = Vec::with_capacity(pending.len());
+        let mut total = 0;
+        for (_, tokens) in pending {
+            let tail = &tokens[keep..];
+            if tail.is_empty() {
+                slots.push(None);
+            } else if let Some(slot) = tails.iter().position(|&seen| seen == tail) {
+                slots.push(Some(slot));
+            } else {
+                total += tail.len();
+                if total > capacity - keep {
+                    return None;
+                }
+                slots.push(Some(tails.len()));
+                tails.push(tail);
+            }
+        }
+        Some(Self {
+            keep,
+            total,
+            tails,
+            slots,
+        })
+    }
+}
+
 pub struct LlamaModel {
+    ranked_forks: VecDeque<RankedFork>,
     edge_rows: VecDeque<EdgeRow>,
+    // Ordinary and guided searches alternate on each completed composition.
+    // Keep the preceding batch for exact hits only, never for subset reuse.
+    previous_search: Option<LastSearch>,
     last_search: Option<LastSearch>,
     ctx: ManuallyDrop<LlamaContext<'static>>,
     model: ManuallyDrop<Box<Model>>,
@@ -367,6 +434,7 @@ pub struct LlamaModel {
     branches: usize,
     cpu_batch: usize,
     max_outputs: usize,
+    compact_recurrent: bool,
     on_gpu: bool,
     #[cfg(all(target_os = "linux", target_env = "gnu"))]
     placement: Option<affinity::Placement>,
@@ -432,7 +500,9 @@ impl LlamaModel {
         let ctx: LlamaContext<'static> = unsafe { std::mem::transmute(ctx) };
 
         Ok(LlamaModel {
+            ranked_forks: VecDeque::new(),
             edge_rows: VecDeque::new(),
+            previous_search: None,
             last_search: None,
             ctx: ManuallyDrop::new(ctx),
             model: ManuallyDrop::new(model),
@@ -443,6 +513,7 @@ impl LlamaModel {
             branches,
             cpu_batch,
             // Bound dense logits independently of llama.cpp's internal microbatch.
+            compact_recurrent: compact,
             max_outputs: if compact {
                 SMALL_RECURRENT_BATCH
             } else {
@@ -487,6 +558,7 @@ impl LlamaModel {
         if text.len() <= TOKEN_CACHE_MAX_TEXT_BYTES {
             if self.token_cache.len() >= TOKEN_CACHE_ENTRIES {
                 self.token_cache.clear();
+                self.previous_search = None;
                 self.last_search = None;
             }
             self.token_cache
@@ -530,10 +602,12 @@ impl LlamaModel {
 
     fn reset(&mut self) {
         self.ctx.clear_kv_cache();
+        self.ranked_forks.clear();
         self.edge_rows.clear();
         self.cached.clear();
         self.last_logits.clear();
         self.last_lse = None;
+        self.previous_search = None;
         self.last_search = None;
         self.token_cache.clear();
     }
@@ -601,6 +675,38 @@ impl LlamaModel {
         Some(())
     }
 
+    // The graph walk already decoded some penultimate tokens. Once every
+    // member ends here, the row suffices: no child can need this KV state.
+    // Keep pruning ahead of this check so a cached path earns its beam slot.
+    fn finish_cached_leaves(
+        &self,
+        groups: &mut Vec<Group>,
+        tails: &[&[LlamaToken]],
+        sets: &[Arc<[LlamaToken]>],
+        scores: &mut [f32],
+    ) -> Option<()> {
+        let mut i = 0;
+        while i < groups.len() {
+            let g = &groups[i];
+            let n = g.depth + 1;
+            if g.members.iter().all(|&m| tails[m].len() == n + 1)
+                && let Some(row) = self.edge_rows.iter().rev().find(|row| {
+                    row.prefix.strip_prefix(self.cached.as_slice())
+                        == Some(&tails[g.members[0]][..n])
+                })
+            {
+                let lse = log_sum_exp(&row.logits);
+                for &m in &g.members {
+                    scores[m] += log_prob_set(&row.logits, lse, &sets[m])?;
+                }
+                groups.remove(i);
+            } else {
+                i += 1;
+            }
+        }
+        Some(())
+    }
+
     fn score_tree(
         &mut self,
         start: usize,
@@ -630,6 +736,12 @@ impl LlamaModel {
                 return None;
             }
             narrow(&mut groups, scores, control.offsets, self.branches);
+            if self.compact_recurrent && control.reuse_edges && !self.edge_rows.is_empty() {
+                self.finish_cached_leaves(&mut groups, tails, sets, scores)?;
+                if groups.is_empty() {
+                    break;
+                }
+            }
             // Assign states only to surviving children. The first child
             // inherits its parent, siblings copy before any state advances.
             free.clear();
@@ -919,6 +1031,7 @@ impl LlamaModel {
                 &sets,
                 &mut scores,
                 TreeControl {
+                    reuse_edges: true,
                     offsets: Some(weights),
                     stop,
                     bound: None,
@@ -1011,6 +1124,7 @@ impl LlamaModel {
                     &sets,
                     &mut scores,
                     TreeControl {
+                        reuse_edges: offsets.is_some() && later.is_empty(),
                         offsets: None,
                         stop,
                         bound,
@@ -1027,34 +1141,222 @@ impl LlamaModel {
         }
         (!stop()).then_some(scores)
     }
-}
 
-impl LanguageModel for LlamaModel {
-    fn choose_edge(&mut self, prefix: &str, edges: &[String]) -> Option<usize> {
-        let tokens = self.cached_tokens(prefix)?;
-        self.ensure_pieces();
-        if let Some(row) = self.edge_rows.iter().rev().find(|row| row.prefix == tokens) {
-            return self.pieces.as_ref()?.best_edge(&row.logits, edges);
-        }
-        self.sync_main(&tokens)?;
-        let choice = self.pieces.as_ref()?.best_edge(&self.last_logits, edges);
+    fn remember_row(
+        rows: &mut VecDeque<EdgeRow>,
+        prefix: &str,
+        tokens: Arc<[LlamaToken]>,
+        logits: &[f32],
+    ) {
         // All dense rows have the model's fixed vocabulary width. Limit
         // retained rows and bytes independently for large vocabularies.
         const MAX_BYTES: usize = 1024 * 1024;
-        let size = std::mem::size_of_val(self.last_logits.as_slice());
+        let size = std::mem::size_of_val(logits);
         if let Some(limit) = MAX_BYTES.checked_div(size)
             && limit > 0
             && prefix.len() <= TOKEN_CACHE_MAX_TEXT_BYTES
         {
-            while self.edge_rows.len() >= limit.min(TOKEN_CACHE_ENTRIES) {
-                self.edge_rows.pop_front();
+            while rows.len() >= limit.min(TOKEN_CACHE_ENTRIES) {
+                rows.pop_front();
             }
-            self.edge_rows.push_back(EdgeRow {
+            rows.push_back(EdgeRow {
                 prefix: tokens,
-                logits: self.last_logits.as_slice().into(),
+                logits: logits.into(),
             });
         }
-        choice
+    }
+
+    fn remember_ranking(&mut self, prefix: &str, edges: &[String], choices: &[usize]) {
+        if prefix.len()
+            + std::mem::size_of_val(edges)
+            + edges.iter().map(String::len).sum::<usize>()
+            <= TOKEN_CACHE_MAX_TEXT_BYTES
+        {
+            if self.ranked_forks.len() == TOKEN_CACHE_ENTRIES {
+                self.ranked_forks.pop_front();
+            }
+            self.ranked_forks.push_back(RankedFork {
+                prefix: prefix.to_owned(),
+                edges: edges.to_vec(),
+                choices: choices.to_vec(),
+            });
+        }
+    }
+
+    // Only misses reach here. Tokenize whole prefixes before finding the
+    // split: the last context token may merge with the first typed word.
+    fn decode_edge_batch(
+        &mut self,
+        requests: &[(&str, &[String])],
+        pending: &[(usize, Arc<[LlamaToken]>)],
+        results: &mut [Vec<usize>],
+        stop: &dyn Fn() -> bool,
+    ) -> Option<()> {
+        // A short continuation on a recurrent model would otherwise evict
+        // the editor prefix and force a full replay during reranking.
+        let plan = if let [(_, tokens)] = pending {
+            let keep = self.cached.len();
+            let tail = tokens.strip_prefix(self.cached.as_slice())?;
+            if keep < tail.len() || !(1..=2).contains(&tail.len()) || tokens.len() > self.n_ctx {
+                return None;
+            }
+            EdgeBatchPlan {
+                keep,
+                total: tail.len(),
+                tails: vec![tail],
+                slots: vec![Some(0)],
+            }
+        } else {
+            EdgeBatchPlan::new(pending, self.n_ctx)?
+        };
+        if plan.tails.len() > self.max_outputs || stop() {
+            return None;
+        }
+        let keep = plan.keep;
+        let first = &pending[0].1;
+        self.sync_main(&first[..keep])?;
+        if stop() {
+            return None;
+        }
+
+        // MAIN remains at the shared prefix. Fork only the suffixes, and
+        // request one dense output per sequence regardless of suffix length.
+        let mut batch = LlamaBatch::new(plan.total.max(1), 1);
+        let mut offsets = Vec::with_capacity(plan.tails.len());
+        for (slot, tail) in plan.tails.iter().enumerate() {
+            let seq = SCRATCH + slot as i32;
+            if !self.clear_seq(seq) {
+                return None;
+            }
+            self.ctx.copy_kv_cache_seq(MAIN, seq, None, None).ok()?;
+            for (i, &token) in tail.iter().enumerate() {
+                batch
+                    .add(
+                        token,
+                        i32::try_from(keep + i).ok()?,
+                        &[seq],
+                        i + 1 == tail.len(),
+                    )
+                    .ok()?;
+            }
+            offsets.push(batch.n_tokens() - 1);
+        }
+        if stop() {
+            return None;
+        }
+        if plan.total > 0 && self.ctx.decode(&mut batch).is_err() {
+            self.reset();
+            return None;
+        }
+        if stop() {
+            return None;
+        }
+        let pieces = self.pieces.as_ref()?;
+        for ((i, tokens), slot) in pending.iter().zip(plan.slots) {
+            let (prefix, edges) = requests[*i];
+            let logits = match slot {
+                Some(slot) => self.ctx.get_logits_ith(offsets[slot]),
+                None => &self.last_logits,
+            };
+            results[*i] = pieces.ranked_edges(logits, edges);
+            Self::remember_row(&mut self.edge_rows, prefix, Arc::clone(tokens), logits);
+        }
+        Some(())
+    }
+}
+
+impl LanguageModel for LlamaModel {
+    fn choose_edge(&mut self, prefix: &str, edges: &[String]) -> Option<usize> {
+        self.rank_edges(prefix, edges).first().copied()
+    }
+
+    fn rank_edges(&mut self, prefix: &str, edges: &[String]) -> Vec<usize> {
+        self.rank_edge_batch(&[(prefix, edges)], &|| false)
+            .pop()
+            .unwrap_or_default()
+    }
+
+    fn rank_edge_batch(
+        &mut self,
+        requests: &[(&str, &[String])],
+        stop: &dyn Fn() -> bool,
+    ) -> Vec<Vec<usize>> {
+        if stop() {
+            return Vec::new();
+        }
+        let mut results = vec![Vec::new(); requests.len()];
+        let mut pending = Vec::new();
+        for (i, &(prefix, edges)) in requests.iter().enumerate() {
+            if stop() {
+                return Vec::new();
+            }
+            if let Some(hit) = self
+                .ranked_forks
+                .iter()
+                .rev()
+                .find(|entry| entry.prefix == prefix && entry.edges == edges)
+            {
+                results[i] = hit.choices.clone();
+                continue;
+            }
+            let Some(tokens) = self.cached_tokens(prefix) else {
+                continue;
+            };
+            self.ensure_pieces();
+            if let Some(row) = self.edge_rows.iter().rev().find(|row| row.prefix == tokens) {
+                results[i] = self
+                    .pieces
+                    .as_ref()
+                    .unwrap()
+                    .ranked_edges(&row.logits, edges);
+                self.remember_ranking(prefix, edges, &results[i]);
+            } else {
+                pending.push((i, tokens));
+            }
+        }
+        for group in pending.chunks(self.branches) {
+            let batched = if group.len() > 1 || self.compact_recurrent {
+                let ok = self
+                    .decode_edge_batch(requests, group, &mut results, stop)
+                    .is_some();
+                for slot in 0..group.len() {
+                    self.clear_seq(SCRATCH + slot as i32);
+                }
+                ok
+            } else {
+                false
+            };
+            for (i, tokens) in group {
+                let i = *i;
+                if stop() {
+                    return Vec::new();
+                }
+                let (prefix, edges) = requests[i];
+                if !batched {
+                    // Single miss, insufficient shared context, or a failed
+                    // decode. Each request can still succeed independently.
+                    if self.sync_main(tokens).is_none() {
+                        continue;
+                    }
+                    if stop() {
+                        return Vec::new();
+                    }
+                    results[i] = self
+                        .pieces
+                        .as_ref()
+                        .unwrap()
+                        .ranked_edges(&self.last_logits, edges);
+                    Self::remember_row(
+                        &mut self.edge_rows,
+                        prefix,
+                        Arc::clone(tokens),
+                        &self.last_logits,
+                    );
+                }
+                self.remember_ranking(prefix, edges, &results[i]);
+            }
+        }
+        results
     }
 
     fn cpu_rerank(&self) -> bool {
@@ -1094,12 +1396,10 @@ impl LanguageModel for LlamaModel {
         if offsets.len() != candidates.len() || stop() {
             return None;
         }
-        if let Some(last) = &self.last_search
-            && last.context == context
-            && last.paths == candidates
-            && last.offsets == offsets
-        {
-            return (!stop()).then(|| last.scores.clone());
+        for last in self.last_search.iter().chain(&self.previous_search) {
+            if last.context == context && last.paths == candidates && last.offsets == offsets {
+                return (!stop()).then(|| last.scores.clone());
+            }
         }
         let scores = self.score_batch(
             context,
@@ -1110,6 +1410,7 @@ impl LanguageModel for LlamaModel {
             stop,
         );
         let Some(scores) = scores.filter(|_| !stop()) else {
+            self.previous_search = None;
             self.last_search = None;
             return None;
         };
@@ -1117,6 +1418,7 @@ impl LanguageModel for LlamaModel {
             && context.len() + candidates.iter().map(String::len).sum::<usize>()
                 <= TOKEN_CACHE_MAX_TEXT_BYTES
         {
+            self.previous_search = self.last_search.take();
             self.last_search = Some(LastSearch {
                 base_len: self.cached.len(),
                 context: context.to_owned(),

@@ -52,10 +52,9 @@ impl JobInput {
 
     fn debounce(&self, debounce: Duration, replacing_completed_work: bool) -> Duration {
         match self {
-            Self::Deferred {
-                completed_right: true,
-                ..
-            } if !replacing_completed_work => debounce.min(Duration::from_millis(3)),
+            _ if self.is_completed() && !replacing_completed_work => {
+                debounce.min(Duration::from_millis(3))
+            }
             Self::Deferred {
                 completed: true, ..
             } => debounce.min(Duration::from_millis(6)),

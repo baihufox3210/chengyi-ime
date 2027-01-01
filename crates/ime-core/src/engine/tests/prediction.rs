@@ -1094,8 +1094,7 @@ fn snapshot_for_walk(e: &mut Engine) -> LlmPreparation {
     e.snapshot_llm(request).unwrap()
 }
 
-#[test]
-fn model_expands_a_dictionary_edge_outside_the_span_limit_before_the_next_fork() {
+fn crowded_walk_dictionary() -> String {
     let mut dict = String::from("好\tㄏㄠˇ\t10\n郝\tㄏㄠˇ\t5\n");
     for (i, c) in "甲乙丙丁戊己庚辛壬癸子丑寅卯辰巳午未申酉戌亥"
         .chars()
@@ -1103,6 +1102,12 @@ fn model_expands_a_dictionary_edge_outside_the_span_limit_before_the_next_fork()
     {
         dict.push_str(&format!("{c}\tㄋㄧˇ\t{}\n", 1000 / (i + 1)));
     }
+    dict
+}
+
+#[test]
+fn model_expands_a_dictionary_edge_outside_the_span_limit_before_the_next_fork() {
+    let dict = crowded_walk_dictionary();
     let mut e = engine_with(&dict, EngineConfig::default());
     type_str(&mut e, "su3cl3");
     let request = e
@@ -1196,4 +1201,131 @@ fn unavailable_edge_selector_falls_back_to_normal_candidates() {
     let mut ordinary = engine_with(LEX_SPLIT, EngineConfig::default());
     type_str(&mut ordinary, "su3cl3");
     assert_eq!(job, last_job(&mut ordinary));
+}
+
+#[test]
+fn ranked_walk_expands_siblings_with_independent_prefixes_and_preserves_ordinary_slots() {
+    let dict = crowded_walk_dictionary();
+    let mut e = engine_with(
+        &dict,
+        EngineConfig {
+            max_llm_candidates: 64,
+            ..Default::default()
+        },
+    );
+    type_str(&mut e, "su3cl3");
+    let snapshot = snapshot_for_walk(&mut e);
+    let mut prefixes = Vec::new();
+    let prepared = snapshot
+        .prepare_ranked(&mut |_, prefix, edges| {
+            prefixes.push(prefix.to_owned());
+            let index = |word| edges.iter().position(|s| s == word).unwrap();
+            match prefix {
+                "" => vec![
+                    usize::MAX,
+                    index("亥"),
+                    index("亥"),
+                    index("戌"),
+                    index("酉"),
+                    index("申"),
+                ],
+                "戌" => vec![index("郝")],
+                _ => vec![index("好")],
+            }
+        })
+        .unwrap();
+    assert_eq!(prefixes, ["", "亥", "戌", "酉"]);
+    let job = e.install_llm(prepared).unwrap();
+    let mut ordinary = engine_with(
+        &dict,
+        EngineConfig {
+            max_llm_candidates: 64,
+            ..Default::default()
+        },
+    );
+    type_str(&mut ordinary, "su3cl3");
+    let baseline = last_job(&mut ordinary);
+    assert!(job.candidates.starts_with(&baseline.candidates));
+    assert!(job.costs.starts_with(&baseline.costs));
+    for word in ["亥好", "戌郝", "酉好"] {
+        assert!(
+            job.candidates[job.ordinary_len()..]
+                .iter()
+                .any(|s| s == word),
+            "{:?}",
+            job.candidates
+        );
+    }
+}
+
+#[test]
+fn ranked_walk_caps_extra_calls_and_cancels_during_a_branch() {
+    for cancel in [false, true] {
+        let mut e = engine_with(LEX_SPLIT, EngineConfig::default());
+        type_str(&mut e, "su3cl3su3cl3");
+        let snap = snapshot_for_walk(&mut e);
+        let mut calls = 0;
+        let result = snap.prepare_ranked(&mut |_, _, edges| {
+            calls += 1;
+            if cancel && calls == 5 {
+                named(&mut e, NamedKey::Escape);
+            }
+            (0..edges.len()).collect()
+        });
+        assert_eq!(calls, if cancel { 5 } else { 6 });
+        assert_eq!(result.is_none(), cancel);
+    }
+}
+
+#[test]
+fn shorter_sibling_visits_the_vertex_skipped_by_the_long_word() {
+    let mut e = engine_with(&format!("{LEX}郝\tㄏㄠˇ\t5\n"), EngineConfig::default());
+    type_str(&mut e, "su3cl3cl3");
+    let snapshot = snapshot_for_walk(&mut e);
+    let mut prefixes = Vec::new();
+    let prepared = snapshot
+        .prepare_ranked(&mut |_, prefix, edges| {
+            prefixes.push(prefix.to_owned());
+            let index = |word| edges.iter().position(|s| s == word).unwrap();
+            match prefix {
+                "" => vec![index("你好"), index("妳")],
+                "妳" => vec![index("郝")],
+                _ => vec![index("好")],
+            }
+        })
+        .unwrap();
+    assert_eq!(prefixes, ["", "你好", "妳", "妳郝"]);
+    let job = e.install_llm(prepared).unwrap();
+    assert!(job.candidates.iter().any(|s| s == "妳郝好"));
+}
+
+#[test]
+fn batched_walk_groups_independent_forks_and_keeps_the_side_budget() {
+    let mut e = engine_with(
+        &format!("{LEX_SPLIT}擬\tㄋㄧˇ\t3\n"),
+        EngineConfig::default(),
+    );
+    type_str(&mut e, "su3cl3su3");
+    let snapshot = snapshot_for_walk(&mut e);
+    let mut rounds = Vec::new();
+    let prepared = snapshot
+        .prepare_batched(&mut |_, batch, _| {
+            rounds.push(batch.iter().map(|&(p, _)| p.to_owned()).collect::<Vec<_>>());
+            batch
+                .iter()
+                .map(|&(path, edges)| {
+                    let index = |s| edges.iter().position(|e| e == s).unwrap();
+                    match path {
+                        "" => vec![index("你"), index("妳"), index("擬")],
+                        "你" => vec![index("好")],
+                        "妳" => vec![index("郝")],
+                        "擬" => vec![],
+                        _ => vec![index("你")],
+                    }
+                })
+                .collect()
+        })
+        .unwrap();
+    assert_eq!(rounds, [vec![""], vec!["你", "妳", "擬"], vec!["你好"]]);
+    assert!(e.install_llm(prepared).is_some());
 }

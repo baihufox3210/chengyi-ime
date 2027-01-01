@@ -11,6 +11,13 @@ const WORD_TAIL_SEGMENTS: usize = 3;
 /// Select a dictionary edge given the editor context and the path walked so far.
 pub type EdgeSelector<'a> = dyn FnMut(&str, &str, &[String]) -> Option<usize> + 'a;
 
+/// Rank legal outgoing edges, best first. The walk uses up to three distinct choices.
+pub type EdgeRanker<'a> = dyn FnMut(&str, &str, &[String]) -> Vec<usize> + 'a;
+
+/// One row per (path prefix, legal edges) pair, in request order.
+pub type EdgeBatchRanker<'a> =
+    dyn FnMut(&str, &[(&str, &[String])], &dyn Fn() -> bool) -> Vec<Vec<usize>> + 'a;
+
 pub struct LlmPreparation {
     request: LlmRequest,
     current: Weak<()>,
@@ -39,13 +46,29 @@ impl LlmPreparation {
     }
 
     pub fn prepare_guided(self, selector: &mut EdgeSelector<'_>) -> Option<PreparedLlm> {
+        self.prepare_ranked(&mut |ctx, prefix, edges| {
+            selector(ctx, prefix, edges).into_iter().collect()
+        })
+    }
+
+    pub fn prepare_ranked(self, selector: &mut EdgeRanker<'_>) -> Option<PreparedLlm> {
+        self.prepare_batched(&mut |ctx, requests, stale| {
+            requests
+                .iter()
+                .take_while(|_| !stale())
+                .map(|&(path, edges)| selector(ctx, path, edges))
+                .collect()
+        })
+    }
+
+    pub fn prepare_batched(self, selector: &mut EdgeBatchRanker<'_>) -> Option<PreparedLlm> {
         self.build(true, Some(selector))
     }
 
     fn build(
         mut self,
         cancellable: bool,
-        selector: Option<&mut EdgeSelector<'_>>,
+        selector: Option<&mut EdgeBatchRanker<'_>>,
     ) -> Option<PreparedLlm> {
         let stale = || cancellable && self.current.strong_count() == 0;
         if stale() {
@@ -321,7 +344,7 @@ impl Engine {
         lex: &dyn Lexicon,
         en: &EnglishLexicon,
         max: usize,
-        selector: Option<&mut EdgeSelector<'_>>,
+        selector: Option<&mut EdgeBatchRanker<'_>>,
         stale: &dyn Fn() -> bool,
     ) -> Option<LlmJob> {
         let parts: Vec<_> = s.segments.iter().map(|g| s.seg_text(g)).collect();

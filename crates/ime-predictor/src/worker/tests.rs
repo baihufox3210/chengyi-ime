@@ -124,3 +124,18 @@ fn cancellation_is_local_and_stays_set_until_dispatch() {
     shared.finish();
     dispatch();
 }
+
+#[test]
+fn completed_input_without_right_context_uses_fast_delay_only_when_idle() {
+    let job = JobInput::Deferred {
+        ctx: 1,
+        generation: 1,
+        completed: true,
+        completed_right: false,
+        prepare: Box::new(|_, _| None),
+    };
+    let default = Duration::from_millis(15);
+    assert_eq!(job.debounce(default, false), Duration::from_millis(3));
+    assert_eq!(job.debounce(default, true), Duration::from_millis(6));
+    assert_eq!(job.debounce(Duration::ZERO, false), Duration::ZERO);
+}
