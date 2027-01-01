@@ -1253,9 +1253,9 @@ impl Predictor {
             return Some(None);
         }
         let context = self.window(&job.context);
-        let ghost = job
-            .candidates
-            .get(best.or(job.shown).unwrap_or(0))
+        let ghost = best
+            .or(job.shown.index())
+            .and_then(|i| job.candidates.get(i))
             .and_then(|shown| {
                 let text = format!("{context}{shown}");
                 let raw = self.model.predict(
@@ -1324,8 +1324,8 @@ impl Predictor {
         let best = pick
             .as_ref()
             .map(|p| p.index)
-            .filter(|&i| i > 0 || job.shown.is_some());
-        let shown = job.shown.unwrap_or(0);
+            .filter(|&i| i > 0 || job.shown != ime_core::llm::ShownCandidate::Unreviewed);
+        let shown = job.shown.index();
         let result = |best: Option<usize>, ghost: Option<(String, Vec<usize>)>| {
             let (ghost, ghost_breaks) = ghost.map_or((None, Vec::new()), |(g, b)| (Some(g), b));
             LlmResult {
@@ -1339,10 +1339,10 @@ impl Predictor {
                 ..LlmResult::empty(job)
             }
         };
-        if best.is_none_or(|best| best == shown && !partial)
+        if best.is_none_or(|best| Some(best) == shown && !partial)
             && self.wants_ghost(job)
             && let Some(hint) = &job.completion
-            && let Some(shown) = job.candidates.get(shown)
+            && let Some(shown) = shown.and_then(|i| job.candidates.get(i))
             && timed("completion", || {
                 self.confirms_completion(&job.context, shown, hint)
             })

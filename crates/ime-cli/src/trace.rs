@@ -59,8 +59,18 @@ pub(super) fn run(ime: &Ime, args: &[String]) -> CliResult<ExitCode> {
             case.keys, case.want, case.context, case.right,
         )?;
         let mut steps = Vec::new();
-        let final_text =
-            typist.replay_keys(case.keys, case.context, case.right, paced, Some(&mut steps));
+        let final_text = typist.replay_keys(
+            case.keys,
+            case.context,
+            case.right,
+            if paced {
+                Schedule::Every(1)
+            } else {
+                Schedule::Burst
+            },
+            None,
+            Some(&mut steps),
+        );
         for (i, step) in steps.iter().enumerate() {
             writeln!(
                 out,
@@ -129,10 +139,7 @@ fn write_round(
     writeln!(
         out,
         "      原畫面候選={:?} 首輪選擇={:?} 最終提案={:?} {:?} 保留部分={:?} 英文讀法={}",
-        rank(
-            job.shown
-                .or_else(|| (!job.candidates.is_empty()).then_some(0))
-        ),
+        rank(job.shown.index().filter(|&i| i < job.candidates.len())),
         rank(ranking.first_pick),
         rank(result.best),
         result.best_in(job),
@@ -240,7 +247,14 @@ pub(super) fn type_sim(ime: &Ime) -> CliResult<ExitCode> {
         let keys = f.next().unwrap_or("");
         let context = f.next().unwrap_or("");
         let mut steps = Vec::new();
-        typist.replay_keys(keys, context, "", true, Some(&mut steps));
+        typist.replay_keys(
+            keys,
+            context,
+            "",
+            Schedule::Every(1),
+            None,
+            Some(&mut steps),
+        );
         writeln!(out, "{keys:?} 前文={context:?}")?;
         for step in steps {
             let (done, text, candidates, best) = step.rounds.last().map_or(

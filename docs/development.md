@@ -90,14 +90,21 @@ target/release/examples/latency "$endpoint" 1 --tsv 40 < eval/homophones.tsv
 
 ### Public-set baseline
 
-`eval/bench/baseline.py` converts every public set without the model, with the model on the finished input and with the model after every key. Per set it reports correct cases, corrections that broke a decoder-correct case, corrections that fixed one, and the lines where the two typing speeds differ. It takes every fifth Common Voice sentence to keep the slow mode manageable. A full run takes tens of minutes; `--skip-slow` or a set name narrows it.
+Set the five `IME_*` data variables above and build the release CLI with `--features llama`. The default run covers the TSV sets, held-out text and every fifth converted Common Voice sentence. Each process handles one whole set in one mode. The default limit is two concurrent processes. Use `--jobs 1` on memory-constrained machines.
 
 ```sh
-python3 eval/bench/baseline.py            # all sets
-python3 eval/bench/baseline.py paced      # sets whose name contains "paced"
+python3 eval/bench/baseline.py --report before.json
+python3 eval/bench/baseline.py --against before.json --report after.json
+python3 eval/bench/baseline.py --mixed paced cursor-pairs
+python3 eval/bench/baseline.py --skip-slow continuation
 ```
 
-Set the five `IME_*` data variables first. The output begins with their checksums, so compare two runs only when those match.
+The CLI writes one JSON object per case with `eval --jsonl`. The report retains per-key screens, so it may contain sensitive text if you supply private cases. The comparison checks hashes of the data, model and actual input sets. Keep runtime settings and hardware consistent.
+
+- `decoder`, `fast` and `slow` count accepted answers without the model, after the final key only and after every key. `--mixed` adds model answers every two or five keys, on Dachen tone keys and on a deterministic pseudo-random subset of keys. All schedules settle after the final key. These simulations measure key ordering and omit wall-clock latency.
+- `differ` counts each case once if any tested schedule differs from fast typing, even when both outputs are acceptable. The per-mode lists use the original TSV line numbers or generated corpus rows.
+- `broken` and `fixed` compare fast typing with the decoder. Divide `broken` by the decoder-correct count to measure false corrections. Multiply `edits / chars` by 1,000 for the minimum edits per thousand reference characters. This measures text distance, not physical keystrokes.
+- `oscillating` counts slow cases where a Han character changes to another Han character and returns at the same offset across settled keystrokes. Insertions and word boundary changes can shift offsets. This diagnostic does not capture intermediate frames within one key.
 
 ### Testing homophones across a composition boundary
 
@@ -177,7 +184,7 @@ ime-cli eval --llm cases.tsv
 
 Automatic corrections are tentative until the text is committed. They stay on screen while the next syllable is typed, and the decoder keeps their characters but may choose other word boundaries around them. A much cheaper longer word still replaces them, as 重新 replaces 崇 plus 新.
 
-The first job for new input sets the tentative corrections aside. Candidate zero is then the decoder's reading of all current keys, as if the sentence had been typed at once, and `LlmJob::shown` is the index of the composition on screen. That composition is always scored, even when it combines corrections from several windows, and its cost is the full path difference from the baseline. Scoring treats it like any other candidate. The winner replaces the whole set of tentative corrections, and candidate zero takes them all back. Without a score, the screen stays as it is.
+The first job for new input sets the tentative corrections aside. Candidate zero is the decoder's reading of all current keys. Only the current keys and context determine which candidates compete. `LlmJob::shown` records whether there was no earlier correction to review (`Unreviewed`), the screen matches a current candidate (`Ranked`), or the screen lies outside this list (`Missing`). The winner replaces the tentative corrections. Candidate zero takes them all back. Without a score, the screen stays as it is and a missing candidate cannot supply a completion.
 
 Refinement rounds for the same keys build on the corrections from the previous round. A confirmed correction also gets one, without predicting the continuation again. Manual choices and corrections undone with Backspace are never set aside.
 

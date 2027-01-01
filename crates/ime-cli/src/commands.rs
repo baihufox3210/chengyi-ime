@@ -179,15 +179,27 @@ pub(super) fn jobs(ime: &Ime, mode: JobsMode) -> CliResult<ExitCode> {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-pub(super) enum EvalMode {
-    Decoder,
-    Model,
-    ModelRight,
-    ModelPaced,
-    ModelPacedRight,
-    DecoderRight,
-    Candidates,
-    ModelCandidates,
+pub(super) enum Schedule {
+    Burst,
+    Every(usize),
+    Tone,
+    Random,
+}
+
+impl Schedule {
+    pub(super) fn answers(self, key: usize, ch: char) -> bool {
+        match self {
+            Self::Burst => false,
+            Self::Every(n) => key.is_multiple_of(n),
+            Self::Tone => matches!(Dachen.map(ch), Some(ZhuyinKey::Tone(_))),
+            Self::Random => {
+                // Fixed seed, independent of set order and thread count.
+                let x = (key as u32).wrapping_add(0x9e3779b9);
+                let x = (x ^ (x >> 16)).wrapping_mul(0x85ebca6b);
+                (x ^ (x >> 13)).is_multiple_of(3)
+            }
+        }
+    }
 }
 
 pub(super) struct EvalCase<'a> {
@@ -255,19 +267,42 @@ fn unicode_edit_distance() {
     assert_eq!(edit_distance("字", ""), 1);
 }
 
-pub(super) fn eval(ime: &Ime, path: &str, mode: EvalMode) -> CliResult<ExitCode> {
-    let paced = matches!(mode, EvalMode::ModelPaced | EvalMode::ModelPacedRight);
-    let use_model = paced
-        || matches!(
-            mode,
-            EvalMode::Model | EvalMode::ModelRight | EvalMode::ModelCandidates
-        );
+pub(super) fn eval(ime: &Ime, args: &[String]) -> CliResult<ExitCode> {
+    const HELP: &str = "用法：ime-cli eval [--llm [--paced | --schedule N|tone|random]] [--right] [--jsonl | --candidates] <cases.tsv>";
+    let (path, flags) = args.split_last().ok_or(HELP)?;
+    let (mut use_model, mut with_right, mut candidates, mut jsonl) = (false, false, false, false);
+    let mut schedule = Schedule::Burst;
+    let mut flags = flags.iter();
+    while let Some(flag) = flags.next() {
+        match flag.as_str() {
+            "--llm" if !use_model => use_model = true,
+            "--right" if !with_right => with_right = true,
+            "--jsonl" if !jsonl => jsonl = true,
+            "--candidates" if !candidates => candidates = true,
+            "--paced" if schedule == Schedule::Burst => schedule = Schedule::Every(1),
+            "--schedule" if schedule == Schedule::Burst => {
+                schedule = match flags.next().ok_or(HELP)?.as_str() {
+                    "tone" => Schedule::Tone,
+                    "random" => Schedule::Random,
+                    n => Schedule::Every(n.parse().ok().filter(|n| *n > 0).ok_or(HELP)?),
+                }
+            }
+            _ => return Err(HELP.into()),
+        }
+    }
+    if path.starts_with("--")
+        || (candidates && (jsonl || with_right))
+        || (schedule != Schedule::Burst && (!use_model || candidates))
+    {
+        return Err(HELP.into());
+    }
     if use_model && !cfg!(feature = "llama") {
         return Err("--llm 需要以 llama 功能編譯：cargo run -p ime-cli --features llama".into());
     }
-    let mut typist = match mode {
-        EvalMode::Candidates => Typist::without_model(ime, true),
-        _ => Typist::new(ime, use_model)?,
+    let mut typist = if candidates && !use_model {
+        Typist::without_model(ime, true)
+    } else {
+        Typist::new(ime, use_model)?
     };
     let src = std::fs::read_to_string(path).map_err(|e| format!("讀取評估集 {path} 失敗：{e}"))?;
     let mut out = BufWriter::new(io::stdout().lock());
@@ -275,10 +310,6 @@ pub(super) fn eval(ime: &Ime, path: &str, mode: EvalMode) -> CliResult<ExitCode>
     let (mut covered, mut top3, mut top5) = (0, 0, 0);
     let (mut edits, mut chars) = (0usize, 0usize);
 
-    let with_right = matches!(
-        mode,
-        EvalMode::DecoderRight | EvalMode::ModelRight | EvalMode::ModelPacedRight
-    );
     for (i, line) in src.lines().enumerate() {
         let line_no = i + 1;
         let Some(EvalCase {
@@ -293,7 +324,7 @@ pub(super) fn eval(ime: &Ime, path: &str, mode: EvalMode) -> CliResult<ExitCode>
         };
         let matches = |text: &str| text == want || alternatives.contains(&text);
         total += 1;
-        if matches!(mode, EvalMode::Candidates | EvalMode::ModelCandidates) {
+        if candidates {
             let (shown, committed_len, job) = typist.job(keys, context);
             let (before, preedit) = shown.split_at(committed_len);
             if matches(&shown) {
@@ -312,16 +343,42 @@ pub(super) fn eval(ime: &Ime, path: &str, mode: EvalMode) -> CliResult<ExitCode>
             }
             continue;
         }
-        let got = typist.type_out(keys, context, right, paced);
-        chars += want.chars().count();
-        if matches(&got) {
-            ok += 1;
+        let mut screens = Vec::new();
+        let got = typist.replay_keys(
+            keys,
+            context,
+            right,
+            schedule,
+            jsonl.then_some(&mut screens),
+            #[cfg(feature = "llama")]
+            None,
+        );
+        let correct = matches(&got);
+        let distance = if correct {
+            0
         } else {
-            edits += std::iter::once(want)
+            std::iter::once(want)
                 .chain(alternatives.iter().copied())
                 .map(|target| edit_distance(&got, target))
                 .min()
-                .unwrap();
+                .unwrap()
+        };
+        ok += usize::from(correct);
+        chars += want.chars().count();
+        edits += distance;
+        if jsonl {
+            let frames = screens
+                .iter()
+                .map(|s| json_str(s))
+                .collect::<Vec<_>>()
+                .join(",");
+            writeln!(
+                out,
+                r#"{{"line":{line_no},"expected":{},"actual":{},"correct":{correct},"edits":{distance},"screens":[{frames}]}}"#,
+                json_str(want),
+                json_str(&got)
+            )?;
+        } else if !correct {
             let expected = std::iter::once(want)
                 .chain(alternatives)
                 .collect::<Vec<_>>()
@@ -336,7 +393,7 @@ pub(super) fn eval(ime: &Ime, path: &str, mode: EvalMode) -> CliResult<ExitCode>
     if total == 0 {
         return Err(format!("{path} 沒有任何評估案例").into());
     }
-    if matches!(mode, EvalMode::Candidates | EvalMode::ModelCandidates) {
+    if candidates {
         let misses = total - ok;
         writeln!(
             out,
@@ -354,6 +411,14 @@ pub(super) fn eval(ime: &Ime, path: &str, mode: EvalMode) -> CliResult<ExitCode>
         }
         out.flush()?;
         return Ok(ExitCode::SUCCESS);
+    }
+    if jsonl {
+        out.flush()?;
+        return Ok(if ok == total {
+            ExitCode::SUCCESS
+        } else {
+            ExitCode::FAILURE
+        });
     }
     if chars > 0 {
         writeln!(

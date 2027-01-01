@@ -124,7 +124,7 @@ fn effects_map_to_history_events() {
         right_context: String::new(),
         candidates: vec![],
         costs: vec![],
-        shown: None,
+        shown: Default::default(),
         resegmented: Vec::new(),
         guided_start: None,
         splits: vec![],

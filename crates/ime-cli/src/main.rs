@@ -33,7 +33,7 @@ mod replay;
 mod trace;
 
 use bench_lm::bench_lm;
-use commands::{EvalMode, JobsMode, decode, eval, jobs, nbest};
+use commands::{JobsMode, Schedule, decode, eval, jobs, nbest};
 use compile::{compile_bigram, compile_lexicon};
 
 use ghost::*;
@@ -53,9 +53,9 @@ const USAGE: &str = "\
   ime-cli eval [--llm] <cases.tsv>
                                  跑評估集（按鍵<TAB>期望文字[<TAB>前文[<TAB>可接受的其他寫法…]]），有失敗案例時結束碼為 1；
                                  --llm 透過完整輸入引擎與語言模型轉換（需 llama 功能）
-  ime-cli eval --llm --paced [--right] <cases.tsv>
-                                 每按一鍵就等模型算完再按下一鍵，模擬打字比模型慢的情況；
-                                 結果應與只在最後評分的 --llm 一致
+  ime-cli eval [--llm [--paced | --schedule N|tone|random]] [--right] [--jsonl] <cases.tsv>
+                                 --paced 每鍵評分，--schedule 每 N 鍵、聲調鍵或固定亂數評分，最後一鍵必評
+                                 --jsonl 逐題輸出實際文字、正確性、修正距離與每鍵畫面
   ime-cli eval [--llm] --candidates <cases.tsv>
                                  統計解碼錯的句子有幾句可由首輪語言模型候選修正
   ime-cli jobs [--llm | --gate]   從 stdin 讀按鍵<TAB>前文，逐句輸出首輪候選 JSON；
@@ -305,18 +305,12 @@ impl Typist {
     }
 
     fn convert(&mut self, keys: &str, context: &str, right: &str) -> String {
-        self.type_out(keys, context, right, false)
-    }
-
-    /// With `paced`, the model finishes after every key, as it does for
-    /// someone typing slower than it answers. Otherwise it only sees the
-    /// completed input.
-    fn type_out(&mut self, keys: &str, context: &str, right: &str, paced: bool) -> String {
         self.replay_keys(
             keys,
             context,
             right,
-            paced,
+            Schedule::Burst,
+            None,
             #[cfg(feature = "llama")]
             None,
         )
@@ -327,7 +321,8 @@ impl Typist {
         keys: &str,
         context: &str,
         right: &str,
-        paced: bool,
+        schedule: Schedule,
+        mut screens: Option<&mut Vec<String>>,
         #[cfg(feature = "llama")] mut steps: Option<&mut Vec<trace::TypingStep>>,
     ) -> String {
         self.ctx += 1;
@@ -345,8 +340,8 @@ impl Typist {
             });
         }
         let mut done = String::new();
-        let mut keys = keys.chars().peekable();
-        while let Some(c) = keys.next() {
+        let mut keys = keys.chars().enumerate().peekable();
+        while let Some((i, c)) = keys.next() {
             let r = self.engine.handle(ShellMsg::Key {
                 ctx,
                 key: KeyEvent::char(c),
@@ -360,12 +355,15 @@ impl Typist {
                 rounds: Vec::new(),
                 ghost: None,
             });
-            if paced || keys.peek().is_none() {
+            if schedule.answers(i + 1, c) || keys.peek().is_none() {
                 self.settle(
                     &mut done,
                     #[cfg(feature = "llama")]
                     step.as_mut().map(|step| &mut step.rounds),
                 );
+            }
+            if let Some(screens) = screens.as_deref_mut() {
+                screens.push(format!("{done}{}", self.engine.composition(ctx)));
             }
             #[cfg(feature = "llama")]
             if let (Some(steps), Some(mut step)) = (steps.as_deref_mut(), step) {
@@ -545,31 +543,7 @@ fn run() -> CliResult<ExitCode> {
         "trace" => trace::run(&Ime::load()?, rest),
         #[cfg(not(feature = "llama"))]
         "trace" => Err("trace 需要以 llama 功能編譯".into()),
-        "eval" => match rest {
-            [flag, mode, path] if flag == "--llm" && mode == "--candidates" => {
-                eval(&Ime::load()?, path, EvalMode::ModelCandidates)
-            }
-            [flag, right, path] if flag == "--llm" && right == "--right" => {
-                eval(&Ime::load()?, path, EvalMode::ModelRight)
-            }
-            [flag, paced, path] if flag == "--llm" && paced == "--paced" => {
-                eval(&Ime::load()?, path, EvalMode::ModelPaced)
-            }
-            [flag, paced, right, path]
-                if flag == "--llm" && paced == "--paced" && right == "--right" =>
-            {
-                eval(&Ime::load()?, path, EvalMode::ModelPacedRight)
-            }
-            [path] => eval(&Ime::load()?, path, EvalMode::Decoder),
-            [flag, path] if flag == "--right" => eval(&Ime::load()?, path, EvalMode::DecoderRight),
-            [flag, path] if flag == "--llm" => eval(&Ime::load()?, path, EvalMode::Model),
-            [flag, path] if flag == "--candidates" => {
-                eval(&Ime::load()?, path, EvalMode::Candidates)
-            }
-            _ => Err(
-                "用法：ime-cli eval [--llm [--paced]] [--right | --candidates] <cases.tsv>".into(),
-            ),
-        },
+        "eval" => eval(&Ime::load()?, rest),
         "replay" => {
             let known = ["--llm", "--show", "--first", "--out"];
             let mut skip = false;

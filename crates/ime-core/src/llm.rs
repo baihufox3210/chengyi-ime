@@ -13,6 +13,25 @@ pub struct Reading {
     pub english: String,
 }
 
+/// Relation between the current screen and a fresh decode of the keys.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub enum ShownCandidate {
+    #[default]
+    Unreviewed,
+    Ranked(usize),
+    Missing,
+}
+
+impl ShownCandidate {
+    pub fn index(self) -> Option<usize> {
+        match self {
+            Self::Unreviewed => Some(0),
+            Self::Ranked(i) => Some(i),
+            Self::Missing => None,
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct LlmJob {
     pub ctx: CtxId,
@@ -22,11 +41,7 @@ pub struct LlmJob {
     pub right_context: String,
     /// Candidate zero is the baseline that the others have to beat.
     pub candidates: Vec<String>,
-    /// Set when corrections made for shorter input are up for review. The
-    /// baseline is then the decoder's own reading of the current keys, and
-    /// this is the index of the composition on screen, or `candidates.len()`
-    /// when the current keys no longer offer it.
-    pub shown: Option<usize>,
+    pub shown: ShownCandidate,
     pub costs: Vec<Option<f32>>,
     /// Indices whose dictionary word boundaries differ from candidate zero.
     pub resegmented: Vec<usize>,
@@ -46,7 +61,7 @@ impl LlmJob {
             context,
             right_context: String::new(),
             candidates: vec![String::new()],
-            shown: None,
+            shown: Default::default(),
             costs: vec![None],
             resegmented: Vec::new(),
             guided_start: None,
@@ -133,7 +148,7 @@ mod tests {
             context: "今天天氣".into(),
             right_context: String::new(),
             candidates: vec!["很好".into(), "很糟".into()],
-            shown: None,
+            shown: Default::default(),
             costs: vec![],
             resegmented: Vec::new(),
             guided_start: None,

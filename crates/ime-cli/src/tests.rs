@@ -177,3 +177,19 @@ fn compiled_bigrams_load_back_through_a_mapped_file() {
     assert_eq!(std::fs::read(&bin).unwrap(), valid);
     std::fs::remove_dir_all(dir).unwrap();
 }
+
+#[test]
+fn schedules_are_reproducible_and_use_one_based_key_numbers() {
+    let answers = |schedule: Schedule| {
+        "su3cl3"
+            .chars()
+            .enumerate()
+            .filter_map(|(i, c)| schedule.answers(i + 1, c).then_some(i + 1))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(answers(Schedule::Every(2)), [2, 4, 6]);
+    assert_eq!(answers(Schedule::Every(5)), [5]);
+    assert_eq!(answers(Schedule::Tone), [3, 6]);
+    assert!(answers(Schedule::Burst).is_empty());
+    assert_eq!(answers(Schedule::Random), [4, 6]);
+}

@@ -72,7 +72,7 @@ pub(super) fn job(c: &[&str]) -> LlmJob {
         right_context: String::new(),
         candidates: c.iter().map(|s| s.to_string()).collect(),
         costs: vec![],
-        shown: None,
+        shown: Default::default(),
         resegmented: Vec::new(),
         guided_start: None,
         splits: vec![],
@@ -1481,12 +1481,12 @@ fn a_review_reports_which_text_won_against_the_decoder_baseline() {
     // needs none to return: both are judged as if seen for the first time.
     let mut j = job(&["指導星期五", "只到星期五"]);
     j.costs = vec![Some(0.0), Some(2.0)];
-    j.shown = Some(1);
+    j.shown = ime_core::llm::ShownCandidate::Ranked(1);
     for (gain, best) in [(2.0, 0), (3.0, 1)] {
         let mut p = fake(&[("只到", gain)], None);
         assert_eq!(p.run(&j).best, Some(best), "{gain}");
         let fresh = LlmJob {
-            shown: None,
+            shown: Default::default(),
             ..j.clone()
         };
         assert_eq!(p.run(&fresh).best, Some(best).filter(|&b| b > 0), "{gain}");
@@ -1498,7 +1498,7 @@ fn a_failed_review_neither_confirms_nor_takes_back_a_correction() {
     let (mut p, seen) = scripted(None, Some("再說"));
     let mut j = job(&["指導你", "只到你"]);
     j.costs = vec![Some(0.0), Some(1.0)];
-    j.shown = Some(1);
+    j.shown = ime_core::llm::ShownCandidate::Ranked(1);
     j.want_prediction = true;
     let result = p.run(&j);
     assert_eq!(result.best, None);
@@ -1517,7 +1517,7 @@ fn a_confirmed_correction_can_still_complete_the_word_on_screen() {
     let (mut p, _) = scripted(Some(vec![0.0, 9.0]), None);
     let mut j = job(&["指導你", "只到你"]);
     j.costs = vec![Some(0.0), Some(1.0)];
-    j.shown = Some(1);
+    j.shown = ime_core::llm::ShownCandidate::Ranked(1);
     j.want_prediction = true;
     j.completion = Some(CompletionHint {
         rest: "們家".into(),
@@ -1595,4 +1595,21 @@ fn a_short_left_context_requires_support_before_and_after_the_edit() {
     assert_eq!(p.local_choice(&j, 1, false, &|| false), None);
     let mut p = fake(&[("甲己丙丁", 3.)], None);
     assert_eq!(p.local_choice(&j, 1, false, &|| false), None);
+}
+
+#[test]
+fn a_failed_review_cannot_predict_from_an_absent_candidate() {
+    let (mut p, seen) = scripted(None, Some("再說"));
+    let mut j = job(&["指導你", "指導妳"]);
+    j.shown = ime_core::llm::ShownCandidate::Missing;
+    j.want_prediction = true;
+    let result = p.run(&j);
+    assert_eq!((result.best, result.ghost), (None, None));
+    assert!(
+        !seen
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|s| s.starts_with("predict:"))
+    );
 }

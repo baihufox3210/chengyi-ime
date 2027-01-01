@@ -512,11 +512,12 @@ impl Engine {
         }
         // The screen never adds a candidate of its own. Someone who types
         // faster than the model would not get it scored.
-        let shown = shown_text.map(|text| {
+        use crate::llm::ShownCandidate;
+        let shown = shown_text.map_or(ShownCandidate::Unreviewed, |text| {
             candidates
                 .iter()
                 .position(|c| *c == text)
-                .unwrap_or(candidates.len())
+                .map_or(ShownCandidate::Missing, ShownCandidate::Ranked)
         });
         s.job_alts = job_alts;
         let pending = s.segments.iter().rev().take_while(|g| g.pending).count();

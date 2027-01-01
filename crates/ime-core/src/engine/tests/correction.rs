@@ -1,4 +1,5 @@
 use super::*;
+use crate::llm::ShownCandidate;
 
 #[test]
 fn tone_key_converts_syllable_and_pending_shows_raw_keys() {
@@ -165,7 +166,7 @@ fn an_earlier_correction_competes_again_once_more_is_typed() {
     assert_eq!(e.composition(CTX), "只到你", "模型回應前維持畫面");
     let job = last_job(&mut e);
     assert_eq!(job.candidates[0], "指導你", "基準是解碼器對目前按鍵的判讀");
-    let shown = job.shown.unwrap();
+    let shown = job.shown.index().unwrap();
     assert_eq!(job.candidates[shown], "只到你");
     assert!(job.cost(shown).unwrap() > 0.0);
 
@@ -188,7 +189,7 @@ fn a_correction_that_holds_up_changes_nothing_on_screen() {
     let mut e = engine_with(LEX_ZHI, EngineConfig::default());
     type_str(&mut e, "532l4");
     let job = last_job(&mut e);
-    assert_eq!(job.shown, None);
+    assert_eq!(job.shown, ShownCandidate::Unreviewed);
     answer(&mut e, &job, "只到");
     type_str(&mut e, "su3");
     let job = last_job(&mut e);
@@ -198,7 +199,10 @@ fn a_correction_that_holds_up_changes_nothing_on_screen() {
 
     // It can still unlock a correction next to it, now as the baseline.
     let job = last_job(&mut e);
-    assert_eq!((job.shown, job.candidates[0].as_str()), (None, "只到你"));
+    assert_eq!(
+        (job.shown, job.candidates[0].as_str()),
+        (ShownCandidate::Unreviewed, "只到你")
+    );
     assert!(!job.want_prediction);
     assert!(answer(&mut e, &job, "只到妳").is_some());
     assert_eq!(e.composition(CTX), "只到妳");
@@ -207,7 +211,7 @@ fn a_correction_that_holds_up_changes_nothing_on_screen() {
     type_str(&mut e, "su3");
     let job = last_job(&mut e);
     assert_eq!(job.candidates[0], "指導你你");
-    assert_eq!(job.candidates[job.shown.unwrap()], "只到妳你");
+    assert_eq!(job.candidates[job.shown.index().unwrap()], "只到妳你");
 }
 
 #[test]
@@ -217,7 +221,10 @@ fn a_correction_the_decoder_now_agrees_with_is_dropped_quietly() {
     pick_auto(&mut e, "只");
     type_str(&mut e, "g4");
     let job = last_job(&mut e);
-    assert_eq!((job.shown, job.candidates[0].as_str()), (Some(0), "只是"));
+    assert_eq!(
+        (job.shown, job.candidates[0].as_str()),
+        (ShownCandidate::Ranked(0), "只是")
+    );
     e.apply_llm(LlmResult {
         best: Some(0),
         ..LlmResult::empty(&job)
@@ -257,4 +264,23 @@ fn the_screen_adds_no_candidate_of_its_own() {
     type_str(&mut e, "su3");
     let job = last_job(&mut e);
     assert_eq!(job.candidates, fresh.candidates);
+    assert_eq!(job.shown, ShownCandidate::Missing);
+    answer(&mut e, &job, &job.candidates[0]);
+    assert_eq!(e.composition(CTX), typed_fast.composition(CTX));
+}
+
+#[test]
+fn retyping_the_same_keys_rejects_the_answer_from_before_backspace() {
+    let mut e = engine_with(LEX_ZHI, EngineConfig::default());
+    type_str(&mut e, "532l4");
+    let old = last_job(&mut e);
+    type_str(&mut e, "s");
+    named(&mut e, NamedKey::Backspace);
+    let current = last_job(&mut e);
+    assert_eq!(current.candidates, old.candidates);
+    let before = e.composition(CTX);
+    assert!(answer(&mut e, &old, &old.candidates[1]).is_none());
+    assert_eq!(e.composition(CTX), before);
+    answer(&mut e, &current, &current.candidates[1]);
+    assert_eq!(e.composition(CTX), current.candidates[1]);
 }
