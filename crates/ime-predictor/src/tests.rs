@@ -1285,3 +1285,50 @@ fn insertion_compares_suffix_support_and_preserves_raw_exports() {
     j.right_context.clear();
     assert_eq!(p.run(&j).best, None);
 }
+
+#[test]
+fn local_scores_follow_the_clause_across_cursor_and_refinement() {
+    let mut p = fake(&[("先定位問題", 5.0)], None);
+    let mut j = job(&["先訂位問題", "先定位問題"]);
+    j.context = "昨天訂位。".into();
+    j.costs = vec![Some(0.0), Some(8.0)];
+    assert_eq!(p.local_choice(&j, 1, false, &|| false), Some(true));
+    j.candidates.swap(0, 1);
+    j.costs.swap(0, 1);
+    assert_eq!(p.local_choice(&j, 1, true, &|| false), Some(false));
+
+    let mut j = job(&["訂位", "定位"]);
+    j.context = "先".into();
+    j.right_context = "問題".into();
+    j.costs = vec![Some(0.0), Some(5.0)];
+    assert_eq!(p.local_choice(&j, 1, false, &|| false), Some(true));
+    assert_eq!(p.local_choice(&j, 1, false, &|| true), None);
+    assert_eq!(j.candidates, ["訂位", "定位"]);
+}
+
+#[test]
+fn local_scores_compare_only_one_han_substitution() {
+    assert_eq!(Predictor::single_edit("修改", "修改"), None);
+    assert_eq!(Predictor::single_edit("改好", "蓋號"), None);
+    assert_eq!(Predictor::single_edit("改好", "改好了"), None);
+    assert_eq!(Predictor::single_edit("cat", "cut"), None);
+    let mut p = fake(&[("在改的同時", 4.0), ("再改一次", 4.0)], None);
+    let mut j = job(&["再改", "在改"]);
+    j.costs = vec![Some(0.0), Some(2.0)];
+    j.context = "你".into();
+    j.right_context = "的同時".into();
+    assert_eq!(p.local_choice(&j, 1, false, &|| false), Some(true));
+    j.right_context = "一次".into();
+    assert_eq!(p.local_choice(&j, 1, false, &|| false), Some(false));
+}
+
+#[test]
+fn common_continuation_needs_support_from_the_left_context() {
+    let mut p = fake(&[("乙丙丁", 3.0), ("前文甲丙丁", 1.5)], None);
+    let mut j = job(&["甲丙丁", "乙丙丁"]);
+    j.costs = vec![Some(0.0), Some(1.0)];
+    j.context = "前文".into();
+    assert_eq!(p.local_choice(&j, 1, false, &|| false), Some(false));
+    j.context = "其他".into();
+    assert_eq!(p.local_choice(&j, 1, false, &|| false), Some(true));
+}

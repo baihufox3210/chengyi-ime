@@ -1359,6 +1359,10 @@ impl LanguageModel for LlamaModel {
         results
     }
 
+    fn local_rescore(&self) -> bool {
+        true
+    }
+
     fn cpu_rerank(&self) -> bool {
         !self.on_gpu
     }

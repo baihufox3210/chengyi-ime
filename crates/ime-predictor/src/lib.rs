@@ -66,6 +66,11 @@ pub trait LanguageModel: Send {
             .collect()
     }
 
+    /// Supports comparing short, independently framed Chinese text spans.
+    fn local_rescore(&self) -> bool {
+        false
+    }
+
     fn cpu_rerank(&self) -> bool {
         false
     }
@@ -760,7 +765,142 @@ impl Predictor {
             }
             return None;
         }
-        self.pick(scoring, job, stale)
+        let pick = self.pick(scoring, job, stale);
+        let defaults = PredictorConfig::default();
+        if !self.model.local_rescore()
+            || self.calibration.is_some()
+            || self.cfg.cost_weight != defaults.cost_weight
+            || self.cfg.switch_bias != defaults.switch_bias
+            || stale()
+        {
+            return pick;
+        }
+        // Limit the second pass to one challenger. Keep the decoder's
+        // existing word checks for any edit that changes multiple characters.
+        let index = match &pick {
+            Some(p) => p.index,
+            None => (1..job.ordinary_len())
+                .find(|&i| Self::single_edit(&job.candidates[0], &job.candidates[i]).is_some())?,
+        };
+        match self.local_choice(job, index, pick.is_some(), stale) {
+            Some(true) => Some(Pick {
+                index,
+                keep: Vec::new(),
+            }),
+            Some(false) => None,
+            None => pick,
+        }
+    }
+
+    fn single_edit(base: &str, alt: &str) -> Option<(usize, char, char)> {
+        if base.len() != alt.len() {
+            return None;
+        }
+        let mut diff = base
+            .char_indices()
+            .zip(alt.chars())
+            .filter(|((_, a), b)| a != b);
+        let ((at, a), b) = diff.next()?;
+        (diff.next().is_none() && [a, b].into_iter().all(|c| matches!(c, '一'..='鿿')))
+            .then_some((at, a, b))
+    }
+
+    // Score a local substitution in its clause, independently of whether the
+    // editor or the active composition supplied the neighbouring characters.
+    fn local_choice(
+        &mut self,
+        job: &LlmJob,
+        index: usize,
+        proposed: bool,
+        stale: &dyn Fn() -> bool,
+    ) -> Option<bool> {
+        let base = job.candidates.first()?;
+        let alt = job.candidates.get(index)?;
+        let (at, a, b) = Self::single_edit(base, alt)?;
+        let gap = job.cost(index)? - job.cost(0)?;
+        let clause = job
+            .context
+            .rsplit(['。', '，', '！', '？', '；', '\n'])
+            .next()?;
+        let reset = clause.len() < job.context.len();
+        // Single-character insertions already get conditional suffix scoring.
+        // Preserve names and spelling preferences inherited from earlier clauses.
+        if base.len() <= a.len_utf8()
+            || !gap.is_finite()
+            || (gap > 4.0 && !reset && job.right_context.is_empty())
+        {
+            return None;
+        }
+        // The order of candidates can reverse during refinement. Check both
+        // spellings for a repeated pair so the second pass sees the same evidence.
+        if reset
+            && clause.is_empty()
+            && ![base, alt].iter().any(|text| {
+                let mut chars = text[at..].chars();
+                chars.nth(1).is_some()
+                    && job
+                        .context
+                        .contains(&text[at..text.len() - chars.as_str().len()])
+            })
+        {
+            return None;
+        }
+        let left = format!("{}{}", clause, &base[..at]);
+        let right = format!("{}{}", &base[at + a.len_utf8()..], job.right_context);
+        if left.is_empty() || right.is_empty() {
+            return None;
+        }
+        let internal = at > 0 && !reset;
+        if internal && !proposed && (left.chars().count() < 2 || right.chars().count() < 3) {
+            return None;
+        }
+        let left = &left[tail_start(&left, 8)..];
+        let right: String = right.chars().take(8).collect();
+        // With a substantive left context, discount the model's preference
+        // for a frequent completion in isolation. Compare both framings in
+        // the same batch so their common normalization cancels.
+        let contrast =
+            at == 0 && !reset && left.chars().nth(1).is_some() && job.right_context.is_empty();
+        let gain = if !contrast && right.chars().count() == 1 {
+            // With only one following character, retain the full left prefix
+            // as conditioning context instead of scoring it as generated text.
+            let texts = [a, b].map(|c| format!("{c}{right}"));
+            let scores = self
+                .model
+                .score_until(&format!("。{left}"), &texts, stale)?;
+            let [x, y] = scores.as_slice() else {
+                return None;
+            };
+            y - x
+        } else {
+            // Average sentence and indented paragraph starts in a single batch.
+            // Neither framing token is ever returned to the application.
+            let mut batch = Vec::with_capacity(if contrast { 8 } else { 4 });
+            for prefix in [left, ""].into_iter().take(if contrast { 2 } else { 1 }) {
+                for indent in ["", "　"] {
+                    for c in [a, b] {
+                        batch.push(format!("{indent}{prefix}{c}{right}"));
+                    }
+                }
+            }
+            let scores = self.model.score_until("。", &batch, stale)?;
+            if scores.len() != batch.len() {
+                return None;
+            }
+            let advantage = |s: &[f32]| ((s[1] - s[0]) + (s[3] - s[2])) * 0.5;
+            let joint = advantage(&scores);
+            if contrast {
+                joint - 0.5 * advantage(&scores[4..]).max(0.0)
+            } else {
+                joint
+            }
+        };
+        let margin = if internal {
+            Self::fused(&self.cfg, job, gain, index)
+        } else {
+            gain - 0.25 - 0.20 * gap.max(0.0)
+        };
+        margin.is_finite().then_some(margin > 0.0)
     }
 
     fn wants_ghost(&self, job: &LlmJob) -> bool {

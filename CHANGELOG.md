@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+## 1.15.12 — 2027-01-01
+
+- Use the existing on-device language model to compare single-character alternatives in the surrounding clause. This helps distinguish 你在改的同時 from 你再改一次 and 定位問題 from 餐廳訂位問題, including when part of the sentence is already in the editor.
+- Keep the same context when a second prediction pass revisits a correction. Added 46 regression cases covering continuous typing, split input and cursor edits.
+
 ## 1.15.11 — 2027-01-01
 
 - Explore up to three dictionary choices at each fork while keeping the original decoder candidates first. The model scores independent branches together and shares their common prefix.
