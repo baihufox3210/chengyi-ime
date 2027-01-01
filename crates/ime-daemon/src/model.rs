@@ -176,7 +176,11 @@ impl ModelCtl {
         };
         s.loading = Some(path.clone());
         drop(s);
+        let start = Instant::now();
         let result = (self.loader)(&path, &self.options);
+        if std::env::var_os("IME_LLM_TIMING").is_some() {
+            log!("model load {:?}", start.elapsed());
+        }
         let save_error = if result.is_ok() {
             pending
                 .as_ref()
@@ -195,7 +199,7 @@ impl ModelCtl {
                     }
                     None => String::new(),
                 };
-                log!("語言模型：{}（{device}）", path.display());
+                log!("語言模型：{}（{device}） {}", path.display(), model.name());
                 s.path = Some(path);
                 s.state = ModelState::Ready;
                 s.device = device;

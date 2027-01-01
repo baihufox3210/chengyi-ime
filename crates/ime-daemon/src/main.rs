@@ -22,9 +22,7 @@ use ime_core::{Dachen, Effect, Engine, EngineConfig, EnglishLexicon, MemLexicon}
 use ime_history::{FileStore, HistoryEvent, PrivacyPolicy, Recorder};
 use ime_platform::mapped::MappedFile;
 use ime_platform::{FileKeyStore, harden_process, paths, transport};
-use ime_predictor::{
-    LanguageModel, NullModel, Predictor, PredictorConfig, PredictorHandle, PredictorWorker,
-};
+use ime_predictor::{NullModel, Predictor, PredictorConfig, PredictorHandle, PredictorWorker};
 use ime_protocol::{
     Action, AdminReply, AdminReq, CtxId, Frame, PluginInfo, ShellMsg, WordInfo, caps, read_frame,
     write_frame,
@@ -641,6 +639,13 @@ fn serve(shared: &Arc<Shared>, stream: transport::Stream) -> io::Result<()> {
                 if key {
                     adaptive::key();
                 }
+                // The model may have finished loading since FocusIn.
+                if key
+                    && !engine.llm_enabled()
+                    && shared.model.as_ref().is_some_and(|m| m.available())
+                {
+                    engine.set_llm(true);
+                }
                 let resp = engine.handle(msg);
                 if key && let Some(idle) = &shared.page_idle {
                     *lock(&idle.last_key) = Some(Instant::now());
@@ -724,8 +729,18 @@ fn run(args: Args) -> io::Result<()> {
         Arc::new(EnglishLexicon::from_list(&english_src).map_err(|e| invalid("英文字表", e))?);
     let mut maps = Vec::new();
     drop(english_src);
+    let timing = std::env::var_os("IME_LLM_TIMING").is_some();
+    let start = Instant::now();
     let (lexicon, sample_lexicon) = load_lexicon(args.lexicon.as_deref(), &mut maps)?;
+    let lexicon_time = start.elapsed();
     let lexicon = with_corpus_bigrams(&mut maps, lexicon, args.bigram.as_deref())?;
+    if timing {
+        log!(
+            "lexicon {:?}, bigram {:?}",
+            lexicon_time,
+            start.elapsed() - lexicon_time
+        );
+    }
     let lexicon = with_corpus_unigrams(lexicon, args.unigram.as_deref())?;
     let plugin_roots = paths::system_data_dirs();
     let plugins_stamp = ime_plugin::Plugins::stamp(&plugin_roots);
@@ -772,12 +787,8 @@ fn run(args: Args) -> io::Result<()> {
     notices.extend(take_first_run_tip(&paths::data_dir()));
 
     let ctl = model_ctl(&args, &settings);
-    let model: Box<dyn LanguageModel> = ctl
-        .as_ref()
-        .and_then(|c| c.load())
-        .unwrap_or_else(|| Box::new(NullModel));
     let cfg = EngineConfig {
-        enable_llm: model.name() != NullModel.name(),
+        enable_llm: false,
         costs: Costs {
             typo_fix: settings.typo_fixing,
             ..Costs::default()
@@ -788,7 +799,7 @@ fn run(args: Args) -> io::Result<()> {
         record_history: settings.history,
         ..EngineConfig::default()
     };
-    log!("詞庫 {} 筆，語言模型：{}", base.len(), model.name());
+    log!("詞庫 {} 筆", base.len());
 
     let mut engine = Engine::new(Box::new(Dachen), Arc::new(base.clone()), english, cfg);
     engine.set_plugin_phrases(PhraseBook::new(&plugins.sentences));
@@ -797,7 +808,7 @@ fn run(args: Args) -> io::Result<()> {
     let plugin_catalog = Mutex::new(plugin_catalog(plugins.loaded));
     let idle = Duration::from_secs(settings.llm_idle);
     let predictor = Predictor::new(
-        model,
+        Box::new(NullModel),
         PredictorConfig {
             ghost_max_chars: settings.ghost_chars,
             ..PredictorConfig::default()
@@ -865,6 +876,11 @@ fn run(args: Args) -> io::Result<()> {
 
     let endpoint = args.endpoint.unwrap_or_else(paths::ipc_endpoint);
     let (listener, _instance_lock) = transport::bind_exclusive(&endpoint)?;
+    // Bind before loading GGUF so a second process never loads a duplicate
+    // model and the first keystrokes can use the dictionary immediately.
+    if shared.model.is_some() {
+        shared.predictor.reload();
+    }
     log!("監聽 {endpoint}");
     let active = Arc::new(AtomicUsize::new(0));
     for conn in listener.incoming() {

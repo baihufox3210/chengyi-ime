@@ -44,26 +44,31 @@ def run(binary, args, keys):
             cmd.extend(["--llm-threads", str(args.threads)])
         if args.no_llm:
             cmd.append("--no-llm")
+        started = time.monotonic_ns()
         daemon = subprocess.Popen(cmd, env=env)
         try:
-            for _ in range(500):
+            for _ in range(5000):
                 if Path(endpoint).exists():
                     break
                 if daemon.poll() is not None:
                     raise RuntimeError("Daemon exited before binding")
-                time.sleep(0.01)
+                time.sleep(0.001)
             else:
                 raise TimeoutError("Daemon startup timed out")
-            time.sleep(0.35)
+            bound_ms = (time.monotonic_ns() - started) / 1e6
 
-            def drive(raw):
+            def drive(raw, pause=args.pause_ms):
                 output = subprocess.check_output(
-                    ["target/release/examples/memory_input", endpoint, str(args.pause_ms)],
+                    ["target/release/examples/memory_input", endpoint, str(pause)],
                     env=env, input=raw, timeout=60,
                 )
                 return list(map(int, output.splitlines()))
 
-            result = dict(binary=binary, ready=memory(daemon.pid), keys_us=drive(keys))
+            first = drive(b"s\n", 0)[0]
+            first_ms = (time.monotonic_ns() - started) / 1e6
+            time.sleep(0.35)
+            result = dict(binary=binary, bound_ms=bound_ms, first_us=first, first_probe_ms=first_ms,
+                          ready=memory(daemon.pid), keys_us=drive(keys))
             time.sleep(0.25)
             result["active"] = memory(daemon.pid)
             # Process CPU time includes startup and background work through
@@ -75,9 +80,15 @@ def run(binary, args, keys):
             for _ in range(args.wakes):
                 time.sleep((args.idle or 2) + 0.4)
                 idle = memory(daemon.pid)
+                stat = (Path("/proc") / str(daemon.pid) / "stat").read_text()
+                now = sum(map(int, stat.rsplit(")", 1)[1].split()[11:13]))
+                idle_cpu = (now - ticks) / os.sysconf("SC_CLK_TCK")
                 times = drive(b"ji394su3\n")
                 time.sleep(0.45)
-                result["wakes"].append(dict(idle=idle, keys_us=times, wake=memory(daemon.pid)))
+                result["wakes"].append(dict(idle=idle, idle_cpu_seconds=idle_cpu,
+                                            keys_us=times, wake=memory(daemon.pid)))
+                stat = (Path("/proc") / str(daemon.pid) / "stat").read_text()
+                ticks = sum(map(int, stat.rsplit(")", 1)[1].split()[11:13]))
             print(json.dumps(result), flush=True)
         finally:
             daemon.terminate()
