@@ -24,7 +24,8 @@ pub struct LlmJob {
     pub candidates: Vec<String>,
     /// Set when corrections made for shorter input are up for review. The
     /// baseline is then the decoder's own reading of the current keys, and
-    /// this is the index of the composition on screen.
+    /// this is the index of the composition on screen, or `candidates.len()`
+    /// when the current keys no longer offer it.
     pub shown: Option<usize>,
     pub costs: Vec<Option<f32>>,
     /// Indices whose dictionary word boundaries differ from candidate zero.

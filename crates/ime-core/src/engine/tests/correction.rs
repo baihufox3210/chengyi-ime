@@ -237,3 +237,24 @@ fn an_unanswered_review_keeps_the_correction() {
     assert!(e.apply_llm(LlmResult::empty(&job)).is_none());
     assert_eq!(e.composition(CTX), "只到你");
 }
+
+#[test]
+fn the_screen_adds_no_candidate_of_its_own() {
+    // With room for one alternative, the correction on screen may miss out.
+    let cfg = EngineConfig {
+        max_llm_candidates: 2,
+        ..EngineConfig::default()
+    };
+    let mut typed_fast = engine_with(LEX_ZHI, cfg.clone());
+    type_str(&mut typed_fast, "532l4su3");
+    let fresh = last_job(&mut typed_fast);
+
+    let mut e = engine_with(LEX_ZHI, cfg);
+    type_str(&mut e, "532l4");
+    let job = last_job(&mut e);
+    let other = job.candidates[1].clone();
+    answer(&mut e, &job, &other);
+    type_str(&mut e, "su3");
+    let job = last_job(&mut e);
+    assert_eq!(job.candidates, fresh.candidates);
+}

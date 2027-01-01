@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Get the same text whether you type faster or slower than the language model. A mix of earlier automatic corrections left on screen could be chosen again, although fast typing never offered it.
+
 ## 1.16.3 — 2027-01-01
 
 - Stop adding a space at the end of converted text. Some programs report letters after the cursor that are not on screen, which left a stray space after Chinese sentences. Spaces between Chinese and English inside the text are unchanged. When inserting Chinese right before existing English, type the space yourself.

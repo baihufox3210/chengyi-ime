@@ -292,7 +292,7 @@ impl Engine {
 
     /// An earlier correction was judged without the keys typed since. Take
     /// it back so the decoder reads the current input with every boundary
-    /// open, and return what is on screen to compete on equal terms. Later
+    /// open, and return what is on screen for the result to replace. Later
     /// refinement rounds build on the corrections from the same keys.
     fn set_aside_corrections(
         s: &mut CtxState,
@@ -429,33 +429,15 @@ impl Engine {
             } else {
                 Vec::new()
             };
-            let mut edits = window_edits(s, lex, &candidates[0], &parts, &walked, stale)?;
-            // What is on screen always gets scored, even past the limits
-            // below or when it combines corrections from several windows.
-            let mut kept = None;
-            if let (Some(segs), Some(text)) = (shown, &shown_text)
-                && *text != candidates[0]
-            {
-                match edits.iter().position(|e| e.text == *text) {
-                    Some(i) if joint && i + 1 < max => {}
-                    Some(i) => {
-                        kept = Some(WindowEdit {
-                            extra: false,
-                            ..edits.remove(i)
-                        })
-                    }
-                    None => kept = Some(whole_edit(s, lex, segs, text)),
-                }
-            }
-            let pinned = kept.is_some();
-            for (i, e) in kept.into_iter().chain(edits).enumerate() {
+            let edits = window_edits(s, lex, &candidates[0], &parts, &walked, stale)?;
+            for e in edits {
                 if candidates.len() >= max {
                     break;
                 }
                 if stale() {
                     return None;
                 }
-                if !joint && !(pinned && i == 0) {
+                if !joint {
                     let shared = e
                         .text
                         .chars()
@@ -528,7 +510,14 @@ impl Engine {
                 }
             }
         }
-        let shown = shown_text.map(|text| candidates.iter().position(|c| *c == text).unwrap_or(0));
+        // The screen never adds a candidate of its own. Someone who types
+        // faster than the model would not get it scored.
+        let shown = shown_text.map(|text| {
+            candidates
+                .iter()
+                .position(|c| *c == text)
+                .unwrap_or(candidates.len())
+        });
         s.job_alts = job_alts;
         let pending = s.segments.iter().rev().take_while(|g| g.pending).count();
         let typing = parts[parts.len() - pending..].concat();
