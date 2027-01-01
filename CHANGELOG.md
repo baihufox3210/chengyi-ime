@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+## 1.16.5 — 2027-01-02
+
+- Write 開新分支 instead of 開心分支, and 也要加, 加了嗎 and 道個歉 instead of 也要家, 家了嗎 and 到個歉.
+- Choose 在 or 再 after 沒, 沒有 and 有沒有 by whether the action is ongoing rather than from a list of verbs, so 我沒在追劇 takes 在 and 他沒再出現 takes 再.
+
 ## 1.16.4 — 2027-01-01
 
 - Read 在 as "in the middle of" after 沒, 沒有 and 有沒有, so 沒在用 and 有沒有在聽 no longer become 沒再用 and 有沒有再聽. With a count or experience, such as 沒再用過, it stays 再.
