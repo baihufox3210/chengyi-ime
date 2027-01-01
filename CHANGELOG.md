@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 1.15.10 — 2027-01-01
+
 - Start accepting input while the language model loads. The manager retries each connection separately and can copy a diagnostic summary without input text.
 - Verify Windows keyboard registration and service readiness during setup. Reuse a verified installer after a cancelled update. Ignore stale candidate clicks.
 - Add Arch session repair with `./install.sh --repair`, detect outdated Classic UI and recheck pending reloads.
