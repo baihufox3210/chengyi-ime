@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+## 1.16.4 — 2027-01-01
+
+- Read 在 as "in the middle of" after 沒, 沒有 and 有沒有, so 沒在用 and 有沒有在聽 no longer become 沒再用 and 有沒有再聽. With a count or experience, such as 沒再用過, it stays 再.
+- Write 幫我做一下 instead of 幫我坐一下, and 請坐一下 instead of 請做一下.
+
 ## 1.16.3 — 2027-01-01
 
 - Stop adding a space at the end of converted text. Some programs report letters after the cursor that are not on screen, which left a stray space after Chinese sentences. Spaces between Chinese and English inside the text are unchanged. When inserting Chinese right before existing English, type the space yourself.
