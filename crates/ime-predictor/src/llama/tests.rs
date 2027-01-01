@@ -435,6 +435,7 @@ fn real_model_changes_english_word_choice_only_with_confidence() {
             right_context: String::new(),
             candidates: strings(cands),
             costs: vec![],
+            shown: None,
             guided_start: None,
             splits: vec![],
             want_prediction: false,

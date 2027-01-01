@@ -49,6 +49,9 @@ const USAGE: &str = "\
   ime-cli eval [--llm] <cases.tsv>
                                  跑評估集（按鍵<TAB>期望文字[<TAB>前文[<TAB>可接受的其他寫法…]]），有失敗案例時結束碼為 1；
                                  --llm 透過完整輸入引擎與語言模型轉換（需 llama 功能）
+  ime-cli eval --llm --paced [--right] <cases.tsv>
+                                 每按一鍵就等模型算完再按下一鍵，模擬打字比模型慢的情況；
+                                 結果應與只在最後評分的 --llm 一致
   ime-cli eval [--llm] --candidates <cases.tsv>
                                  統計解碼錯的句子有幾句可由首輪語言模型候選修正
   ime-cli jobs [--llm | --gate]   從 stdin 讀按鍵<TAB>前文，逐句輸出首輪候選 JSON；
@@ -356,6 +359,13 @@ impl Typist {
     }
 
     fn convert(&mut self, keys: &str, context: &str, right: &str) -> String {
+        self.type_out(keys, context, right, false)
+    }
+
+    /// With `paced`, the model finishes after every key, as it does for
+    /// someone typing slower than it answers. Otherwise it only sees the
+    /// completed input.
+    fn type_out(&mut self, keys: &str, context: &str, right: &str, paced: bool) -> String {
         self.ctx += 1;
         let ctx = self.ctx;
         self.engine.handle(ShellMsg::FocusIn {
@@ -377,32 +387,38 @@ impl Typist {
                 key: KeyEvent::char(c),
             });
             done.push_str(&committed(&r.actions));
-        }
-        let job = self.effects().into_iter().rev().find_map(|f| match f {
-            Effect::Llm(job) if job.ctx == ctx => Some(job),
-            _ => None,
-        });
-        #[cfg(feature = "llama")]
-        if let Some(mut job) = job {
-            while let Some(p) = self.predictor.as_mut() {
-                if let Some(acts) = self.engine.apply_llm(p.run(&job)) {
-                    done.push_str(&committed(&acts));
-                }
-                let next = self.effects().into_iter().rev().find_map(|f| match f {
-                    Effect::Llm(j) if j.ctx == ctx => Some(j),
-                    _ => None,
-                });
-                match next {
-                    Some(j) => job = j,
-                    None => break,
-                }
+            if paced {
+                self.settle(&mut done);
             }
         }
-        #[cfg(not(feature = "llama"))]
-        drop(job);
+        self.settle(&mut done);
         let out = done + &self.engine.composition(ctx);
         self.engine.handle(ShellMsg::Destroy { ctx });
         out
+    }
+
+    /// Runs the pending prediction and every follow-up it asks for.
+    fn settle(&mut self, done: &mut String) {
+        while let Some(result) = self.answer() {
+            if let Some(actions) = self.engine.apply_llm(result) {
+                done.push_str(&committed(&actions));
+            }
+        }
+    }
+
+    fn answer(&mut self) -> Option<ime_core::llm::LlmResult> {
+        let ctx = self.ctx;
+        let job = self.effects().into_iter().rev().find_map(|f| match f {
+            Effect::Llm(job) if job.ctx == ctx => Some(job),
+            _ => None,
+        })?;
+        #[cfg(feature = "llama")]
+        return Some(self.predictor.as_mut()?.run(&job));
+        #[cfg(not(feature = "llama"))]
+        {
+            drop(job);
+            None
+        }
     }
 }
 
@@ -537,13 +553,23 @@ fn run() -> CliResult<ExitCode> {
             [flag, right, path] if flag == "--llm" && right == "--right" => {
                 eval(&Ime::load()?, path, EvalMode::ModelRight)
             }
+            [flag, paced, path] if flag == "--llm" && paced == "--paced" => {
+                eval(&Ime::load()?, path, EvalMode::ModelPaced)
+            }
+            [flag, paced, right, path]
+                if flag == "--llm" && paced == "--paced" && right == "--right" =>
+            {
+                eval(&Ime::load()?, path, EvalMode::ModelPacedRight)
+            }
             [path] => eval(&Ime::load()?, path, EvalMode::Decoder),
             [flag, path] if flag == "--right" => eval(&Ime::load()?, path, EvalMode::DecoderRight),
             [flag, path] if flag == "--llm" => eval(&Ime::load()?, path, EvalMode::Model),
             [flag, path] if flag == "--candidates" => {
                 eval(&Ime::load()?, path, EvalMode::Candidates)
             }
-            _ => Err("用法：ime-cli eval [--llm] [--right | --candidates] <cases.tsv>".into()),
+            _ => Err(
+                "用法：ime-cli eval [--llm [--paced]] [--right | --candidates] <cases.tsv>".into(),
+            ),
         },
         "replay" => {
             let known = ["--llm", "--show", "--first", "--out"];

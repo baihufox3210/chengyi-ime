@@ -623,12 +623,10 @@ impl Engine {
                 if let Some(reading) = s.last_reading.take() {
                     self.take_back_reading(ctx, reading);
                 } else if let Some(edit) = s.last_auto.take() {
-                    let from: String = edit
-                        .added
-                        .iter()
-                        .filter_map(|r| s.overrides.remove(&(r.start, r.end)))
-                        .map(|o| o.text)
-                        .collect();
+                    let from: String = edit.added.iter().map(|(_, t)| t.as_str()).collect();
+                    for (r, _) in &edit.added {
+                        s.clear_overlapping(r, true);
+                    }
                     let to: String = edit.original.iter().map(|(_, t)| t.as_str()).collect();
                     for (r, text) in edit.original {
                         s.overrides.insert(

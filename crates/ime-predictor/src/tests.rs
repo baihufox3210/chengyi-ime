@@ -72,6 +72,7 @@ pub(super) fn job(c: &[&str]) -> LlmJob {
         right_context: String::new(),
         candidates: c.iter().map(|s| s.to_string()).collect(),
         costs: vec![],
+        shown: None,
         guided_start: None,
         splits: vec![],
         want_prediction: false,
@@ -1332,4 +1333,57 @@ fn common_continuation_needs_support_from_the_left_context() {
     assert_eq!(p.local_choice(&j, 1, false, &|| false), Some(false));
     j.context = "其他".into();
     assert_eq!(p.local_choice(&j, 1, false, &|| false), Some(true));
+}
+
+#[test]
+fn a_review_reports_which_text_won_against_the_decoder_baseline() {
+    // The correction needs no extra margin over itself, and the baseline
+    // needs none to return: both are judged as if seen for the first time.
+    let mut j = job(&["指導星期五", "只到星期五"]);
+    j.costs = vec![Some(0.0), Some(2.0)];
+    j.shown = Some(1);
+    for (gain, best) in [(2.0, 0), (3.0, 1)] {
+        let mut p = fake(&[("只到", gain)], None);
+        assert_eq!(p.run(&j).best, Some(best), "{gain}");
+        let fresh = LlmJob {
+            shown: None,
+            ..j.clone()
+        };
+        assert_eq!(p.run(&fresh).best, Some(best).filter(|&b| b > 0), "{gain}");
+    }
+}
+
+#[test]
+fn a_failed_review_neither_confirms_nor_takes_back_a_correction() {
+    let (mut p, seen) = scripted(None, Some("再說"));
+    let mut j = job(&["指導你", "只到你"]);
+    j.costs = vec![Some(0.0), Some(1.0)];
+    j.shown = Some(1);
+    j.want_prediction = true;
+    let result = p.run(&j);
+    assert_eq!(result.best, None);
+    assert_eq!(result.ghost.as_deref(), Some("再說"));
+    let seen = seen.lock().unwrap();
+    assert_eq!(
+        seen.last().unwrap(),
+        "breaks:再說",
+        "續寫要接在畫面上的文字後面"
+    );
+    assert!(seen.contains(&"predict:只到你".to_string()), "{seen:?}");
+}
+
+#[test]
+fn a_confirmed_correction_can_still_complete_the_word_on_screen() {
+    let (mut p, _) = scripted(Some(vec![0.0, 9.0]), None);
+    let mut j = job(&["指導你", "只到你"]);
+    j.costs = vec![Some(0.0), Some(1.0)];
+    j.shown = Some(1);
+    j.want_prediction = true;
+    j.completion = Some(CompletionHint {
+        rest: "們家".into(),
+        conf: 0.9,
+    });
+    let result = p.run(&j);
+    assert_eq!(result.best, Some(1));
+    assert_eq!(result.ghost.as_deref(), Some("們家"));
 }

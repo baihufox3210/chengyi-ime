@@ -79,6 +79,15 @@ cargo build --release -p ime-client-ffi --example latency
 target/release/examples/latency "$endpoint" 1 --tsv 40 < eval/homophones.tsv
 ```
 
+### Testing corrections while typing
+
+`eval --llm` scores the finished input once. A person usually types slower than the model answers, so corrections land on unfinished input and later keys build on them. Add `--paced` to let the model finish after every key. Both modes should give the same text, and a row that passes only without `--paced` means that an early correction got in the way. `eval/paced.tsv` guards this and runs while packaging. The other suites accept the flag too, at several times the cost.
+
+```sh
+"$cli" eval --llm --paced eval/paced.tsv
+"$cli" eval --llm --paced --right eval/lm/cursor-pairs.tsv
+```
+
 ### Testing homophones across a composition boundary
 
 Use the packaged dictionary, English list, bigrams and unigram overrides from `dist/arch/PKGBUILD` with the four environment variables above. The following commands use the decoder with the model disabled.
@@ -152,6 +161,14 @@ ime-cli eval --candidates cases.tsv
 ime-cli eval --llm --candidates cases.tsv
 ime-cli eval --llm cases.tsv
 ```
+
+### Reviewing corrections
+
+Automatic corrections are tentative until the text is committed. They stay on screen while the next syllable is typed, and the decoder keeps their characters but may choose other word boundaries around them. A much cheaper longer word still replaces them, as 重新 replaces 崇 plus 新.
+
+The first job for new input sets the tentative corrections aside. Candidate zero is then the decoder's reading of all current keys, as if the sentence had been typed at once, and `LlmJob::shown` is the index of the composition on screen. That composition is always scored, even when it combines corrections from several windows, and its cost is the full path difference from the baseline. Scoring treats it like any other candidate. The winner replaces the whole set of tentative corrections, and candidate zero takes them all back. Without a score, the screen stays as it is.
+
+Refinement rounds for the same keys build on the corrections from the previous round. A confirmed correction also gets one, without predicting the continuation again. Manual choices and corrections undone with Backspace are never set aside.
 
 ### Token search
 

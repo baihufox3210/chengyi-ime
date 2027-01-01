@@ -32,6 +32,7 @@ pub struct LlmPreparation {
 pub struct PreparedLlm {
     job: LlmJob,
     alts: Vec<Option<Vec<WordEdit>>>,
+    base: Option<Vec<Segment>>,
     reading: Option<(Range<usize>, String, String)>,
     current: Weak<()>,
 }
@@ -76,11 +77,20 @@ impl LlmPreparation {
         if stale() {
             return None;
         }
+        // Completions extend the text on screen, so look them up first.
+        let completion = self
+            .completion
+            .filter(|_| self.request.prediction)
+            .and_then(|min| Engine::word_completion(&self.state, &*self.lex, min));
         let recent = Arc::clone(&self.state.recent);
         let lex = recent.over_with_pronoun(&*self.lex, self.state.pronoun_hint);
+        let shown = (self.max_candidates > 1)
+            .then(|| Engine::set_aside_corrections(&mut self.state, &lex, &self.en))
+            .flatten();
         let mut job = Engine::make_job(
             self.request.ctx,
             &mut self.state,
+            shown.as_deref(),
             &lex,
             &self.en,
             self.max_candidates,
@@ -88,10 +98,8 @@ impl LlmPreparation {
             &stale,
         )?;
         job.want_prediction = self.request.prediction && job.want_prediction;
-        if job.want_prediction
-            && let Some(min) = self.completion
-        {
-            job.completion = Engine::word_completion(&self.state, &*self.lex, min);
+        if job.want_prediction {
+            job.completion = completion;
         }
         if stale() {
             return None;
@@ -99,6 +107,7 @@ impl LlmPreparation {
         Some(PreparedLlm {
             job,
             alts: self.state.job_alts,
+            base: shown.map(|_| self.state.segments),
             reading: self.state.job_reading,
             current: self.current,
         })
@@ -204,6 +213,7 @@ impl Engine {
                 segments: s.segments.clone(),
                 agreements: s.agreements.clone(),
                 generation: s.generation,
+                refined: s.refined,
                 context: s.context.clone(),
                 pronoun_hint: s.pronoun_hint,
                 recent: Arc::clone(&s.recent),
@@ -225,6 +235,7 @@ impl Engine {
             return None;
         }
         s.job_alts = prepared.alts;
+        s.job_base = prepared.base;
         s.job_reading = prepared.reading;
         Some(prepared.job)
     }
@@ -279,9 +290,29 @@ impl Engine {
             })
     }
 
-    fn word_diffs<'a>(s: &CtxState, alts: &'a [WordEdit]) -> Vec<&'a WordEdit> {
+    /// An earlier correction was judged without the keys typed since. Take
+    /// it back so the decoder reads the current input with every boundary
+    /// open, and return what is on screen to compete on equal terms. Later
+    /// refinement rounds build on the corrections from the same keys.
+    fn set_aside_corrections(
+        s: &mut CtxState,
+        lex: &dyn Lexicon,
+        en: &EnglishLexicon,
+    ) -> Option<Vec<Segment>> {
+        if s.refined > 0 || !s.overrides.values().any(Override::is_tentative) {
+            return None;
+        }
+        s.overrides.retain(|_, o| !o.is_tentative());
+        let shown = std::mem::take(&mut s.segments);
+        let spans = std::mem::take(&mut s.spans);
+        Self::resegment(s, &spans, lex, en);
+        s.spans = spans;
+        Some(shown)
+    }
+
+    fn word_diffs<'a>(s: &CtxState, base: &[Segment], alts: &'a [WordEdit]) -> Vec<&'a WordEdit> {
         alts.iter()
-            .filter(|(r, t)| !s.segments.iter().any(|g| g.raw == *r && g.text == *t))
+            .filter(|(r, t)| !base.iter().any(|g| g.raw == *r && g.text == *t))
             .filter(|(r, _)| {
                 !s.overrides
                     .iter()
@@ -290,12 +321,12 @@ impl Engine {
             .collect()
     }
 
-    fn diff_units(s: &CtxState, diffs: &[&WordEdit]) -> (Vec<usize>, usize) {
+    fn diff_units(base: &[Segment], diffs: &[&WordEdit]) -> (Vec<usize>, usize) {
         // A decoder path and the displayed segments are both ordered and disjoint
         // within each list. Adjacent edits are linked iff one segment spans both.
         debug_assert!(diffs.windows(2).all(|w| w[0].0.end <= w[1].0.start));
         let mut units = Vec::with_capacity(diffs.len());
-        let mut segments = s.segments.as_slice();
+        let mut segments = base;
         let mut prev_end = 0;
         let mut count = 0;
         for (range, _) in diffs {
@@ -358,7 +389,7 @@ impl Engine {
         if diffs.len() < 2 {
             return Vec::new();
         }
-        let (units, count) = Self::diff_units(s, diffs);
+        let (units, count) = Self::diff_units(&s.segments, diffs);
         if count < 2 || Self::apply_diffs(s, parts, diffs, &units, None) != full {
             return Vec::new();
         }
@@ -367,9 +398,11 @@ impl Engine {
             .collect()
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn make_job(
         ctx: CtxId,
         s: &mut CtxState,
+        shown: Option<&[Segment]>,
         lex: &dyn Lexicon,
         en: &EnglishLexicon,
         max: usize,
@@ -382,6 +415,7 @@ impl Engine {
         let mut job_alts = vec![None];
         let mut splits = vec![Vec::new()];
         let mut guided_start = None;
+        let shown_text = shown.map(|segs| segs.iter().map(|g| s.seg_text(g)).collect::<String>());
         if max > 1 {
             costs[0] = Some(0.0);
             // Joint search budgets live token paths, not the sum of all
@@ -394,14 +428,33 @@ impl Engine {
             } else {
                 Vec::new()
             };
-            for e in window_edits(s, lex, &candidates[0], &parts, &walked, stale)? {
+            let mut edits = window_edits(s, lex, &candidates[0], &parts, &walked, stale)?;
+            // What is on screen always gets scored, even past the limits
+            // below or when it combines corrections from several windows.
+            let mut kept = None;
+            if let (Some(segs), Some(text)) = (shown, &shown_text)
+                && *text != candidates[0]
+            {
+                match edits.iter().position(|e| e.text == *text) {
+                    Some(i) if joint && i + 1 < max => {}
+                    Some(i) => {
+                        kept = Some(WindowEdit {
+                            extra: false,
+                            ..edits.remove(i)
+                        })
+                    }
+                    None => kept = Some(whole_edit(s, lex, segs, text)),
+                }
+            }
+            let pinned = kept.is_some();
+            for (i, e) in kept.into_iter().chain(edits).enumerate() {
                 if candidates.len() >= max {
                     break;
                 }
                 if stale() {
                     return None;
                 }
-                if !joint {
+                if !joint && !(pinned && i == 0) {
                     let shared = e
                         .text
                         .chars()
@@ -420,11 +473,11 @@ impl Engine {
                 splits.push(Self::split_variants(
                     s,
                     &parts,
-                    &Self::word_diffs(s, &e.alts),
+                    &Self::word_diffs(s, &s.segments, &e.alts),
                     &e.text,
                 ));
                 candidates.push(e.text);
-                costs.push(Some(e.delta));
+                costs.push(Some(e.delta).filter(|d| d.is_finite()));
                 job_alts.push(Some(e.alts));
             }
             let mut added = 0;
@@ -466,6 +519,7 @@ impl Engine {
                 }
             }
         }
+        let shown = shown_text.map(|text| candidates.iter().position(|c| *c == text).unwrap_or(0));
         s.job_alts = job_alts;
         let pending = s.segments.iter().rev().take_while(|g| g.pending).count();
         let typing = parts[parts.len() - pending..].concat();
@@ -495,6 +549,7 @@ impl Engine {
                 String::new()
             },
             candidates,
+            shown,
             costs,
             guided_start: guided_start.and_then(std::num::NonZeroUsize::new),
             splits,
@@ -548,10 +603,15 @@ impl Engine {
         Some((s.segments[i].raw.clone(), chinese, text(&segs), (zh, name)))
     }
 
-    fn selected_edits(s: &CtxState, chosen: &[WordEdit], keep: &[bool]) -> Vec<WordEdit> {
-        let diffs = Self::word_diffs(s, chosen);
+    fn selected_edits(
+        s: &CtxState,
+        base: &[Segment],
+        chosen: &[WordEdit],
+        keep: &[bool],
+    ) -> Vec<WordEdit> {
+        let diffs = Self::word_diffs(s, base, chosen);
         if !keep.is_empty() {
-            let (units, count) = Self::diff_units(s, &diffs);
+            let (units, count) = Self::diff_units(base, &diffs);
             if keep.len() == count {
                 return diffs
                     .into_iter()
@@ -596,22 +656,23 @@ impl Engine {
             return self.apply_reading(res.ctx);
         }
         let s = self.ctxs.get_mut(&res.ctx)?;
-        let mut changed = false;
-        let mut edited = false;
+        let (mut changed, mut edited, mut visible, mut corrected) = (false, false, false, false);
+        let reviewed = res.best.and_then(|_| s.job_base.take());
         if let Some(chosen) = res
             .best
-            .filter(|&b| b > 0)
-            .and_then(|b| s.job_alts.get(b)?.as_deref())
+            .filter(|&b| b > 0 || reviewed.is_some())
+            .and_then(|b| s.job_alts.get(b))
         {
-            let diffs = Self::selected_edits(s, chosen, &res.keep);
-            let original: Vec<(Range<usize>, String)> = s
-                .segments
-                .iter()
-                .filter(|g| diffs.iter().any(|(r, _)| overlaps(&g.raw, r)))
-                .map(|g| (g.raw.clone(), g.text.clone()))
-                .collect();
-            if !self.reverted.is_empty() {
-                let before: String = original.iter().map(|(_, t)| t.as_str()).collect();
+            let base = reviewed.as_deref().unwrap_or(&s.segments);
+            let chosen = chosen.as_deref().unwrap_or_default();
+            let diffs = Self::selected_edits(s, base, chosen, &res.keep);
+            let replaced = |g: &&Segment| diffs.iter().any(|(r, _)| overlaps(&g.raw, r));
+            if !self.reverted.is_empty() && !diffs.is_empty() {
+                let before: String = base
+                    .iter()
+                    .filter(replaced)
+                    .map(|g| g.text.as_str())
+                    .collect();
                 let after: String = diffs.iter().map(|(_, t)| t.as_str()).collect();
                 if self
                     .reverted
@@ -623,39 +684,75 @@ impl Engine {
                     return None;
                 }
             }
-            if !diffs.is_empty() {
-                let mut added = Vec::with_capacity(diffs.len());
-                for (r, text) in diffs {
-                    s.clear_overlapping(&r, true);
-                    s.overrides.insert(
-                        (r.start, r.end),
-                        Override {
-                            text,
-                            locked: false,
-                            auto: true,
-                        },
-                    );
-                    added.push(r);
-                }
-                let mut edit = AutoEdit { added, original };
+            // Undo restores the text on screen, which an earlier correction
+            // may have changed from the baseline.
+            let mut target: Vec<WordEdit> = base
+                .iter()
+                .filter(|g| !replaced(g))
+                .map(|g| (g.raw.clone(), g.text.clone()))
+                .chain(diffs.iter().cloned())
+                .collect();
+            target.sort_by_key(|(r, _)| r.start);
+            let original: Vec<WordEdit> = s
+                .segments
+                .iter()
+                .map(|g| (g.raw.clone(), g.text.clone()))
+                .filter(|g| !target.contains(g))
+                .collect();
+            target.retain(|(r, t)| !s.segments.iter().any(|g| g.raw == *r && g.text == *t));
+            edited = !target.is_empty();
+            corrected = !diffs.is_empty();
+            let joined = |words: &[WordEdit]| -> String {
+                words.iter().map(|(_, text)| text.as_str()).collect()
+            };
+            visible = joined(&original) != joined(&target);
+            if reviewed.is_some() {
+                s.overrides.retain(|_, o| !o.is_tentative());
+                s.job_alts.clear();
+            }
+            for (r, text) in diffs {
+                s.clear_overlapping(&r, true);
+                s.overrides.insert(
+                    (r.start, r.end),
+                    Override {
+                        text,
+                        locked: false,
+                        auto: true,
+                    },
+                );
+            }
+            if visible {
+                let mut edit = AutoEdit {
+                    added: target,
+                    original,
+                };
                 if s.refined > 0
                     && let Some(prev) = s.last_auto.take()
                 {
                     edit.original
-                        .retain(|(r, _)| !prev.added.iter().any(|a| overlaps(a, r)));
+                        .retain(|(r, _)| !prev.added.iter().any(|(a, _)| overlaps(a, r)));
                     edit.original.extend(prev.original);
                     edit.original.sort_by_key(|(r, _)| r.start);
-                    edit.added.extend(prev.added);
-                    edit.added.sort_by_key(|r| r.start);
-                    edit.added.dedup();
+                    let replaced =
+                        |r: &Range<usize>| edit.added.iter().any(|(a, _)| overlaps(a, r));
+                    let earlier: Vec<_> = prev
+                        .added
+                        .into_iter()
+                        .filter(|(r, _)| !replaced(r))
+                        .collect();
+                    edit.added.extend(earlier);
+                    edit.added.sort_by_key(|(r, _)| r.start);
                 }
                 s.last_auto = Some(edit);
                 changed = true;
-                edited = true;
             }
         }
-        if edited {
+        if edited || reviewed.is_some() {
+            let before = std::mem::take(&mut s.segments);
             Self::recompute(s, &*self.keymap, &*self.lex, &self.en, &self.cfg.costs);
+            changed |= before != s.segments;
+        }
+        if visible {
             s.ghost = if self.cfg.ghost_chars > 0 && Self::wants_prediction(s) {
                 Self::phrase_prediction(
                     s,
@@ -691,21 +788,20 @@ impl Engine {
                 changed = true;
             }
         }
-        if !changed {
-            return None;
-        }
-        if edited && s.refined < REFINE_ROUNDS {
+        // A correction that held up can still unlock another one nearby. The
+        // running job already predicts what follows text that did not change.
+        if corrected && s.refined < REFINE_ROUNDS {
             s.job_alts.clear();
             s.refined += 1;
             self.effects.push(Effect::PrepareLlm(LlmRequest {
                 ctx: res.ctx,
                 generation: s.generation,
-                prediction: !s.local_ghost,
+                prediction: visible && !s.local_ghost,
                 completion: false,
                 completed_right: false,
             }));
         }
-        Some(self.render(res.ctx))
+        changed.then(|| self.render(res.ctx))
     }
 }
 
@@ -736,7 +832,7 @@ mod tests {
             (6..8, "D".into()),
         ];
         let diffs = edits.each_ref();
-        let (units, count) = Engine::diff_units(&state, &diffs);
+        let (units, count) = Engine::diff_units(&state.segments, &diffs);
         assert_eq!(count, 2);
         assert_eq!(units, [0, 0, 0, 1]);
         assert_eq!(

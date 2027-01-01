@@ -35,3 +35,34 @@ burst = [lines[i - 1] for i in indices]
 Path("burst.tsv").write_text("".join(burst))
 Path("paced.tsv").write_text("".join(burst[::4] + lines[::240]))
 ```
+
+## v1.15.11 CPU tuning
+
+The installed x86-64-v3 daemon ran the same 42 correction bursts twice per setting with seven branches. Each run used a fresh private socket and home directory. All eight runs produced 42 correct final compositions and 42 first updates, with no further visible changes. The table averages the two per-run statistics for each setting. CPU seconds include all daemon threads during playback and settling, excluding startup.
+
+| Threads | First update median (ms) | First update p95 (ms) | CPU seconds per 42 cases |
+| --- | ---: | ---: | ---: |
+| 2 | 20.61 | 36.23 | 3.00 |
+| 3 | 18.44 | 31.55 | 3.97 |
+| 4 | 17.44 | 29.29 | 5.10 |
+| auto | 20.37 | 36.68 | 3.12 |
+
+Four threads saved about 3.2 ms on the median at a 70% increase in CPU time on this host. For the longer sentences at 40 ms/key (two runs, 612 keys per setting), switching from two to four threads reduced worker rerank p95 from 15.41 to 11.53 ms and interrupted inferences from 15 to 6. Both settings finished all 20 inputs correctly. Check the tradeoff on the target CPU before changing defaults.
+
+Build the [latency client](development.md#evals) and generate `burst.tsv` as above. The Linux runner reads CPU time from procfs and emits one JSON record per run. Supply short inputs that remain in preedit throughout the case. Scoring compares the final preedit against the target and optional alternatives following the left context. It cannot account for text already committed to the application or right context.
+
+```sh
+python3 scripts/bench_typing.py burst.tsv \
+    --daemon /usr/lib/chengyi-ime/x86-64-v3/chengyi-ime-daemon \
+    --threads 2 4 3 auto auto 3 4 2
+```
+
+### Branch width and repeated corrections
+
+With two threads, offline evaluation of the 1,172 split cases scored 1,091 with seven branches, 1,090 with five and 1,088 with three. Narrowing to five lost row 620. Three also lost rows 394 and 644. Neither width gained a correct answer. Keep seven branches for this model.
+
+A temporary CLI trace recorded the composition before and after each predictor call and result application. With seven branches, 69 split cases triggered a second pass. Only one changed again, and it remained incorrect. Follow-up passes took 0.77 s out of 9.32 s of measured predictor and result processing. These passes happen after the first correction, so skipping them would mainly reduce background work.
+
+The broader sample gives a reason to keep the second pass. Running `ime-cli keys` on `eval/bench/corpora/commonvoice.txt` yielded 2,057 speech fragments after excluding the two fragments from the header. Of 127 second passes, 12 changed text. Six fixed a mismatch, one introduced a mismatch and five still missed the reference. Exact matches rose from 1,790 to 1,795. All 12 third passes left text unchanged. Follow-up passes accounted for 3.34 s of 31.45 s in the trace. These timings exclude candidate preparation.
+
+For a scheduling experiment, try three threads on the first correction and two on follow-up work. The existing auto policy waits at least 24 ms before increasing the thread count, by which time many first corrections have finished. Measure CPU time, first update p95 and final text together. Include cases that need a second correction, such as `以車為家的銀髮打工客`, and the regression `因為許多人都病了沒藥醫`.

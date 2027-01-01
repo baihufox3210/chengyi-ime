@@ -690,16 +690,15 @@ fn apply_result(shared: &Arc<Shared>, res: LlmResult) {
         let actions = engine.apply_llm(res);
         (actions, engine.take_deferred_effects())
     };
-    let Some(actions) = actions else {
-        return;
-    };
-    if let Err(e) = write_frame(
-        &mut *out,
-        &Frame::Push {
-            ctx: external,
-            actions,
-        },
-    ) {
+    if let Some(actions) = actions
+        && let Err(e) = write_frame(
+            &mut *out,
+            &Frame::Push {
+                ctx: external,
+                actions,
+            },
+        )
+    {
         log!("推送 LLM 結果失敗：{e}");
         out.shutdown(std::net::Shutdown::Both).ok();
         return;

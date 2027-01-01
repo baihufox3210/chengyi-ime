@@ -11,6 +11,13 @@ pub(super) struct Override {
     pub(super) auto: bool,
 }
 
+impl Override {
+    /// Chosen by the model rather than the user, so later input may change it.
+    pub(super) fn is_tentative(&self) -> bool {
+        self.auto && !self.locked
+    }
+}
+
 #[derive(Debug, Clone)]
 pub(super) struct Pick {
     pub(super) span: Span,
@@ -45,8 +52,8 @@ pub(super) type WordEdit = (Range<usize>, String);
 
 #[derive(Debug, Clone)]
 pub(super) struct AutoEdit {
-    pub(super) added: Vec<Range<usize>>,
-    pub(super) original: Vec<(Range<usize>, String)>,
+    pub(super) added: Vec<WordEdit>,
+    pub(super) original: Vec<WordEdit>,
 }
 
 pub(super) fn overlaps(a: &Range<usize>, b: &Range<usize>) -> bool {
@@ -90,6 +97,8 @@ pub(super) struct CtxState {
     pub(super) pronoun_hint: Option<&'static str>,
     pub(super) last_auto: Option<AutoEdit>,
     pub(super) job_alts: Vec<Option<Vec<WordEdit>>>,
+    /// What `job_alts` changes, when that is not the composition on screen.
+    pub(super) job_base: Option<Vec<Segment>>,
     pub(super) refined: u8,
     pub(super) decoder: Decoder,
     pub(super) segment_cache: SegmentCache,
@@ -111,6 +120,7 @@ impl CtxState {
         self.cancel_preparation();
         self.generation = generation;
         self.job_alts.clear();
+        self.job_base = None;
         self.job_reading = None;
         self.refined = 0;
     }
@@ -417,15 +427,60 @@ impl CtxState {
         self.stops.get(i).copied().unwrap_or(self.raw.len())
     }
 
-    pub(super) fn locks(&self) -> Vec<Lock> {
-        self.overrides
-            .iter()
-            .map(|(&(b, e), o)| Lock {
-                raw: b..e,
-                text: o.text.clone(),
-            })
-            .chain(self.literal_picks())
-            .collect()
+    /// Fixed words and characters for the decoder, apart from the correction
+    /// at `skip`. The model settles characters. Where words begin and end
+    /// stays open, because a correction cannot know what will follow it.
+    pub(super) fn constraints(
+        &self,
+        spans: &[Span],
+        skip: Option<(usize, usize)>,
+    ) -> (Vec<Lock>, Vec<Lock>) {
+        let mut locks: Vec<_> = self.literal_picks().collect();
+        let mut picks = self.character_picks();
+        for (&(b, e), o) in self.overrides.iter().filter(|(r, _)| Some(**r) != skip) {
+            match self.corrected_characters(spans, (b, e)) {
+                Some(chars) => picks.extend(
+                    chars
+                        .into_iter()
+                        .filter(|c| !self.picks.iter().any(|p| overlaps(&p.raw(), &c.raw))),
+                ),
+                None => locks.push(Lock {
+                    raw: b..e,
+                    text: o.text.clone(),
+                }),
+            }
+        }
+        picks.sort_by_key(|p| p.raw.start);
+        (locks, picks)
+    }
+
+    /// One lock per syllable of a Chinese correction by the model.
+    pub(super) fn corrected_characters(
+        &self,
+        spans: &[Span],
+        range: (usize, usize),
+    ) -> Option<Vec<Lock>> {
+        let o = self.overrides.get(&range).filter(|o| o.is_tentative())?;
+        let from = spans.partition_point(|sp| sp.start < range.0);
+        let to = spans.partition_point(|sp| sp.end <= range.1);
+        let inside = spans.get(from..to)?;
+        let tiles = inside.first()?.start == range.0
+            && inside.last()?.end == range.1
+            && inside.len() == o.text.chars().count()
+            && inside
+                .iter()
+                .zip(o.text.chars())
+                .all(|(sp, c)| matches!(sp.kind, SpanKind::Zhuyin(_)) && crate::lexicon::is_han(c));
+        tiles.then(|| {
+            inside
+                .iter()
+                .zip(o.text.chars())
+                .map(|(sp, c)| Lock {
+                    raw: sp.start..sp.end,
+                    text: c.to_string(),
+                })
+                .collect()
+        })
     }
 
     pub(super) fn literal_picks(&self) -> impl Iterator<Item = Lock> + '_ {

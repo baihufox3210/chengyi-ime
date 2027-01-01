@@ -20,7 +20,12 @@ pub struct LlmJob {
     pub context: String,
     /// Editor suffix used only for comparing alternatives, never for output.
     pub right_context: String,
+    /// Candidate zero is the baseline that the others have to beat.
     pub candidates: Vec<String>,
+    /// Set when corrections made for shorter input are up for review. The
+    /// baseline is then the decoder's own reading of the current keys, and
+    /// this is the index of the composition on screen.
+    pub shown: Option<usize>,
     pub costs: Vec<Option<f32>>,
     /// Start of optional model-expanded paths, after the ordinary batch.
     pub guided_start: Option<std::num::NonZeroUsize>,
@@ -38,6 +43,7 @@ impl LlmJob {
             context,
             right_context: String::new(),
             candidates: vec![String::new()],
+            shown: None,
             costs: vec![None],
             guided_start: None,
             splits: Vec::new(),
@@ -123,6 +129,7 @@ mod tests {
             context: "今天天氣".into(),
             right_context: String::new(),
             candidates: vec!["很好".into(), "很糟".into()],
+            shown: None,
             costs: vec![],
             guided_start: None,
             splits: vec![],

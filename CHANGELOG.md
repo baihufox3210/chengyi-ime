@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+## 1.15.14 — 2027-01-01
+
+- Weigh earlier automatic corrections again as you keep typing. A correction made when only 只 was typed could hold on to the wrong word, turning 只適合 into 只是和 and 只到 into 指導 depending on how fast you typed. Typing speed now rarely changes the result. The language model is unchanged.
+- Let an automatic correction settle the character without deciding where the word ends, so the following syllables can still form a different word before the model answers.
+
 ## 1.15.13 — 2027-01-01
 
 - Put a space between Chinese and English letters or digits, so 我用GitHub寫 becomes 我用 GitHub 寫. Text already in the editor counts only when the program reports it. Set `auto_space = off` to turn this off.

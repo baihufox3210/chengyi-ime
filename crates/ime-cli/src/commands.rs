@@ -213,6 +213,8 @@ pub(super) enum EvalMode {
     Decoder,
     Model,
     ModelRight,
+    ModelPaced,
+    ModelPacedRight,
     DecoderRight,
     Candidates,
     ModelCandidates,
@@ -245,10 +247,12 @@ fn unicode_edit_distance() {
 }
 
 pub(super) fn eval(ime: &Ime, path: &str, mode: EvalMode) -> CliResult<ExitCode> {
-    let use_model = matches!(
-        mode,
-        EvalMode::Model | EvalMode::ModelRight | EvalMode::ModelCandidates
-    );
+    let paced = matches!(mode, EvalMode::ModelPaced | EvalMode::ModelPacedRight);
+    let use_model = paced
+        || matches!(
+            mode,
+            EvalMode::Model | EvalMode::ModelRight | EvalMode::ModelCandidates
+        );
     if use_model && !cfg!(feature = "llama") {
         return Err("--llm 需要以 llama 功能編譯：cargo run -p ime-cli --features llama".into());
     }
@@ -273,7 +277,10 @@ pub(super) fn eval(ime: &Ime, path: &str, mode: EvalMode) -> CliResult<ExitCode>
             return Err(format!("{path}:{line_no}：缺少 <TAB> 分隔的期望文字").into());
         };
         let context = fields.next().unwrap_or("");
-        let right = if matches!(mode, EvalMode::DecoderRight | EvalMode::ModelRight) {
+        let right = if matches!(
+            mode,
+            EvalMode::DecoderRight | EvalMode::ModelRight | EvalMode::ModelPacedRight
+        ) {
             fields
                 .next()
                 .ok_or_else(|| format!("{path}:{line_no}：需提供前文與後文欄位"))?
@@ -302,7 +309,7 @@ pub(super) fn eval(ime: &Ime, path: &str, mode: EvalMode) -> CliResult<ExitCode>
             }
             continue;
         }
-        let got = typist.convert(keys, context, right);
+        let got = typist.type_out(keys, context, right, paced);
         chars += want.chars().count();
         if matches(&got) {
             ok += 1;

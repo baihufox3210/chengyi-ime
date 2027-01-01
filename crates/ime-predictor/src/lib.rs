@@ -17,9 +17,19 @@ pub mod llama;
 #[cfg(feature = "llama")]
 mod softmax;
 
+/// A scored choice. Index zero confirms the baseline.
 struct Pick {
     index: usize,
     keep: Vec<bool>,
+}
+
+impl Pick {
+    fn whole(index: usize) -> Self {
+        Self {
+            index,
+            keep: Vec::new(),
+        }
+    }
 }
 
 fn timing_enabled() -> bool {
@@ -516,7 +526,7 @@ impl Predictor {
     fn pick(&mut self, context: &str, job: &LlmJob, stale: &dyn Fn() -> bool) -> Option<Pick> {
         let candidates = &job.candidates;
         if candidates.len() < 2 {
-            return None;
+            return Some(Pick::whole(0));
         }
         let cfg = &self.cfg;
         let long_han = self.use_long_han_weight(job);
@@ -620,18 +630,16 @@ impl Predictor {
                 independent = Some((i, score));
             }
         }
-        let (index, _) = best?;
+        let Some((index, _)) = best else {
+            return Some(Pick::whole(0));
+        };
         let keep = self.confident_words(context, job, index, &scores, stale);
         if keep.is_empty() || keep.contains(&true) {
             return Some(Pick { index, keep });
         }
         // Candidates without independent word changes already passed every
         // applicable check. Reuse their scores when a joint edit is rejected.
-        let (index, _) = independent?;
-        Some(Pick {
-            index,
-            keep: Vec::new(),
-        })
+        Some(Pick::whole(independent.map_or(0, |(index, _)| index)))
     }
 
     fn confident_words(
@@ -763,9 +771,9 @@ impl Predictor {
             if timing_enabled() {
                 eprintln!("[ime-llm] rerank skipped");
             }
-            return None;
+            return Some(Pick::whole(0));
         }
-        let pick = self.pick(scoring, job, stale);
+        let pick = self.pick(scoring, job, stale)?;
         let defaults = PredictorConfig::default();
         if !self.model.local_rescore()
             || self.calibration.is_some()
@@ -773,23 +781,26 @@ impl Predictor {
             || self.cfg.switch_bias != defaults.switch_bias
             || stale()
         {
-            return pick;
+            return Some(pick);
         }
         // Limit the second pass to one challenger. Keep the decoder's
         // existing word checks for any edit that changes multiple characters.
-        let index = match &pick {
-            Some(p) => p.index,
-            None => (1..job.ordinary_len())
-                .find(|&i| Self::single_edit(&job.candidates[0], &job.candidates[i]).is_some())?,
+        let proposed = pick.index > 0;
+        let index = if proposed {
+            pick.index
+        } else {
+            match (1..job.ordinary_len())
+                .find(|&i| Self::single_edit(&job.candidates[0], &job.candidates[i]).is_some())
+            {
+                Some(index) => index,
+                None => return Some(pick),
+            }
         };
-        match self.local_choice(job, index, pick.is_some(), stale) {
-            Some(true) => Some(Pick {
-                index,
-                keep: Vec::new(),
-            }),
-            Some(false) => None,
+        Some(match self.local_choice(job, index, proposed, stale) {
+            Some(true) => Pick::whole(index),
+            Some(false) => Pick::whole(0),
             None => pick,
-        }
+        })
     }
 
     fn single_edit(base: &str, alt: &str) -> Option<(usize, char, char)> {
@@ -919,7 +930,7 @@ impl Predictor {
         let context = self.window(&job.context);
         let ghost = job
             .candidates
-            .get(best.unwrap_or(0))
+            .get(best.or(job.shown).unwrap_or(0))
             .and_then(|shown| {
                 let text = format!("{context}{shown}");
                 let raw = self.model.predict(
@@ -978,7 +989,12 @@ impl Predictor {
             return;
         }
         let partial = pick.as_ref().is_some_and(|p| p.keep.contains(&false));
-        let best = pick.as_ref().map(|p| p.index);
+        // Confirming the baseline takes back an earlier correction.
+        let best = pick
+            .as_ref()
+            .map(|p| p.index)
+            .filter(|&i| i > 0 || job.shown.is_some());
+        let shown = job.shown.unwrap_or(0);
         let result = |best: Option<usize>, ghost: Option<(String, Vec<usize>)>| {
             let (ghost, ghost_breaks) = ghost.map_or((None, Vec::new()), |(g, b)| (Some(g), b));
             LlmResult {
@@ -992,15 +1008,15 @@ impl Predictor {
                 ..LlmResult::empty(job)
             }
         };
-        if best.is_none()
+        if best.is_none_or(|best| best == shown && !partial)
             && self.wants_ghost(job)
             && let Some(hint) = &job.completion
-            && let Some(shown) = job.candidates.first()
+            && let Some(shown) = job.candidates.get(shown)
             && timed("completion", || {
                 self.confirms_completion(&job.context, shown, hint)
             })
         {
-            if !stale() {
+            if !stale() && (best.is_none() || send(result(best, None))) {
                 send(result(
                     None,
                     trim_prediction(&hint.rest, self.cfg.ghost_max_chars)

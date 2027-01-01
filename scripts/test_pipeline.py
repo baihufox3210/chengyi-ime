@@ -7,6 +7,7 @@ import tempfile
 import unittest
 from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -23,6 +24,27 @@ boundary = load(Path("scripts/build_boundary_eval.py"))
 corpus = load(Path("scripts/build_corpus.py"))
 compare = load(Path("eval/bench/compare.py"))
 stats = load(Path("scripts/build_stats.py"))
+typing_bench = load(Path("scripts/bench_typing.py"))
+
+
+class TypingBenchTests(unittest.TestCase):
+    def test_update_latency_excludes_unchanged_and_accepts_alternatives(self):
+        result = typing_bench.summarize(
+            SimpleNamespace(interval=40, branches=7), "2", ["a\t甲", "bc\t乙\t前文\t丙"],
+            "key\t0\t50\nupdate\t0\t-\t-\t甲\nkey\t1\t110\nkey\t1\t40\n"
+            "update\t1\t11500\t22000\t丙\n",
+            "[ime-llm] rerank 1.234 ms\n[ime-llm] cancelled during inference\n", .5)
+        self.assertEqual(result["key_ms"]["p95"], .11)
+        self.assertEqual(result["update_ms"]["n"], 1)
+        self.assertEqual(result["update_ms"]["median"], 11.5)
+        self.assertEqual(result["correct"], 2)
+        self.assertEqual(result["multiple_updates"], 1)
+        self.assertEqual(result["cancelled"], 1)
+        self.assertEqual(result["stages_ms"]["rerank"]["mean"], 1.234)
+
+    def test_missing_response_is_an_error(self):
+        with self.assertRaises(ValueError):
+            typing_bench.summarize(None, "2", ["a\t甲"], "key\t0\t42\n", "", 0)
 
 
 class PipelineTests(unittest.TestCase):

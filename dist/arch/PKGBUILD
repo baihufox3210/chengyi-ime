@@ -1,5 +1,5 @@
 pkgname=chengyi-ime
-pkgver=1.15.13
+pkgver=1.15.14
 pkgrel=1
 pkgdesc='Chinese-English zhuyin input method for fcitx5 with an on-device language model'
 arch=('x86_64')
@@ -166,6 +166,7 @@ check_data() (
     "$cli" eval --llm eval/mixed.tsv &&
     "$cli" eval --llm eval/everyday.tsv &&
     "$cli" eval --llm eval/grammar.tsv &&
+    "$cli" eval --llm --paced eval/paced.tsv &&
     IME_LEXICON="$srcdir/lexicon.tsv" IME_LEXICON_BIN="$srcdir/lexicon.bin" \
       cargo test --release --locked -p ime-core --test lexicon_coverage -- --ignored &&
     cargo test --release --locked -p ime-predictor --features llama -- --ignored --test-threads=1

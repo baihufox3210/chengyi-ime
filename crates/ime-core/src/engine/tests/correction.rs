@@ -121,3 +121,119 @@ fn expanded_paragraph_skips_spelling_corrections() {
     named(&mut e, NamedKey::Down);
     assert_eq!(e.composition(CTX), paragraph);
 }
+
+const LEX_ZHI: &str = "指\tㄓˇ\t300\n只\tㄓˇ\t100\n是\tㄕˋ\t900\n適\tㄕˋ\t5\n\
+                       和\tㄏㄜˊ\t300\n合\tㄏㄜˊ\t50\n只是\tㄓˇ ㄕˋ\t400\n\
+                       適合\tㄕˋ ㄏㄜˊ\t1500\n到\tㄉㄠˋ\t300\n\
+                       指導\tㄓˇ ㄉㄠˋ\t500\n你\tㄋㄧˇ\t100\n妳\tㄋㄧˇ\t50\n";
+
+fn answer(e: &mut Engine, job: &LlmJob, want: &str) -> Option<Vec<Action>> {
+    let best = job.candidates.iter().position(|c| c == want);
+    assert!(best.is_some(), "候選應包含 {want}：{:?}", job.candidates);
+    e.apply_llm(LlmResult {
+        best,
+        ..LlmResult::empty(job)
+    })
+}
+
+#[test]
+fn correcting_one_syllable_leaves_the_next_word_boundary_open() {
+    let mut e = engine_with(LEX_ZHI, EngineConfig::default());
+    type_str(&mut e, "53");
+    pick_auto(&mut e, "只");
+    type_str(&mut e, "g4");
+    assert_eq!(segment_texts(&e), ["只是"]);
+    // No further help from the model: 只 must not have turned into 只是.
+    type_str(&mut e, "ck6");
+    assert_eq!(segment_texts(&e), ["只", "適合"]);
+    assert!(e.ctxs[&CTX].segments[0].auto_corrected);
+    assert!(!e.ctxs[&CTX].segments[1].auto_corrected);
+}
+
+#[test]
+fn an_earlier_correction_competes_again_once_more_is_typed() {
+    let mut e = engine_with(LEX_ZHI, EngineConfig::default());
+    type_str(&mut e, "53");
+    pick_auto(&mut e, "只");
+    type_str(&mut e, "2l4");
+    assert_eq!(e.composition(CTX), "指導", "詞庫強烈偏好長詞時讓步");
+    let job = last_job(&mut e);
+    answer(&mut e, &job, "只到");
+    assert_eq!(e.composition(CTX), "只到");
+
+    type_str(&mut e, "su3");
+    assert_eq!(e.composition(CTX), "只到你", "模型回應前維持畫面");
+    let job = last_job(&mut e);
+    assert_eq!(job.candidates[0], "指導你", "基準是解碼器對目前按鍵的判讀");
+    let shown = job.shown.unwrap();
+    assert_eq!(job.candidates[shown], "只到你");
+    assert!(job.cost(shown).unwrap() > 0.0);
+
+    // The baseline wins this time, which takes the correction back.
+    assert!(
+        e.apply_llm(LlmResult {
+            best: Some(0),
+            ..LlmResult::empty(&job)
+        })
+        .is_some()
+    );
+    assert_eq!(e.composition(CTX), "指導你");
+    assert!(e.ctxs[&CTX].overrides.is_empty());
+    named(&mut e, NamedKey::Backspace);
+    assert_eq!(e.composition(CTX), "只到你", "退格還原成原本的畫面");
+}
+
+#[test]
+fn a_correction_that_holds_up_changes_nothing_on_screen() {
+    let mut e = engine_with(LEX_ZHI, EngineConfig::default());
+    type_str(&mut e, "532l4");
+    let job = last_job(&mut e);
+    assert_eq!(job.shown, None);
+    answer(&mut e, &job, "只到");
+    type_str(&mut e, "su3");
+    let job = last_job(&mut e);
+    assert!(answer(&mut e, &job, "只到你").is_none());
+    assert_eq!(e.composition(CTX), "只到你");
+    assert!(e.ctxs[&CTX].last_auto.is_none(), "沒有可還原的新修正");
+
+    // It can still unlock a correction next to it, now as the baseline.
+    let job = last_job(&mut e);
+    assert_eq!((job.shown, job.candidates[0].as_str()), (None, "只到你"));
+    assert!(!job.want_prediction);
+    assert!(answer(&mut e, &job, "只到妳").is_some());
+    assert_eq!(e.composition(CTX), "只到妳");
+
+    // Both corrections are offered together, which no single window covers.
+    type_str(&mut e, "su3");
+    let job = last_job(&mut e);
+    assert_eq!(job.candidates[0], "指導你你");
+    assert_eq!(job.candidates[job.shown.unwrap()], "只到妳你");
+}
+
+#[test]
+fn a_correction_the_decoder_now_agrees_with_is_dropped_quietly() {
+    let mut e = engine_with(LEX_ZHI, EngineConfig::default());
+    type_str(&mut e, "53");
+    pick_auto(&mut e, "只");
+    type_str(&mut e, "g4");
+    let job = last_job(&mut e);
+    assert_eq!((job.shown, job.candidates[0].as_str()), (Some(0), "只是"));
+    e.apply_llm(LlmResult {
+        best: Some(0),
+        ..LlmResult::empty(&job)
+    });
+    assert_eq!(e.composition(CTX), "只是");
+    assert!(e.ctxs[&CTX].overrides.is_empty());
+    assert!(e.ctxs[&CTX].last_auto.is_none());
+}
+
+#[test]
+fn an_unanswered_review_keeps_the_correction() {
+    let mut e = engine_with(LEX_ZHI, EngineConfig::default());
+    type_str(&mut e, "532l4");
+    pick_auto(&mut e, "只到");
+    type_str(&mut e, "su3");
+    let job = last_job(&mut e);
+    assert!(e.apply_llm(LlmResult::empty(&job)).is_none());
+    assert_eq!(e.composition(CTX), "只到你");
+}
