@@ -1,5 +1,15 @@
 # Changelog
 
+## Unreleased
+
+- Write 分支 instead of 分之 unless a number comes before it, as in 目前分支 and 切換分支時. Fractions such as 三分之一 still work, including after digits you have already typed.
+- Stop counting pieces of longer words, such as 責人 from 負責人, as frequent words of their own.
+- On Windows, disconnect programs from the input method's background process once they are idle and no longer in front. Typing in many programs could use up its connections, leaving newly opened ones without the language model, history or settings.
+- On Windows, start the background process again for everyone who is signed in after an update, not only for whoever installed it.
+- On Windows, uninstalling with another administrator account also takes 澄意注音 off the keyboard list of everyone who is signed in.
+- On Windows, opening settings starts the background service if needed and reconnects automatically. The installer, shortcuts and input method now share the current icon.
+- On Arch Linux, skip downloads when the installed version is current or newer.
+
 ## 1.15.9 — 2027-01-01
 
 - Type digits and arithmetic symbols with the numeric keypad instead of Zhuyin, on both Linux and Windows. While you are composing they join the text as they are. The digits above the letters still type Zhuyin, and both choose candidates in an open list.

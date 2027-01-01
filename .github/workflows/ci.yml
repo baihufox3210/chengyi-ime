@@ -104,7 +104,7 @@ jobs:
       - run: cmake --build build/windows-tsf --config Release
       - run: ctest --test-dir build/windows-tsf -C Release --output-on-failure
       - run: cargo build --locked --target ${{ matrix.target }} -p ime-daemon
-      - run: dist/windows/smoke-daemon.ps1 -Daemon target/${{ matrix.target }}/debug/chengyi-ime-daemon.exe -SmokeClient build/windows-tsf/Release/chengyi-tsf-smoke.exe
+      - run: dist/windows/smoke-daemon.ps1 -Daemon target/${{ matrix.target }}/debug/chengyi-ime-daemon.exe -SmokeClient build/windows-tsf/Release/chengyi-tsf-smoke.exe -ServiceTest build/windows-tsf/Release/chengyi-tsf-service-test.exe
       - if: matrix.platform == 'x64'
         name: Register and unregister the TSF profile
         shell: pwsh
@@ -123,6 +123,8 @@ jobs:
     runs-on: windows-2022
     steps:
       - uses: actions/checkout@v5
+      - run: ./dist/windows/test-users.ps1
+        shell: powershell
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: x86_64-pc-windows-msvc, i686-pc-windows-msvc

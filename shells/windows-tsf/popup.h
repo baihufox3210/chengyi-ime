@@ -9,8 +9,13 @@
 #include <utility>
 #include <vector>
 
+// The window of a view, or the focused one for controls that have no window of their own.
+HWND viewWindow(ITfContextView *view);
+
 // Finds the caret on screen, falling back to the system caret of older controls.
-bool caretRect(ITfContextView *view, TfEditCookie cookie, ITfRange *caret, HWND owner, RECT *rect);
+// `partial` accepts a caret that the edge of the view cuts off.
+bool caretRect(ITfContextView *view, TfEditCookie cookie, ITfRange *caret, HWND owner, RECT *rect,
+               bool partial = false);
 
 // A window that never takes the focus from the application.
 class Popup {

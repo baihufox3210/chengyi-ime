@@ -42,10 +42,16 @@ void fillRound(HDC dc, const RECT &rect, COLORREF color, int radius) {
 
 } // namespace
 
-bool caretRect(ITfContextView *view, TfEditCookie cookie, ITfRange *caret, HWND owner, RECT *rect) {
+HWND viewWindow(ITfContextView *view) {
+    HWND window = nullptr;
+    return SUCCEEDED(view->GetWnd(&window)) && window ? window : GetFocus();
+}
+
+bool caretRect(ITfContextView *view, TfEditCookie cookie, ITfRange *caret, HWND owner, RECT *rect,
+               bool partial) {
     BOOL clipped = FALSE;
     if (SUCCEEDED(view->GetTextExt(cookie, caret, rect, &clipped))) {
-        return !clipped && (rect->left || rect->top || !IsRectEmpty(rect));
+        return (partial || !clipped) && (rect->left || rect->top || !IsRectEmpty(rect));
     }
     GUITHREADINFO gui{};
     gui.cbSize = sizeof(gui);
@@ -216,7 +222,7 @@ void CandidateWindow::show(ITfContext *context, TfEditCookie cookie, ITfRange *c
     HWND owner = nullptr;
     RECT anchor{};
     if (page.empty() || FAILED(context->GetActiveView(view.GetAddressOf())) ||
-        FAILED(view->GetWnd(&owner)) || !owner || !caretRect(view.Get(), cookie, caret, owner, &anchor) ||
+        !(owner = viewWindow(view.Get())) || !caretRect(view.Get(), cookie, caret, owner, &anchor, true) ||
         !open(owner, GetDpiForWindow(owner), 0)) {
         clear();
         return;

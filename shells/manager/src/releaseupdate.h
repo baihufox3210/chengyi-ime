@@ -1,6 +1,7 @@
 #pragma once
 
 #include <QCryptographicHash>
+#include <QLockFile>
 #include <QObject>
 #include <QProcess>
 #include <QTemporaryDir>
@@ -51,6 +52,7 @@ private:
     State state_ = State::Idle;
     QNetworkAccessManager *network_ = nullptr;
     std::unique_ptr<QTemporaryDir> directory_;
+    std::unique_ptr<QLockFile> downloadLock_;
     std::unique_ptr<QFile> file_;
     QProcess installer_;
 };

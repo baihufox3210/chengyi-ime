@@ -1,12 +1,14 @@
 [CmdletBinding()]
 param(
     [Parameter(Mandatory)][string]$Daemon,
-    [Parameter(Mandatory)][string]$SmokeClient
+    [Parameter(Mandatory)][string]$SmokeClient,
+    [Parameter(Mandatory)][string]$ServiceTest
 )
 
 $ErrorActionPreference = 'Stop'
 $Daemon = (Resolve-Path -LiteralPath $Daemon).Path
 $SmokeClient = (Resolve-Path -LiteralPath $SmokeClient).Path
+$ServiceTest = (Resolve-Path -LiteralPath $ServiceTest).Path
 $id = [Guid]::NewGuid().ToString('N')
 $tmp = Join-Path ([IO.Path]::GetTempPath()) "chengyi-smoke-$id"
 New-Item -ItemType Directory -Path $tmp | Out-Null
@@ -31,6 +33,8 @@ try {
     try {
         & $SmokeClient daemon
         if ($LASTEXITCODE -ne 0) { throw "TSF client failed with exit code $LASTEXITCODE" }
+        & $ServiceTest daemon
+        if ($LASTEXITCODE -ne 0) { throw "TSF service failed with exit code $LASTEXITCODE" }
     } finally {
         Pop-Location
     }

@@ -46,6 +46,8 @@ mod tests {
             "org.keepassxc.KeePassXC",
             "com.bitwarden.desktop",
             "pinentry-qt",
+            "KeePass.exe",
+            "CredentialUIBroker.exe",
         ] {
             assert_eq!(caps_for(p), caps::SENSITIVE, "{p}");
         }
@@ -58,6 +60,9 @@ mod tests {
             "kitty",
             "Alacritty",
             "gnome-terminal-server",
+            "WindowsTerminal.exe",
+            "putty.exe",
+            "mintty.exe",
             "foot",
         ] {
             assert_eq!(caps_for(p), caps::TERMINAL, "{p}");

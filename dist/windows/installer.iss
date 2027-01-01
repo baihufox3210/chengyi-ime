@@ -39,6 +39,7 @@ ArchitecturesInstallIn64BitMode=x64os
 PrivilegesRequired=admin
 MinVersion=10.0
 WizardStyle=modern
+ChangesAssociations=yes
 SetupIconFile=..\..\shells\windows-tsf\chengyi.ico
 UninstallDisplayIcon={app}\chengyi.ico
 UninstallDisplayName=澄意注音
@@ -51,6 +52,8 @@ SolidCompression=yes
 CloseApplications=no
 
 [Files]
+; Needed before the installation, so keep it where it is quick to extract.
+Source: "users.ps1"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#StageDir}\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs restartreplace uninsrestartdelete
 Source: "keyboard.ps1"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\..\shells\windows-tsf\chengyi.ico"; DestDir: "{app}"; Flags: ignoreversion
@@ -65,8 +68,8 @@ Type: files; Name: "{app}\setup.ps1"
 Type: files; Name: "{app}\package.json"
 
 [Icons]
-Name: "{commonstartup}\Chengyi IME"; Filename: "{app}\chengyi-ime-daemon.exe"; WorkingDir: "{app}"
-Name: "{autoprograms}\澄意注音設定"; Filename: "{app}\chengyi-ime-manager.exe"; WorkingDir: "{app}"; Flags: createonlyiffileexists
+Name: "{commonstartup}\Chengyi IME"; Filename: "{app}\chengyi-ime-daemon.exe"; WorkingDir: "{app}"; IconFilename: "{app}\chengyi.ico"
+Name: "{autoprograms}\澄意注音設定"; Filename: "{app}\chengyi-ime-manager.exe"; WorkingDir: "{app}"; IconFilename: "{app}\chengyi.ico"; Flags: createonlyiffileexists
 
 [Messages]
 FinishedLabel=[name] 已安裝完成。已開啟的程式要重新開啟，才會使用新版輸入法。
@@ -77,6 +80,7 @@ const
 
 var
   AsideFrom, AsideTo: TStringList;
+  RestorePending: Boolean;
 
 function RunHidden(const Exe, Params: String): Integer;
 begin
@@ -212,8 +216,38 @@ begin
   Result := '-NoProfile -ExecutionPolicy Bypass -File "' + ExpandConstant('{app}\keyboard.ps1') + '" -Action ' + Action;
 end;
 
-function PrepareToInstall(var NeedsRestart: Boolean): String;
+{ Handles everyone who is signed in. ExecAsOriginalUser only covers whoever opened the installer. }
+function RunForUsers(const Dir, Params: String): Boolean;
+var
+  Code: Integer;
 begin
+  Code := RunHidden(ExpandConstant('{sys}\WindowsPowerShell\v1.0\powershell.exe'),
+                    '-NoProfile -NonInteractive -ExecutionPolicy Bypass -File "' + Dir + '\users.ps1" ' +
+                    Params + ' -AppDir "' + ExpandConstant('{app}') + '"');
+  Result := Code = 0;
+  if not Result then
+    Log('users.ps1 ' + Params + ' failed with code ' + IntToStr(Code) + '.');
+end;
+
+function DaemonUsers: String;
+begin
+  Result := ExpandConstant('{tmp}\daemon-users.txt');
+end;
+
+function PrepareToInstall(var NeedsRestart: Boolean): String;
+var
+  Details: TArrayOfString;
+begin
+  if not FileExists(ExpandConstant('{tmp}\users.ps1')) then
+    ExtractTemporaryFile('users.ps1');
+  if not RunForUsers(ExpandConstant('{tmp}'), '-Action SaveDaemonUsers -List "' + DaemonUsers + '"') or
+     not FileExists(DaemonUsers) then begin
+    if LoadStringsFromFile(DaemonUsers + '.error', Details) then
+      if GetArrayLength(Details) > 0 then Log(Details[0]);
+    Result := '無法記錄使用中的輸入法服務，請重試。';
+    exit;
+  end;
+  RestorePending := True;
   StopProcesses;
   Result := '';
 end;
@@ -238,6 +272,21 @@ begin
     Log('Could not add the keyboard to the language list (code ' + IntToStr(Code) + ').');
 end;
 
+{ The previous version may not include users.ps1. Use the copy from setup. }
+procedure RestoreDaemons;
+var
+  Lines: TArrayOfString;
+  I: Integer;
+begin
+  if not RestorePending then exit;
+  RestorePending := False;
+  if not RunForUsers(ExpandConstant('{tmp}'), '-Action StartDaemons -List "' + DaemonUsers +
+                     '"') then
+    SuppressibleMsgBox('部分使用者的輸入法服務可能未啟動，請重新登入。', mbError, MB_OK, IDOK);
+  if LoadStringsFromFile(DaemonUsers + '.results', Lines) then
+    for I := 0 to GetArrayLength(Lines) - 1 do Log('Daemon: ' + Lines[I]);
+end;
+
 procedure StartPrograms;
 var
   Code: Integer;
@@ -246,6 +295,8 @@ begin
   { The manager's update button closes the manager and expects it back. }
   if ExpandConstant('{param:RELAUNCH|0}') = '1' then
     ExecAsOriginalUser(ExpandConstant('{app}\chengyi-ime-manager.exe'), '', ExpandConstant('{app}'), SW_SHOWNORMAL, ewNoWait, Code);
+  { StopProcesses also closed the daemons of other people. }
+  RestoreDaemons;
 end;
 
 procedure CurStepChanged(CurStep: TSetupStep);
@@ -267,6 +318,7 @@ end;
 procedure DeinitializeSetup;
 begin
   RestoreAsideFiles;
+  RestoreDaemons;
 end;
 
 procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
@@ -275,6 +327,8 @@ begin
     exit;
   StopProcesses;
   RunHidden(ExpandConstant('{sys}\WindowsPowerShell\v1.0\powershell.exe'), KeyboardParams('Remove'));
+  { An administrator may be removing it from the account of someone else. }
+  RunForUsers(ExpandConstant('{app}'), '-Action RemoveKeyboards');
   RunHidden(ExpandConstant('{syswow64}\regsvr32.exe'), '/s /u /n /i:com-only "' + ExpandConstant('{app}\x86\chengyi-tsf.dll') + '"');
   RunHidden(ExpandConstant('{sys}\regsvr32.exe'), '/s /u "' + ExpandConstant('{app}\chengyi-tsf.dll') + '"');
   { Otherwise files in use would be deleted on restart, even if a new version was installed by then. }

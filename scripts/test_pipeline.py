@@ -2,9 +2,10 @@
 
 import importlib.util
 import io
+import math
 import tempfile
 import unittest
-from contextlib import redirect_stdout
+from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
 from unittest.mock import patch
 
@@ -21,6 +22,7 @@ def load(path):
 boundary = load(Path("scripts/build_boundary_eval.py"))
 corpus = load(Path("scripts/build_corpus.py"))
 compare = load(Path("eval/bench/compare.py"))
+stats = load(Path("scripts/build_stats.py"))
 
 
 class PipelineTests(unittest.TestCase):
@@ -95,6 +97,67 @@ class PipelineTests(unittest.TestCase):
             self.assertIn("rewritten 對 base：略過", report.getvalue())
             self.assertIn("legacy 對 base：略過", report.getvalue())
             self.assertEqual(compare.ghost("new"), {"a:4": (3, 10)})
+
+    def test_fragments_lose_only_their_standalone_frequency(self):
+        # 40 ordinary words per band set the usual number of predecessors.
+        common = [chr(0x4E00 + i) + "常" for i in range(40)]
+        rare = [chr(0x4E00 + i) + "少" for i in range(40)]
+        rows = [(w, "ㄅ ㄔㄤˊ", 1000.0) for w in common] + [(w, "ㄅ ㄕㄠˇ", 200.0) for w in rare]
+        # Every word below has too few predecessors for its frequency.
+        few = ["片段", "開頭", "詞目", "專名", "台字", "琳瑯", "兩讀"]
+        rows += [(w, f"ㄆ {w}", 1000.0) for w in few if w != "兩讀"]
+        rows += [("兩讀", "ㄌ ㄉㄨˊ", 900.0), ("兩讀", "ㄌ ㄉㄡˋ", 110.0)]
+        rows += [
+            ("長片段", "ㄔ ㄆ ㄉ", 900.0),
+            ("開頭長", "ㄎ ㄊ ㄔ", 900.0),
+            ("長詞目", "ㄔ ㄘ ㄇ", 900.0),
+            ("長台字", "ㄔ ㄊ ㄗ", 900.0),
+            ("滿琳瑯", "ㄇ ㄌ ㄌ", 900.0),
+            ("滿琳琅", "ㄇ ㄌ ㄌ", 900.0),
+            ("長兩讀", "ㄔ ㄌ ㄉ", 900.0),
+            ("臺字", "ㄊ ㄗ", 1000.0),
+            ("琳琅", "ㄌ ㄌ", 1000.0),
+        ]
+        varied = common + ["臺字", "琳琅"]
+        pairs = [(p, w, 1.0) for w in varied for p in common + rare]
+        pairs += [(p, w, 1.0) for w in rare for p in common]
+        pairs += [("一常", w, 2.0) for w in few]
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = Path(tmp)
+            (tmp / "lexicon").write_text("".join(f"{w}\t{r}\t{f}\n" for w, r, f in rows))
+            (tmp / "bigram").write_text(
+                "# note\n一常\t\t0.5000\n" + "".join(f"{p}\t{w}\t{b:.4f}\n" for p, w, b in pairs)
+            )
+            (tmp / "variants").write_text("臺灣\tㄅ\t0\t台灣\tsource\n")
+            args = ["fragments", "--headwords", "unused"]
+            for name in ("lexicon", "bigram", "variants"):
+                args += [f"--{name}", f"{tmp}/{name}"]
+            args += ["--lexicon-out", f"{tmp}/l", "--bigram-out", f"{tmp}/b"]
+            with (
+                patch.object(stats, "headwords", return_value={"詞目"}),
+                patch("sys.argv", ["build_stats.py", *args]),
+                redirect_stderr(io.StringIO()),
+            ):
+                stats.main()
+            header, *lines = (tmp / "l").read_text().splitlines()
+            after = {(w, r): float(f) for w, r, f in (line.split("\t") for line in lines)}
+            before = {(w, r): f for w, r, f in rows}
+            changed = {k: f for k, f in after.items() if f != before[k]}
+            self.assertEqual({w for w, _ in changed}, {"片段", "兩讀"})
+            self.assertLess(after["片段", "ㄆ 片段"], 300)
+            # Readings keep enough to beat words that only the dictionary knows.
+            self.assertGreaterEqual(min(changed.values()), stats.FRAGMENT_MIN_FREQ)
+            # The penalty restores the cost of every other word.
+            total = sum(f for _, _, f in rows)
+            penalty = float(header.removeprefix("#! word-penalty "))
+            self.assertAlmostEqual(sum(after.values()) * math.exp(penalty), total, delta=0.1)
+            old = (tmp / "bigram").read_text().splitlines()
+            new = (tmp / "b").read_text().splitlines()
+            moved = [n.split("\t") for o, n in zip(old, new, strict=True) if o != n]
+            self.assertEqual([m[:2] for m in moved], [["一常", "片段"], ["一常", "兩讀"]])
+            # The listed part of the conditional probability stays the same.
+            kept = math.expm1(float(moved[0][2])) * after["片段", "ㄆ 片段"]
+            self.assertAlmostEqual(kept / (math.expm1(2.0) * 1000.0), 1, places=3)
 
 
 if __name__ == "__main__":

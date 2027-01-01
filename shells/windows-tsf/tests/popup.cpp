@@ -1,6 +1,7 @@
 // Exercises the candidate and notice windows with a fake document.
 #include "display_attributes.h"
 #include "popup.h"
+#include "fakes.h"
 
 #include <cstdio>
 #include <cstring>
@@ -14,82 +15,6 @@ namespace {
 bool check(bool condition, const char *description) {
     if (!condition) std::fprintf(stderr, "Failed: %s\n", description);
     return condition;
-}
-
-template <typename Interface>
-class Fake : public Interface {
-public:
-    virtual ~Fake() = default;
-    HRESULT STDMETHODCALLTYPE QueryInterface(REFIID, void **out) override {
-        *out = nullptr;
-        return E_NOINTERFACE;
-    }
-    // Lives on the stack.
-    ULONG STDMETHODCALLTYPE AddRef() override { return 2; }
-    ULONG STDMETHODCALLTYPE Release() override { return 1; }
-};
-
-class View final : public Fake<ITfContextView> {
-public:
-    explicit View(HWND window) : window_(window) {}
-    HRESULT STDMETHODCALLTYPE GetRangeFromPoint(TfEditCookie, const POINT *, DWORD, ITfRange **) override { return E_NOTIMPL; }
-    HRESULT STDMETHODCALLTYPE GetTextExt(TfEditCookie, ITfRange *, RECT *rect, BOOL *clipped) override {
-        *rect = {200, 200, 201, 224};
-        *clipped = FALSE;
-        return S_OK;
-    }
-    HRESULT STDMETHODCALLTYPE GetScreenExt(RECT *) override { return E_NOTIMPL; }
-    HRESULT STDMETHODCALLTYPE GetWnd(HWND *window) override {
-        *window = window_;
-        return S_OK;
-    }
-
-private:
-    HWND window_;
-};
-
-class Context final : public Fake<ITfContext> {
-public:
-    explicit Context(HWND window) : view_(window) {}
-    HRESULT STDMETHODCALLTYPE RequestEditSession(TfClientId, ITfEditSession *, DWORD, HRESULT *) override { return E_NOTIMPL; }
-    HRESULT STDMETHODCALLTYPE InWriteSession(TfClientId, BOOL *) override { return E_NOTIMPL; }
-    HRESULT STDMETHODCALLTYPE GetSelection(TfEditCookie, ULONG, ULONG, TF_SELECTION *, ULONG *) override { return E_NOTIMPL; }
-    HRESULT STDMETHODCALLTYPE SetSelection(TfEditCookie, ULONG, const TF_SELECTION *) override { return E_NOTIMPL; }
-    HRESULT STDMETHODCALLTYPE GetStart(TfEditCookie, ITfRange **) override { return E_NOTIMPL; }
-    HRESULT STDMETHODCALLTYPE GetEnd(TfEditCookie, ITfRange **) override { return E_NOTIMPL; }
-    HRESULT STDMETHODCALLTYPE GetActiveView(ITfContextView **out) override {
-        *out = &view_;
-        return S_OK;
-    }
-    HRESULT STDMETHODCALLTYPE EnumViews(IEnumTfContextViews **) override { return E_NOTIMPL; }
-    HRESULT STDMETHODCALLTYPE GetStatus(TF_STATUS *) override { return E_NOTIMPL; }
-    HRESULT STDMETHODCALLTYPE GetProperty(REFGUID, ITfProperty **) override { return E_NOTIMPL; }
-    HRESULT STDMETHODCALLTYPE GetAppProperty(REFGUID, ITfReadOnlyProperty **) override { return E_NOTIMPL; }
-    HRESULT STDMETHODCALLTYPE TrackProperties(const GUID **, ULONG, const GUID **, ULONG, ITfReadOnlyProperty **) override { return E_NOTIMPL; }
-    HRESULT STDMETHODCALLTYPE EnumProperties(IEnumTfProperties **) override { return E_NOTIMPL; }
-    HRESULT STDMETHODCALLTYPE GetDocumentMgr(ITfDocumentMgr **) override { return E_NOTIMPL; }
-    HRESULT STDMETHODCALLTYPE CreateRangeBackup(TfEditCookie, ITfRange *, ITfRangeBackup **) override { return E_NOTIMPL; }
-
-private:
-    View view_;
-};
-
-HWND findPopup(bool notice = false) {
-    struct Search {
-        HWND found;
-        LONG topmost;
-    } search{nullptr, notice ? WS_EX_TOPMOST : 0};
-    EnumThreadWindows(GetCurrentThreadId(), [](HWND window, LPARAM data) -> BOOL {
-        wchar_t name[16];
-        auto &wanted = *reinterpret_cast<Search *>(data);
-        if (IsWindowVisible(window) && GetClassNameW(window, name, 16) && !lstrcmpiW(name, L"STATIC") &&
-            (GetWindowLongW(window, GWL_EXSTYLE) & WS_EX_TOPMOST) == wanted.topmost) {
-            wanted.found = window;
-            return FALSE;
-        }
-        return TRUE;
-    }, reinterpret_cast<LPARAM>(&search));
-    return search.found;
 }
 
 // Counts the yellow pixels of a window, which only colored emoji have. Saves a bitmap file if there is a path.
@@ -217,6 +142,20 @@ bool testPopups(bool capture) {
     if (!check(candidates.visible() && clickAll(log).empty(), "an empty search shows its text")) return false;
     candidates.show(&context, 0, nullptr, {});
     if (!check(!candidates.visible(), "an empty page closes the window")) return false;
+
+    // A caret at the edge of a scrolled line is only partly visible.
+    context.view.clip = TRUE;
+    candidates.show(&context, 0, nullptr, words);
+    if (!check(candidates.visible(), "show candidates at a clipped caret")) return false;
+    context.view.clip = FALSE;
+
+    // Windowless controls have no window of their own.
+    Context windowless(nullptr);
+    ShowWindow(owner, SW_SHOWNA);
+    SetFocus(owner);
+    candidates.show(&windowless, 0, nullptr, words);
+    if (!check(GetFocus() == owner && candidates.visible(), "show candidates in a windowless control")) return false;
+    candidates.show(&context, 0, nullptr, {});
 
     // A click can close the window that is handling it.
     CandidateWindow *self = nullptr;
