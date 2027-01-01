@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+## 1.16.1 — 2027-01-01
+
+- Fix the blurry input method icon in Linux trays and switch popups. Small sizes are now drawn from the SVG instead of scaled from a smaller bitmap. If the icon is blank right after upgrading, restart the panel or log in again.
+
 ## 1.16.0 — 2027-01-01
 
 - Fix the release check for builds without language model support.

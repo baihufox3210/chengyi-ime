@@ -45,7 +45,9 @@ set(ICON_THEME_DIR "${CMAKE_CURRENT_SOURCE_DIR}/icons/hicolor")
 set(ICON_SOURCE "${ICON_THEME_DIR}/scalable/apps/chengyi-ime.svg")
 set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${ICON_SOURCE}")
 
-foreach(SIZE IN ITEMS 16 22 24 32 48 64 128 256)
+# No PNG below 48 px: hicolor accepts a 22 px directory for a 24 px request (and 16
+# for 18), so hosts upscaled the wrong bitmap. Without them they draw the SVG.
+foreach(SIZE IN ITEMS 48 64 128 256)
   set(ICON_OUTPUT_DIR "${CMAKE_CURRENT_BINARY_DIR}/icons/${SIZE}")
   set(ICON_PNG "${ICON_OUTPUT_DIR}/chengyi-ime.png")
   add_custom_command(OUTPUT "${ICON_PNG}"
