@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- Start accepting input while the language model loads. The manager retries each connection separately and can copy a diagnostic summary without input text.
+- Verify Windows keyboard registration and service readiness during setup. Reuse a verified installer after a cancelled update. Ignore stale candidate clicks.
+- Add Arch session repair with `./install.sh --repair`, detect outdated Classic UI and recheck pending reloads.
+- Stage both desktop installers in one release and verify their checksums before publishing.
+
+## 1.15.9 — 2027-01-01
+
 - Write 分支 instead of 分之 unless a number comes before it, as in 目前分支 and 切換分支時. Fractions such as 三分之一 still work, including after digits you have already typed.
 - Stop counting pieces of longer words, such as 責人 from 負責人, as frequent words of their own.
 - On Windows, disconnect programs from the input method's background process once they are idle and no longer in front. Typing in many programs could use up its connections, leaving newly opened ones without the language model, history or settings.
@@ -9,8 +16,6 @@
 - On Windows, uninstalling with another administrator account also takes 澄意注音 off the keyboard list of everyone who is signed in.
 - On Windows, opening settings starts the background service if needed and reconnects automatically. The installer, shortcuts and input method now share the current icon.
 - On Arch Linux, skip downloads when the installed version is current or newer.
-
-## 1.15.9 — 2027-01-01
 
 - Type digits and arithmetic symbols with the numeric keypad instead of Zhuyin, on both Linux and Windows. While you are composing they join the text as they are. The digits above the letters still type Zhuyin, and both choose candidates in an open list.
 - With Num Lock off on Linux, the keypad's arrow, Home, End, Page Up, Page Down and Delete keys work in the composition and the candidate list.

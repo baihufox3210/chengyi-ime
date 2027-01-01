@@ -47,6 +47,8 @@ Download [the latest Windows x64 installer](https://github.com/baihufox3210/chen
 
 ### Arch Linux
 
+Run `./install.sh --repair` from a checkout to enable the installed service and reload the current desktop session without a download. Save any unfinished composition first. The manager’s **複製診斷資訊** button copies platform, version and connection states to the clipboard. It leaves out typed text and file paths.
+
 ```sh
 curl -fsSL https://raw.githubusercontent.com/baihufox3210/chengyi-ime/master/install.sh | bash
 ```
@@ -273,3 +275,13 @@ The code is [MIT](LICENSE). Data is downloaded at install or packaging time, nev
 - Language models: [chengyi-di](https://huggingface.co/baihufox/chengyi-di) and [chengyi-lan](https://huggingface.co/baihufox/chengyi-lan), CC-BY-NC-SA-4.0, **non-commercial use only**. Trained from scratch, not derived from Qwen weights.
 
 Everything else is in [THIRD_PARTY_LICENSES.md](THIRD_PARTY_LICENSES.md).
+
+### Desktop performance checks
+
+On Linux, build the release daemon with `--features llama` and run `cargo build --release -p ime-client-ffi --example memory_input`. From this checkout run:
+
+```sh
+python3 scripts/bench_idle.py /usr/share target/release/chengyi-ime-daemon --sentences 50 --pause-ms 0,15,45 --timing
+```
+
+Use a data root containing `chengyi-ime/`. The JSON reports socket readiness, a first key probe including client startup, per-key latency, resident memory and CPU time during the idle interval. Timing logs on stderr include dictionary and model loads, queued jobs replaced before inference and cancellations during inference. Omit `--timing` for latency comparisons. The Windows TSF connection test reports timer messages on the test thread while switching between simulated programs.

@@ -57,10 +57,34 @@ jobs:
             dist/arch/chengyi-ime-x86_64.pkg.tar.zst
             dist/arch/SHA256SUMS
 
+  draft:
+    if: github.event_name == 'push' && github.ref_type == 'tag'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    outputs:
+      id: ${{ steps.prepare.outputs.id }}
+    steps:
+      - id: prepare
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          test "$(gh api "repos/$GITHUB_REPOSITORY/commits/$GITHUB_REF_NAME" --jq .sha)" = "$GITHUB_SHA"
+          release() { gh release "$@" --repo "$GITHUB_REPOSITORY"; }
+          if ! release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then
+            previous=$(release view --json tagName --jq .tagName)
+            release create "$GITHUB_REF_NAME" --draft --verify-tag --target "$GITHUB_SHA" \
+              --title "$GITHUB_REF_NAME" --generate-notes --notes-start-tag "$previous"
+          fi
+          id=$(release view "$GITHUB_REF_NAME" --json isDraft,databaseId,targetCommitish \
+            --jq 'select(.isDraft and .targetCommitish == env.GITHUB_SHA) | .databaseId')
+          test -n "$id"
+          echo "id=$id" >> "$GITHUB_OUTPUT"
+
   publish:
     if: github.event_name == 'push' && github.ref_type == 'tag'
-    # Windows is published by hand as a preview until it gets a stable release.
-    needs: [arch, checks]
+    needs: [draft, arch, windows, checks]
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -69,21 +93,35 @@ jobs:
         with:
           name: chengyi-ime-x86_64
           path: arch
+      - uses: actions/download-artifact@v7
+        with:
+          name: windows-x64
+          path: windows
       - name: Publish the release
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          (cd arch && sha256sum --check SHA256SUMS)
+          set -euo pipefail
+          linux=chengyi-ime-x86_64.pkg.tar.zst
+          exe=chengyi-ime-windows-x64-setup.exe
+          (cd arch && sha256sum "$linux" | diff - SHA256SUMS)
+          (cd windows && sha256sum "$exe" | diff - SHA256SUMS)
+          cat arch/SHA256SUMS windows/SHA256SUMS > SHA256SUMS
           # Don't publish an earlier build after a tag was moved.
           test "$(gh api "repos/$GITHUB_REPOSITORY/commits/$GITHUB_REF_NAME" --jq .sha)" = "$GITHUB_SHA"
-          # GitHub follows first parents only and misses releases that came in through a merge.
-          previous=$(gh release view --repo "$GITHUB_REPOSITORY" --json tagName --jq .tagName)
-          gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" \
-            --verify-tag --title "$GITHUB_REF_NAME" --generate-notes --notes-start-tag "$previous" \
-            arch/chengyi-ime-x86_64.pkg.tar.zst arch/SHA256SUMS
+          api="repos/$GITHUB_REPOSITORY/releases/${{ needs.draft.outputs.id }}"
+          test "$(gh api "$api" --jq .draft)" = true
+          gh release upload "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --clobber \
+            "arch/$linux" "windows/$exe" SHA256SUMS
+          for path in "arch/$linux" "windows/$exe" SHA256SUMS; do
+            echo "${path##*/} sha256:$(sha256sum "$path" | cut -d ' ' -f1)"
+          done | sort > expected
+          gh api "$api" --jq '.assets[] | [.name,.digest] | join(" ")' | sort | diff expected -
+          test "$(gh api "repos/$GITHUB_REPOSITORY/commits/$GITHUB_REF_NAME" --jq .sha)" = "$GITHUB_SHA"
+          gh api --method PATCH "$api" -F draft=false --silent
 
   windows-data:
-    if: inputs.package == 'windows'
+    if: github.event_name == 'push' || inputs.package == 'windows'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v5
@@ -150,10 +188,28 @@ jobs:
           }
           $out = New-Item -ItemType Directory -Path "$env:RUNNER_TEMP/windows-release"
           $exe = ./dist/windows/build-installer.ps1 -Stage $stage -Version $version -OutputDir $out.FullName
+          "CHENGYI_INSTALLER=$exe" >> $env:GITHUB_ENV
+      - name: Sign and checksum the installer
+        shell: pwsh
+        env:
+          SIGN_CERT: ${{ secrets.WINDOWS_SIGN_PFX_BASE64 }}
+          SIGN_PASSWORD: ${{ secrets.WINDOWS_SIGN_PASSWORD }}
+        run: |
+          $exe = $env:CHENGYI_INSTALLER
+          $out = Split-Path -Parent $exe
+          if ($env:SIGN_CERT) {
+            $flags = [System.Security.Cryptography.X509Certificates.X509KeyStorageFlags]::UserKeySet
+            $cert = [System.Security.Cryptography.X509Certificates.X509Certificate2]::new(
+              [Convert]::FromBase64String($env:SIGN_CERT), $env:SIGN_PASSWORD, $flags)
+            try {
+              $signature = Set-AuthenticodeSignature -FilePath $exe -Certificate $cert -HashAlgorithm SHA256 `
+                -TimestampServer 'http://timestamp.digicert.com'
+              if ($signature.Status -ne 'Valid' -or !$signature.TimeStamperCertificate) { throw 'Signing failed' }
+            } finally { $cert.Dispose() }
+          } elseif ($env:SIGN_PASSWORD) { throw 'Missing signing certificate' }
           $hash = (Get-FileHash -LiteralPath $exe -Algorithm SHA256).Hash.ToLowerInvariant()
           # sha256sum on Linux reads this file, so end the line with a bare LF.
           [IO.File]::WriteAllText("$out/SHA256SUMS", "$hash  $(Split-Path -Leaf $exe)`n")
-          "CHENGYI_INSTALLER=$exe" >> $env:GITHUB_ENV
       - name: Verify the installer on Windows
         shell: pwsh
         run: ./dist/windows/smoke-installer.ps1 -Installer $env:CHENGYI_INSTALLER -Complete
