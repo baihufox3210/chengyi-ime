@@ -125,6 +125,7 @@ fn effects_map_to_history_events() {
         candidates: vec![],
         costs: vec![],
         shown: None,
+        resegmented: Vec::new(),
         guided_start: None,
         splits: vec![],
         want_prediction: false,
@@ -650,7 +651,7 @@ fn learned_words_are_usable_right_after_learning() {
         e.take_effects()
     };
     for effect in effects {
-        tx.send(HistoryMsg::Effect(effect)).unwrap();
+        tx.send(HistoryMsg::Effect(Box::new(effect))).unwrap();
     }
     wait_for(&shared, "su3cl3", "妳好");
     drop(tx);
@@ -737,13 +738,13 @@ fn lexicon_refreshes_after_enough_recorded_events() {
     let h = spawn_history(&shared, move || recorder_at(path), rx);
     wait_for(&shared, "e03", "感");
     for _ in 0..REFRESH_EVERY {
-        tx.send(HistoryMsg::Effect(Effect::CandidateChosen {
+        tx.send(HistoryMsg::Effect(Box::new(Effect::CandidateChosen {
             ctx: 1,
             program: "kate".into(),
             zhuyin: "ㄍㄢˇ".into(),
             chosen: "敢".into(),
             record: true,
-        }))
+        })))
         .unwrap();
     }
     wait_for(&shared, "e03", "敢");
@@ -759,21 +760,21 @@ fn a_chosen_candidate_applies_once_the_sentence_is_committed() {
     let (tx, rx) = mpsc::channel();
     let h = spawn_history(&shared, move || recorder_at(path), rx);
     wait_for(&shared, "e03", "感");
-    tx.send(HistoryMsg::Effect(Effect::CandidateChosen {
+    tx.send(HistoryMsg::Effect(Box::new(Effect::CandidateChosen {
         ctx: 1,
         program: "kate".into(),
         zhuyin: "ㄍㄢˇ".into(),
         chosen: "敢".into(),
         record: true,
-    }))
+    })))
     .unwrap();
-    tx.send(HistoryMsg::Effect(Effect::Committed {
+    tx.send(HistoryMsg::Effect(Box::new(Effect::Committed {
         ctx: 1,
         program: "kate".into(),
         text: "敢".into(),
         words: vec!["敢".into()],
         record: true,
-    }))
+    })))
     .unwrap();
     wait_for(&shared, "e03", "敢");
     drop(tx);
@@ -788,13 +789,13 @@ fn unrecorded_effects_never_reach_the_boost() {
     let (tx, rx) = mpsc::channel();
     let h = spawn_history(&shared, move || recorder_at(path), rx);
     for _ in 0..REFRESH_EVERY * 2 {
-        tx.send(HistoryMsg::Effect(Effect::CandidateChosen {
+        tx.send(HistoryMsg::Effect(Box::new(Effect::CandidateChosen {
             ctx: 1,
             program: "kate".into(),
             zhuyin: "ㄍㄢˇ".into(),
             chosen: "敢".into(),
             record: false,
-        }))
+        })))
         .unwrap();
     }
     drop(tx);
@@ -913,13 +914,13 @@ fn forgetting_all_learned_words_and_clearing_history() {
     let (tx, rx) = mpsc::channel();
     let h = spawn_history(&shared, move || recorder_at(path), rx);
     add(&tx, "ㄋㄧˇ ㄏㄠˇ", "妳好");
-    tx.send(HistoryMsg::Effect(Effect::CandidateChosen {
+    tx.send(HistoryMsg::Effect(Box::new(Effect::CandidateChosen {
         ctx: 1,
         program: "kate".into(),
         zhuyin: "ㄍㄢˇ".into(),
         chosen: "敢".into(),
         record: true,
-    }))
+    })))
     .unwrap();
     assert_eq!(ask(&tx, AdminReq::ClearActivity), AdminReply::Done);
     assert_eq!(listed(&tx)[0].text, "妳好");
@@ -1293,7 +1294,7 @@ fn private_events_are_discarded_before_queueing() {
     dispatch(&shared, Vec::from(events));
     assert!(matches!(
         rx.try_recv(),
-        Ok(HistoryMsg::Effect(Effect::Committed { record: true, .. }))
+        Ok(HistoryMsg::Effect(effect)) if matches!(*effect, Effect::Committed { record: true, .. })
     ));
     assert!(rx.try_recv().is_err());
 }

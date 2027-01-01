@@ -415,6 +415,7 @@ impl Engine {
         let mut job_alts = vec![None];
         let mut splits = vec![Vec::new()];
         let mut guided_start = None;
+        let mut resegmented = Vec::new();
         let shown_text = shown.map(|segs| segs.iter().map(|g| s.seg_text(g)).collect::<String>());
         if max > 1 {
             costs[0] = Some(0.0);
@@ -469,6 +470,14 @@ impl Engine {
                 }
                 if e.extra {
                     guided_start.get_or_insert(candidates.len());
+                }
+                // Each window rejoins the baseline at its outer edges. Any
+                // different range inside it therefore changes a word boundary.
+                if e.alts
+                    .iter()
+                    .any(|(range, _)| !s.segments.iter().any(|g| g.raw == *range))
+                {
+                    resegmented.push(candidates.len());
                 }
                 splits.push(Self::split_variants(
                     s,
@@ -551,6 +560,7 @@ impl Engine {
             candidates,
             shown,
             costs,
+            resegmented,
             guided_start: guided_start.and_then(std::num::NonZeroUsize::new),
             splits,
             want_prediction: Self::wants_prediction(s),

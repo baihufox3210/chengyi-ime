@@ -119,6 +119,7 @@ pub(crate) struct Reading<'a> {
     starts: Vec<Vec<Found>>,
     alone: bool,
     lead: &'a str,
+    right: &'a str,
     grammar: &'a Grammar,
 }
 
@@ -141,7 +142,7 @@ impl Grammar {
         items: &[(Syllable, usize, usize)],
         syls: &[Syllable],
         lex: &dyn Lexicon,
-        lead: &'a str,
+        (lead, right): (&'a str, &'a str),
         alone: bool,
         cache: &mut WordCache,
     ) -> Reading<'a> {
@@ -194,6 +195,7 @@ impl Grammar {
             starts,
             alone,
             lead,
+            right,
             grammar: self,
         }
     }
@@ -254,7 +256,13 @@ impl Reading<'_> {
             }
             Part::Not { set, anywhere } => {
                 let last = if *anywhere { self.starts.len() } else { at + 1 };
-                if !(at..last).any(|i| self.begins_at(i, set)) {
+                // Like a leading exclusion, a trailing exclusion must see the
+                // adjacent editor text. Never turn that text into editable picks.
+                let excluded_at_cursor = at == self.starts.len()
+                    && self
+                        .grammar
+                        .matches_right(self.right, std::slice::from_ref(set), 0);
+                if !excluded_at_cursor && !(at..last).any(|i| self.begins_at(i, set)) {
                     self.walk(rule, part + 1, at, words, out);
                 }
             }
@@ -356,7 +364,6 @@ impl Reading<'_> {
         &mut self,
         shown: &[Shown],
         words: &[Segment],
-        right: &str,
     ) -> Vec<(Agreement, bool)> {
         if shown.len() != self.starts.len() {
             return Vec::new();
@@ -383,7 +390,7 @@ impl Reading<'_> {
                         .matches_left(self.lead, &rule.left, rule.left_gap)
                     || !self
                         .grammar
-                        .matches_right(right, &rule.right, rule.right_gap)
+                        .matches_right(self.right, &rule.right, rule.right_gap)
                 {
                     continue;
                 }

@@ -783,8 +783,14 @@ impl Predictor {
         {
             return Some(pick);
         }
-        // Limit the second pass to one challenger. Keep the decoder's
-        // existing word checks for any edit that changes multiple characters.
+        // Keep independent word checks and cursor-specific rescoring intact.
+        if job.context.trim().is_empty()
+            && job.right_context.is_empty()
+            && let Some(index) = self.continuation_choice(job, pick.index, stale)
+        {
+            return Some(Pick::whole(index));
+        }
+        // The clause comparison below only handles single-character edits.
         let proposed = pick.index > 0;
         let index = if proposed {
             pick.index
@@ -801,6 +807,98 @@ impl Predictor {
             Some(false) => Pick::whole(0),
             None => pick,
         })
+    }
+
+    // A frequent prefix can win even when it predicts the rest of the input
+    // poorly. Compare P(tail | prefix) with the same tokenizer and framing
+    // for both alternatives. Each pair has its own common suffix boundary.
+    fn continuation_choice(
+        &mut self,
+        job: &LlmJob,
+        proposed: usize,
+        stale: &dyn Fn() -> bool,
+    ) -> Option<usize> {
+        // Restrict this additional batch to a short, ambiguous opening.
+        // uniform_han guarantees three UTF-8 bytes per syllable in every path.
+        const HAN: usize = 3;
+        const MAX_PREFIX: usize = 3;
+        const MAX_SUFFIX: usize = 6;
+        const MAX_RIVALS: usize = 2;
+        let base = job.candidates.first()?;
+        if stale() || base.len() < 4 * HAN || !Self::uniform_han(job) {
+            return None;
+        }
+        let mut batch = Vec::new();
+        let mut choices = Vec::new();
+        for i in 1..job.ordinary_len() {
+            if proposed != 0 && proposed != i {
+                continue;
+            }
+            let gap = job.cost(i)? - job.cost(0)?;
+            if !gap.is_finite() || gap.abs() > 5.0 || !job.split(i).is_empty() {
+                continue;
+            }
+            let alt = &job.candidates[i];
+            let mut changes = base
+                .char_indices()
+                .zip(alt.chars())
+                .filter(|((_, a), b)| a != b);
+            let Some(((start, _), _)) = changes.next() else {
+                continue;
+            };
+            let last = changes.last().map_or(start, |((at, _), _)| at);
+            if last == start && !job.resegmented.contains(&i) {
+                continue;
+            }
+            // Include at least two characters on each side. A lone initial
+            // character has a very different prior from a complete word.
+            let end = (last + HAN).max(2 * HAN);
+            if end > MAX_PREFIX * HAN || base.len() - end < 2 * HAN {
+                continue;
+            }
+            let right = base.len().min(end + MAX_SUFFIX * HAN);
+            for indent in ["", "　"] {
+                for text in [base, alt] {
+                    batch.push(format!("{indent}{}", &text[..right]));
+                    batch.push(format!("{indent}{}", &text[..end]));
+                }
+            }
+            choices.push((i, gap));
+            if choices.len() == MAX_RIVALS {
+                break;
+            }
+        }
+        if choices.is_empty() || stale() {
+            return None;
+        }
+        let scores = self.model.score_until(NEUTRAL_CONTEXT, &batch, stale)?;
+        if scores.len() != batch.len() || stale() {
+            return None;
+        }
+        // Orient the differences against the first pass winner, including
+        // when a refinement asks about the same pair in reverse order.
+        let sign = if proposed == 0 { 1.0 } else { -1.0 };
+        let mut best = None;
+        for ((index, gap), s) in choices.into_iter().zip(scores.as_chunks::<8>().0) {
+            if !s.iter().all(|v| v.is_finite()) {
+                continue;
+            }
+            let joint = ((s[2] - s[0]) + (s[6] - s[4])) * 0.5;
+            let prior = ((s[3] - s[1]) + (s[7] - s[5])) * 0.5;
+            let suffix = joint - prior;
+            // Penalize a worse joint score, without counting a better one
+            // twice. Ambiguous evidence leaves the first pass untouched.
+            let evidence = sign * suffix + (joint * sign).min(0.0);
+            let threshold = 1.5 + 0.35 * (sign * gap).max(0.0);
+            // Only discount a demonstrably strong, conflicting prefix prior.
+            if -sign * prior >= self.cfg.switch_bias && evidence > threshold {
+                if best.is_some() {
+                    return None;
+                }
+                best = Some(if proposed == 0 { index } else { 0 });
+            }
+        }
+        best
     }
 
     fn single_edit(base: &str, alt: &str) -> Option<(usize, char, char)> {
@@ -862,7 +960,17 @@ impl Predictor {
             return None;
         }
         let internal = at > 0 && !reset;
-        if internal && !proposed && (left.chars().count() < 2 || right.chars().count() < 3) {
+        let short_lead = internal
+            && !proposed
+            && job.context.is_empty()
+            && job.right_context.is_empty()
+            && left.chars().count() == 1
+            && right.chars().count() >= 2;
+        if internal
+            && !proposed
+            && !short_lead
+            && (left.chars().count() < 2 || right.chars().count() < 3)
+        {
             return None;
         }
         let left = &left[tail_start(&left, 8)..];
@@ -886,11 +994,18 @@ impl Predictor {
         } else {
             // Average sentence and indented paragraph starts in a single batch.
             // Neither framing token is ever returned to the application.
-            let mut batch = Vec::with_capacity(if contrast { 8 } else { 4 });
+            let mut batch = Vec::with_capacity(if contrast || short_lead { 8 } else { 4 });
             for prefix in [left, ""].into_iter().take(if contrast { 2 } else { 1 }) {
                 for indent in ["", "　"] {
                     for c in [a, b] {
                         batch.push(format!("{indent}{prefix}{c}{right}"));
+                    }
+                }
+            }
+            if short_lead {
+                for indent in ["", "　"] {
+                    for c in [a, b] {
+                        batch.push(format!("{indent}{left}{c}"));
                     }
                 }
             }
@@ -900,13 +1015,24 @@ impl Predictor {
             }
             let advantage = |s: &[f32]| ((s[1] - s[0]) + (s[3] - s[2])) * 0.5;
             let joint = advantage(&scores);
+            if short_lead {
+                let prefix = advantage(&scores[4..]);
+                // With a single preceding character, require both the prefix
+                // and the full clause to support the edit. A common prefix
+                // alone must not win against a contradictory continuation.
+                if !prefix.is_finite() || prefix <= 0.0 || joint < prefix - self.cfg.switch_bias {
+                    return None;
+                }
+            }
             if contrast {
                 joint - 0.5 * advantage(&scores[4..]).max(0.0)
             } else {
                 joint
             }
         };
-        let margin = if internal {
+        let margin = if short_lead {
+            gain - 0.75 - 0.25 * gap.max(0.0)
+        } else if internal {
             Self::fused(&self.cfg, job, gain, index)
         } else {
             gain - 0.25 - 0.20 * gap.max(0.0)

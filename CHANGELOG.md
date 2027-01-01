@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+## 1.15.15 — 2027-01-01
+
+- Use the words that follow, including text after the cursor, to tell apart homophones and word boundaries, as in 只到明天 and 指導老師, or 在處理 and 再處理一次.
+- Let the on-device language model compare competing word boundaries by how the sentence continues. The model is unchanged, and text you picked yourself or added to your dictionary stays.
+- Add grammar rules for phrases with 只 and similar words that the model cannot separate, such as 只試了一次就.
+
 ## 1.15.14 — 2027-01-01
 
 - Weigh earlier automatic corrections again as you keep typing. A correction made when only 只 was typed could hold on to the wrong word, turning 只適合 into 只是和 and 只到 into 指導 depending on how fast you typed. Typing speed now rarely changes the result. The language model is unchanged.

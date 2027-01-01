@@ -132,7 +132,6 @@ pub(super) fn guided_walk(
     let protected = |g: &Segment| {
         fixed_word(s, g)
             || lex.is_user_word(&g.text, &g.syllables)
-            || lex.is_preferred_spelling(&g.text)
             || picks.iter().any(|p| overlaps(&p.raw, &g.raw))
     };
     for run in s.segments.chunk_by(|a, b| protected(a) == protected(b)) {
@@ -498,9 +497,16 @@ pub(super) fn window_edits(
             }
             for (delta, path, added) in ranked {
                 if delta > WINDOW_MAX_DELTA
-                    || preferred
-                        .iter()
-                        .any(|o| !path.iter().any(|g| g.raw == o.raw && g.text == o.text))
+                    || preferred.iter().any(|old| {
+                        // A spelling preference protects the word, not its
+                        // segmentation. Only reopen it for a dictionary word
+                        // spanning an old boundary (只是 | 用 -> 只 | 適用).
+                        !path.iter().any(|new| {
+                            new.raw == old.raw && new.text == old.text
+                                || overlaps(&new.raw, &old.raw)
+                                    && (new.raw.start < old.raw.start || new.raw.end > old.raw.end)
+                        })
+                    })
                     || text_matches(shown, path.iter().map(|g| g.text.as_str()))
                 {
                     continue;

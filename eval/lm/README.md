@@ -68,3 +68,28 @@ target/release/ime-cli eval --llm --right eval/lm/cursor-pairs.tsv
 ```
 
 第一組涵蓋整句、分段輸入和前一句重複用詞。第二組固定游標兩側的文字，測試只補一部分時的候選排序。短語可能有多種合理解讀，期望欄記錄這組測試要表達的意思。
+
+## 後續輸入改變分詞
+
+`selection.tsv` 測試連打與已送出前文的情況，涵蓋「只到明天／指導老師」、「在處理／再處理一次」及「將註釋改成中文／他將注視著我」。`selection-cursor.tsv` 把部分線索放在游標右邊，只比對輸入法應補入的文字。
+
+沿用上面的詞庫與模型設定。省略 `--llm` 可測解碼器。加上 `--paced` 會在每次按鍵後等候模型回應，用來檢查較早的選字是否妨礙後續分詞。
+
+```sh
+target/release/ime-cli eval --llm eval/lm/selection.tsv
+target/release/ime-cli eval --llm --paced eval/lm/selection.tsv
+target/release/ime-cli eval --llm --right eval/lm/selection-cursor.tsv
+target/release/ime-cli eval --llm --paced --right eval/lm/selection-cursor.tsv
+```
+
+## 分詞與後文挑戰集
+
+`continuation.tsv` 收錄 216 組連續輸入，保留目前仍會選錯的例子。前 131 組用來檢查分詞、字形與常用短語，後 85 組加入不同地點、受詞和日常句子。測試逐字比對，連「台北」和「臺北」也會算成不同結果。這些例子用於開發比較，不能代表日常輸入的準確率。
+
+使用相同的詞庫、詞頻、詞對與 GGUF 模型，比較修改前後的每一題。只要有一題不符，指令就會回傳 1。
+
+```sh
+target/release/ime-cli eval --llm eval/lm/continuation.tsv
+```
+
+遇到開頭有兩種分詞的短句，例如「只是｜用」和「只｜適用」，先看候選清單中有沒有兩種分法，再看重排結果。引擎會在一次批次評分中比較開頭及接上後文的分數。若後文明顯支持另一個分法，便能調整原本偏好常見開頭的結果。遇到多個競爭者同時達到門檻，保留第一輪的選擇。已手選的文字和使用者自訂詞仍受保護。

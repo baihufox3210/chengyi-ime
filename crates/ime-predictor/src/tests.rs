@@ -73,6 +73,7 @@ pub(super) fn job(c: &[&str]) -> LlmJob {
         candidates: c.iter().map(|s| s.to_string()).collect(),
         costs: vec![],
         shown: None,
+        resegmented: Vec::new(),
         guided_start: None,
         splits: vec![],
         want_prediction: false,
@@ -1386,4 +1387,64 @@ fn a_confirmed_correction_can_still_complete_the_word_on_screen() {
     let result = p.run(&j);
     assert_eq!(result.best, Some(1));
     assert_eq!(result.ghost.as_deref(), Some("們家"));
+}
+
+#[test]
+fn continuation_evidence_is_symmetric_and_rejects_ambiguous_edits() {
+    // Synthetic strings avoid any dependency on grammar or dictionary data.
+    // 甲乙 is common in isolation, but it predicts the ending poorly.
+    let mut p = fake(&[("甲乙", 6.0), ("甲乙丙丁", -6.5)], None);
+    let mut j = job(&["甲乙丙丁", "戊己丙丁"]);
+    j.costs = vec![Some(0.), Some(2.)];
+    assert_eq!(p.continuation_choice(&j, 0, &|| false), Some(1));
+    j.candidates.swap(0, 1);
+    j.costs.swap(0, 1);
+    assert_eq!(p.continuation_choice(&j, 1, &|| false), Some(0));
+    j.candidates.swap(0, 1);
+    j.costs.swap(0, 1);
+    j.candidates.push("庚辛丙丁".into());
+    j.costs.push(Some(1.));
+    assert_eq!(p.continuation_choice(&j, 0, &|| false), None);
+}
+
+#[test]
+fn continuation_evidence_respects_word_checks_costs_cancellation_and_suffix_length() {
+    let mut p = fake(&[("甲乙", 6.0), ("甲乙丙丁", -6.5)], None);
+    let mut j = job(&["甲乙丙丁", "戊己丙丁"]);
+    j.costs = vec![Some(0.), Some(1.)];
+    assert_eq!(p.continuation_choice(&j, 0, &|| true), None);
+    j.splits = vec![vec![], vec!["甲己丙丁".into(), "戊乙丙丁".into()]];
+    assert_eq!(p.continuation_choice(&j, 0, &|| false), None);
+    j.splits.clear();
+    j.costs[1] = Some(12.);
+    assert_eq!(p.continuation_choice(&j, 0, &|| false), None);
+    j.costs[1] = Some(f32::NAN);
+    assert_eq!(p.continuation_choice(&j, 0, &|| false), None);
+    j.costs[1] = Some(1.);
+    j.candidates[1] = "戊己丙庚".into();
+    assert_eq!(p.continuation_choice(&j, 0, &|| false), None);
+    j.candidates[1] = "abcd".into();
+    assert_eq!(p.continuation_choice(&j, 0, &|| false), None);
+}
+
+#[test]
+fn a_single_character_needs_a_new_boundary_for_prefix_discounting() {
+    let mut p = fake(&[("甲乙", 6.0), ("甲乙丙丁", -6.5)], None);
+    let mut j = job(&["甲乙丙丁", "甲己丙丁"]);
+    j.costs = vec![Some(0.), Some(1.)];
+    assert_eq!(p.continuation_choice(&j, 0, &|| false), None);
+    j.resegmented.push(1);
+    assert_eq!(p.continuation_choice(&j, 0, &|| false), Some(1));
+}
+
+#[test]
+fn a_short_left_context_requires_support_before_and_after_the_edit() {
+    let mut j = job(&["甲乙丙丁", "甲己丙丁"]);
+    j.costs = vec![Some(0.), Some(1.)];
+    let mut p = fake(&[("甲己", 3.), ("甲己丙丁", -0.5)], None);
+    assert_eq!(p.local_choice(&j, 1, false, &|| false), Some(true));
+    let mut p = fake(&[("甲己", 5.), ("甲己丙丁", -2.)], None);
+    assert_eq!(p.local_choice(&j, 1, false, &|| false), None);
+    let mut p = fake(&[("甲己丙丁", 3.)], None);
+    assert_eq!(p.local_choice(&j, 1, false, &|| false), None);
 }

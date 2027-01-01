@@ -385,9 +385,16 @@ fn context_gaps_respect_word_and_clause_boundaries() {
         ("先A", "試一次", false),
         ("先", "A一次", false),
     ] {
-        let mut reading = grammar.read(&items, &[items[0].0], &lex, lead, false, &mut cache);
+        let mut reading = grammar.read(
+            &items,
+            &[items[0].0],
+            &lex,
+            (lead, right),
+            false,
+            &mut cache,
+        );
         assert_eq!(
-            !reading.agreements(&[(0..1, '再')], &[], right).is_empty(),
+            !reading.agreements(&[(0..1, '再')], &[]).is_empty(),
             matches,
             "{lead}[]{right}"
         );
@@ -468,4 +475,55 @@ fn only_fixed_characters_can_change_tone_at_a_boundary() {
             expected
         );
     }
+}
+
+#[test]
+fn trailing_exclusions_see_the_next_word_across_the_cursor() {
+    let grammar = Grammar::parse("8 將 註釋 !著|螢幕\n").unwrap();
+    let lex = MemLexicon::from_tsv("將\tㄐㄧㄤ\t100\n註釋\tㄓㄨˋ ㄕˋ\t100\n").unwrap();
+    let syls = ["ㄐㄧㄤ", "ㄓㄨˋ", "ㄕˋ"].map(syllable);
+    let items = [(syls[0], 0, 1), (syls[1], 1, 2), (syls[2], 2, 3)];
+    let shown = [(0..1, '僵'), (1..2, '住'), (2..3, '是')];
+    let mut cache = WordCache::default();
+    for (right, expected) in [
+        ("", true),
+        ("改成中文", true),
+        ("著我", false),
+        ("螢幕", false),
+        ("，螢幕", true),
+    ] {
+        let mut reading = grammar.read(&items, &syls, &lex, ("", right), false, &mut cache);
+        let matches = reading.agreements(&shown, &[]);
+        assert_eq!(!matches.is_empty(), expected, "{right}");
+        if let Some((agreement, _)) = matches.first() {
+            assert_eq!(agreement.picks.len(), shown.len());
+        }
+    }
+}
+
+#[test]
+fn editing_and_gaze_resegment_the_same_reading_without_overriding_manual_choices() {
+    let lex = MemLexicon::from_tsv(
+        "將\tㄐㄧㄤ\t1000\n僵住\tㄐㄧㄤ ㄓㄨˋ\t9000\n是\tㄕˋ\t9000\n\
+         註釋\tㄓㄨˋ ㄕˋ\t500\n注視\tㄓㄨˋ ㄕˋ\t1000\n著\tㄓㄜ˙\t1000\n",
+    )
+    .unwrap();
+    let mut decoder = Decoder::new(DecodeConfig::default());
+    let keys = "ㄐㄧㄤ ㄓㄨˋ ㄕˋ";
+    assert_eq!(
+        at_cursor(&mut decoder, &lex, "", keys, "改成中文", &[]),
+        "將註釋"
+    );
+    assert_eq!(
+        at_cursor(&mut decoder, &lex, "", keys, "著我", &[]),
+        "將注視"
+    );
+    assert_eq!(
+        at_cursor(&mut decoder, &lex, "", "ㄐㄧㄤ ㄓㄨˋ ㄕˋ ㄓㄜ˙", "", &[]),
+        "將注視著"
+    );
+    assert_eq!(
+        at_cursor(&mut decoder, &lex, "", keys, "", &[lock(0..2, "僵住")]),
+        "僵住是"
+    );
 }

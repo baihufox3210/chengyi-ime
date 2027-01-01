@@ -27,7 +27,7 @@ impl Revision {
             items,
             &run.syls,
             run.lex,
-            run.lead,
+            (run.lead, run.right),
             run.alone,
             &mut self.words,
         );
@@ -56,7 +56,7 @@ impl Revision {
         let mut tried: Vec<Vec<Lock>> = Vec::new();
         for round in 0..=REVISIONS {
             let shown = grammar::characters(&words, run.spans);
-            let mut agreements = reading.agreements(&shown, &words, run.right);
+            let mut agreements = reading.agreements(&shown, &words);
             // Explicit choices and grammar take priority. Look up a crossing
             // word only if the boundary is still undecided, at most once per run.
             for ((item, left, right), cached) in edges.into_iter().zip(&adjacent) {

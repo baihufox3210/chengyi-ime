@@ -546,7 +546,7 @@ fn dispatch(shared: &Arc<Shared>, effects: Vec<Effect>) {
             | Effect::WordLearned { record: false, .. } => {}
             other => {
                 if let Some(tx) = &shared.history {
-                    tx.send(HistoryMsg::Effect(other)).ok();
+                    tx.send(HistoryMsg::Effect(Box::new(other))).ok();
                 }
             }
         }

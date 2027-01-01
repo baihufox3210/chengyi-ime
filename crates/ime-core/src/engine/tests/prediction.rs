@@ -1329,3 +1329,23 @@ fn batched_walk_groups_independent_forks_and_keeps_the_side_budget() {
     assert_eq!(rounds, [vec![""], vec!["你", "妳", "擬"], vec!["你好"]]);
     assert!(e.install_llm(prepared).is_some());
 }
+
+#[test]
+fn preferred_spelling_allows_a_word_across_the_old_boundary() {
+    let lex = concat!(
+        "只是\tㄓˇ ㄕˋ\t2000\n祇是\tㄓˇ ㄕˋ\t20\n指示\tㄓˇ ㄕˋ\t1000\n",
+        "只\tㄓˇ\t500\n是\tㄕˋ\t900\n用\tㄩㄥˋ\t1000\n適用\tㄕˋ ㄩㄥˋ\t500\n",
+        "來\tㄌㄞˊ\t200\n#! prefer-spelling 祇是 只是\n",
+    );
+    let mut e = engine_with(lex, EngineConfig::default());
+    type_str(&mut e, "53g4m/4x96");
+    let job = last_job(&mut e);
+    assert_eq!(job.candidates[0], "只是用來");
+    let idx = job.candidates.iter().position(|c| c == "只適用來").unwrap();
+    assert!(job.resegmented.contains(&idx));
+    assert!(
+        !job.candidates
+            .iter()
+            .any(|c| c.starts_with("祇是") || c.starts_with("指示"))
+    );
+}

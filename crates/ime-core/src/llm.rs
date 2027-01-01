@@ -27,6 +27,8 @@ pub struct LlmJob {
     /// this is the index of the composition on screen.
     pub shown: Option<usize>,
     pub costs: Vec<Option<f32>>,
+    /// Indices whose dictionary word boundaries differ from candidate zero.
+    pub resegmented: Vec<usize>,
     /// Start of optional model-expanded paths, after the ordinary batch.
     pub guided_start: Option<std::num::NonZeroUsize>,
     pub splits: Vec<Vec<String>>,
@@ -45,6 +47,7 @@ impl LlmJob {
             candidates: vec![String::new()],
             shown: None,
             costs: vec![None],
+            resegmented: Vec::new(),
             guided_start: None,
             splits: Vec::new(),
             want_prediction: false,
@@ -131,6 +134,7 @@ mod tests {
             candidates: vec!["很好".into(), "很糟".into()],
             shown: None,
             costs: vec![],
+            resegmented: Vec::new(),
             guided_start: None,
             splits: vec![],
             want_prediction: true,

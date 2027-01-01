@@ -1,7 +1,7 @@
 use super::*;
 
 pub(super) enum HistoryMsg {
-    Effect(Effect),
+    Effect(Box<Effect>),
     Admin(AdminReq, Sender<AdminReply>),
     Refresh,
 }
@@ -220,6 +220,7 @@ pub(super) fn history_worker(
                 refresh(shared, &base, &mut rec);
             }
             Ok(HistoryMsg::Effect(eff)) => {
+                let eff = *eff;
                 let Some((ev, record)) = to_event(eff) else {
                     continue;
                 };
