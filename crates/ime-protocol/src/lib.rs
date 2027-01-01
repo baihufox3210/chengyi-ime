@@ -199,6 +199,7 @@ pub enum AdminReq {
     ModelStatus,
     SetModel { path: String },
     ListPlugins,
+    Version,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -290,6 +291,7 @@ pub enum AdminReply {
     Error(String),
     Model(ModelInfo),
     Plugins(Vec<PluginInfo>),
+    Version(String),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -644,6 +646,7 @@ impl Frame {
                         w.str(path)?;
                     }
                     AdminReq::ListPlugins => w.u8(8),
+                    AdminReq::Version => w.u8(11),
                     AdminReq::ListWordsFrom { offset } => {
                         w.u8(9);
                         w.u32(*offset);
@@ -678,6 +681,10 @@ impl Frame {
                         w.str(&m.device)?;
                         w.str(&m.error)?;
                         w.bool(m.locked);
+                    }
+                    AdminReply::Version(version) => {
+                        w.u8(6);
+                        w.str(version)?;
                     }
                     AdminReply::Plugins(plugins) => {
                         w.u8(5);
@@ -774,6 +781,7 @@ impl Frame {
                     6 => AdminReq::ModelStatus,
                     7 => AdminReq::SetModel { path: r.str()? },
                     8 => AdminReq::ListPlugins,
+                    11 => AdminReq::Version,
                     9 => AdminReq::ListWordsFrom { offset: r.u32()? },
                     t => {
                         return Err(ProtoError::UnknownTag {
@@ -807,6 +815,7 @@ impl Frame {
                         AdminReply::Words { total, words }
                     }
                     2 => AdminReply::Done,
+                    6 => AdminReply::Version(r.str()?),
                     3 => AdminReply::Error(r.str()?),
                     4 => AdminReply::Model(ModelInfo {
                         path: r.str()?,

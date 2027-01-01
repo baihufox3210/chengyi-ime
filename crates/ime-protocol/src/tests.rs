@@ -182,6 +182,14 @@ fn admin_frames_roundtrip() {
             id: 8,
             req: AdminReq::ListPlugins,
         },
+        Frame::Admin {
+            id: 11,
+            req: AdminReq::Version,
+        },
+        Frame::AdminReply {
+            id: 11,
+            reply: AdminReply::Version("1.2.3".into()),
+        },
         Frame::AdminReply {
             id: 1,
             reply: AdminReply::Words {

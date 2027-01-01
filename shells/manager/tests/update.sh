@@ -47,7 +47,9 @@ curl() {
 pacman() {
     case "$1" in
         -Q) echo "chengyi-ime $(cat "$dir/version")" ;;
-        -Qip) echo "Architecture : x86_64" ;;
+        -Qip)
+            if [[ $scenario == wrong_arch ]]; then echo "Architecture : aarch64"
+            else echo "Architecture : x86_64"; fi ;;
         -Qp)
             echo "$2" >> "$dir/package-queries"
             if [[ $scenario == mismatch ]]; then echo 'other 2.0.0-1'
@@ -86,8 +88,13 @@ bash() {
     fi
 }
 
+df() {
+    if [[ $scenario == no_space ]]; then echo 0
+    else command df "$@"; fi
+}
+
 payload=fixture
-for scenario in offline invalid current newer corrupt mismatch cancel install_failed success reload_failed; do
+for scenario in offline invalid current newer corrupt mismatch wrong_arch no_space cancel install_failed success reload_failed; do
     XDG_CACHE_HOME=$dir/$scenario
     rm -f "$dir"/{download,auth,restarts}
     tag_fixture=v2.0.0

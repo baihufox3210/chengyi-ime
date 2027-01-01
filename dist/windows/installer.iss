@@ -358,6 +358,7 @@ begin
   if CurStep <> ssPostInstall then
     exit;
   CleanUpAsideFiles;
+  try
 #if FileExists(StageDir + "\models\model.gguf")
   if not FileExists(ExpandConstant('{app}\models\model.gguf')) or
      not FileExists(ExpandConstant('{app}\lexicon.bin')) or
@@ -368,7 +369,6 @@ begin
 #endif
   { StopProcesses closed the daemon, so start it again even if a later step fails. An upgrade
     keeps the registration of the previous version. }
-  try
     RegisterInputMethod;
   finally
     StartPrograms;

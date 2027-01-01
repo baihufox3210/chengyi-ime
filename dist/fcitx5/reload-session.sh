@@ -89,7 +89,7 @@ verify_session() {
     fi
 }
 
-if [[ ${1:-} == --check ]]; then
+if [[ ${1:-} == --check || ${0##*/} == session-check ]]; then
     systemctl --user is-active --quiet chengyi-ime-daemon || exit 1
     timeout 3s /usr/bin/chengyi-ime-daemon --check >/dev/null 2>&1 || exit 1
     owner=$(fcitx_owner) || exit 1
@@ -110,6 +110,10 @@ elif ! systemctl --user restart chengyi-ime-daemon; then
     daemon_ok=false
 fi
 
+if ! dbus_call ListNames >/dev/null; then
+    echo "無法連線至使用者 D-Bus，請在桌面工作階段重試。"
+    exit 1
+fi
 old_owner=$(fcitx_owner) || old_owner=
 # Replace in one step so the existing instance stays available until Fcitx
 # handles the handover. A standalone start also recovers a failed handover.

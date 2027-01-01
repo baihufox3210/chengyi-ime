@@ -580,6 +580,35 @@ extern "C" fn collect_model(
 }
 
 #[test]
+fn c_api_reports_service_version() {
+    extern "C" fn collect(user: *mut c_void, version: *const c_char) {
+        unsafe {
+            *user.cast::<String>() = CStr::from_ptr(version).to_string_lossy().into_owned();
+        }
+    }
+    let d = Dir::new();
+    let ep = d.endpoint();
+    let seen = admin_server(&ep, |_| {
+        vec![Frame::AdminReply {
+            id: 0,
+            reply: AdminReply::Version("1.15.9".into()),
+        }]
+    });
+    let endpoint = CString::new(ep).unwrap();
+    let mut value = String::new();
+    unsafe {
+        let client = ime_client_new(endpoint.as_ptr());
+        assert_eq!(
+            ime_admin_version(client, Some(collect), (&mut value as *mut String).cast()),
+            1
+        );
+        ime_client_free(client);
+    }
+    assert_eq!(seen.recv().unwrap(), AdminReq::Version);
+    assert_eq!(value, "1.15.9");
+}
+
+#[test]
 fn c_api_reports_and_switches_the_model() {
     let d = Dir::new();
     let ep = d.endpoint();

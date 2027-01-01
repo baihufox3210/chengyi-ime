@@ -573,6 +573,7 @@ fn serve(shared: &Arc<Shared>, stream: transport::Stream) -> io::Result<()> {
                         AdminReq::ModelStatus | AdminReq::SetModel { .. } => {
                             model_admin(shared, req)
                         }
+                        AdminReq::Version => AdminReply::Version(env!("CARGO_PKG_VERSION").into()),
                         AdminReq::ListPlugins => lock(&shared.plugin_catalog).clone(),
                         req => ask_history(shared, req),
                     };
@@ -729,7 +730,7 @@ fn run(args: Args) -> io::Result<()> {
         Arc::new(EnglishLexicon::from_list(&english_src).map_err(|e| invalid("英文字表", e))?);
     let mut maps = Vec::new();
     drop(english_src);
-    let timing = std::env::var_os("IME_LLM_TIMING").is_some();
+    let timing = std::env::var_os("IME_LLM_TIMING").is_some_and(|v| v != "0");
     let start = Instant::now();
     let (lexicon, sample_lexicon) = load_lexicon(args.lexicon.as_deref(), &mut maps)?;
     let lexicon_time = start.elapsed();

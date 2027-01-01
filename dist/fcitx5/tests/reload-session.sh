@@ -38,6 +38,7 @@ timeout() {
 busctl() {
     shift 3
     case $4 in
+        ListNames) [[ $scenario != no_bus ]] ;;
         GetNameOwner)
             if [[ ! -f $dir/replaced || $scenario == same_owner ]]; then
                 echo 's ":1.1"'
@@ -95,6 +96,7 @@ test_reload() {
     fi
 }
 
+test_reload no_bus 1 'D-Bus'
 test_reload stale_ui 1 'Classic UI'
 test_reload patched_ui 0 ''
 bash "$script" --check

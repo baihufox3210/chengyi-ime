@@ -10,6 +10,8 @@
 #include <QStandardPaths>
 #include <QSysInfo>
 #include <QVersionNumber>
+#include <QStorageInfo>
+
 
 namespace {
 
@@ -19,13 +21,16 @@ constexpr qint64 kMaxChecksums = 64 * 1024;
 constexpr qint64 kMaxInstaller = 1024LL * 1024 * 1024;
 
 QByteArray digestOf(const QByteArray &sums, const QByteArray &name) {
+    QByteArray result;
     for (const auto &line : sums.split('\n')) {
         const auto fields = line.simplified().split(' ');
         static const QRegularExpression sha256(QStringLiteral("^[0-9a-fA-F]{64}$"));
-        if (fields.size() == 2 && fields[1] == name &&
-            sha256.match(QString::fromLatin1(fields[0])).hasMatch()) return fields[0].toLower();
+        if (fields.size() < 2 || fields[1] != name) continue;
+        if (!result.isEmpty() || fields.size() != 2 ||
+            !sha256.match(QString::fromLatin1(fields[0])).hasMatch()) return {};
+        result = fields[0].toLower();
     }
-    return {};
+    return result;
 }
 
 QString downloadRoot() {
@@ -105,6 +110,12 @@ void ReleaseUpdate::install() {
 
 void ReleaseUpdate::finish(const QString &tag, const QString &error) {
     const bool checking = state_ == State::Checking;
+    // A declined UAC prompt should not cost another download. Only retain
+    // completed installers and always rehash a private copy before launching.
+    if (state_ == State::Installing && !error.isEmpty() && file_) {
+        const auto cache = QDir(downloadRoot()).filePath(installerName() + ".cache");
+        if (!QFile::exists(cache)) file_->rename(cache);
+    }
     file_.reset();
     downloadLock_.reset();
     directory_.reset();
@@ -152,12 +163,16 @@ void ReleaseUpdate::readChecksums(const QString &tag) {
             finish({}, QStringLiteral("無法取得安裝檔校驗碼。"));
             return;
         }
+        if (reply->bytesAvailable() > kMaxChecksums) {
+            finish({}, QStringLiteral("校驗碼檔案過大。"));
+            return;
+        }
         const auto sums = reply->read(kMaxChecksums);
         const auto name = installerName().toLatin1();
         const auto digest = digestOf(sums, name);
         if (state_ == State::Checking && !sums.contains(name) &&
             !digestOf(sums, "chengyi-ime-x86_64.pkg.tar.zst").isEmpty()) {
-            // Stable releases currently ship only the Arch package.
+            // Older releases may have only the Arch package.
             finish({}, {});
         } else if (digest.isEmpty()) {
             finish({}, QStringLiteral("%1 還沒有 Windows 安裝檔。").arg(tag));
@@ -169,7 +184,7 @@ void ReleaseUpdate::readChecksums(const QString &tag) {
     });
 }
 
-void ReleaseUpdate::download(const QString &tag, const QByteArray &digest) {
+void ReleaseUpdate::download(const QString &tag, const QByteArray &digest, bool allowCache) {
     const auto root = downloadRoot();
     if (root.isEmpty() || !QDir().mkpath(root)) {
         finish({}, QStringLiteral("無法建立更新目錄。"));
@@ -190,9 +205,25 @@ void ReleaseUpdate::download(const QString &tag, const QByteArray &digest) {
         return;
     }
     setState(State::Downloading);
-    emit status(QStringLiteral("正在下載 %1…").arg(tag));
-    auto *reply = get(QUrl(releases_.toString() + QStringLiteral("/download/%1/%2").arg(tag, installerName())), true);
+    const QFileInfo cache(QDir(root).filePath(installerName() + ".cache"));
+    const auto cachedCopy = directory_->filePath(QStringLiteral("previous.cache"));
+    const bool reuse = allowCache && cache.isFile() && !cache.isSymLink() && cache.size() <= kMaxInstaller &&
+                       QFile::rename(cache.filePath(), cachedCopy);
+    emit status(reuse ? QStringLiteral("正在驗證快取中的 %1…").arg(tag)
+                      : QStringLiteral("正在下載 %1…").arg(tag));
+    const auto url = reuse ? QUrl::fromLocalFile(cachedCopy)
+                           : QUrl(releases_.toString() + QStringLiteral("/download/%1/%2").arg(tag, installerName()));
+    auto *reply = get(url, true);
     reply->setReadBufferSize(1024 * 1024);
+    connect(reply, &QNetworkReply::metaDataChanged, this, [this, reply] {
+        if (reply->attribute(QNetworkRequest::RedirectionTargetAttribute).isValid()) return;
+        const auto size = reply->header(QNetworkRequest::ContentLengthHeader).toLongLong();
+        const auto free = QStorageInfo(directory_->path()).bytesAvailable();
+        if (size > kMaxInstaller || (free >= 0 && size > free)) {
+            reply->setProperty("tooLarge", true);
+            reply->abort();
+        }
+    });
     auto hash = std::make_shared<QCryptographicHash>(QCryptographicHash::Sha256);
     auto written = std::make_shared<bool>(true);
     const auto store = [this, reply, hash, written] {
@@ -204,17 +235,29 @@ void ReleaseUpdate::download(const QString &tag, const QByteArray &digest) {
     connect(reply, &QNetworkReply::readyRead, this, [reply, store] {
         if (!store()) reply->abort();
     });
-    connect(reply, &QNetworkReply::downloadProgress, this, [this, tag, shown = -1](qint64 received, qint64 total) mutable {
+    connect(reply, &QNetworkReply::downloadProgress, this, [this, tag, reuse, shown = -1](qint64 received, qint64 total) mutable {
         const int percent = total > 0 ? static_cast<int>(received * 100 / total) : 0;
-        if (percent == shown) return;
+        if (reuse || percent == shown) return;
         shown = percent;
-        emit status(QStringLiteral("正在下載 %1（%2%），請保持視窗開啟。").arg(tag).arg(percent));
+        const auto progress = total > 0
+            ? QStringLiteral("%1% / %2 MiB").arg(percent).arg(total / 1048576)
+            : QStringLiteral("%1 MiB").arg(received / 1048576);
+        emit status(QStringLiteral("正在下載 %1（%2），請保持視窗開啟。").arg(tag, progress));
     });
-    connect(reply, &QNetworkReply::finished, this, [this, reply, store, hash, written, digest, tag] {
+    connect(reply, &QNetworkReply::finished, this, [this, reply, store, hash, written, digest, tag, reuse, cachedCopy] {
         reply->deleteLater();
-        if (*written && reply->error() != QNetworkReply::NoError) {
+        if (reuse) QFile::remove(cachedCopy);
+        if (reply->property("tooLarge").toBool()) {
+            finish({}, QStringLiteral("安裝檔過大或磁碟空間不足。"));
+        } else if (reuse && (reply->error() != QNetworkReply::NoError ||
+                             !store() || hash->result().toHex() != digest)) {
+            file_.reset();
+            downloadLock_.reset();
+            directory_.reset();
+            download(tag, digest, false);
+        } else if (*written && reply->error() != QNetworkReply::NoError) {
             finish({}, QStringLiteral("安裝檔下載失敗，請檢查網路。"));
-        } else if (!*written || !store() || !file_->flush()) {
+        } else if (!*written || (!reuse && !store()) || !file_->flush()) {
             finish({}, QStringLiteral("無法儲存安裝檔，請檢查可用空間。"));
         } else if (hash->result().toHex() != digest) {
             finish({}, QStringLiteral("安裝檔校驗失敗，已停止更新。"));
@@ -228,6 +271,8 @@ void ReleaseUpdate::download(const QString &tag, const QByteArray &digest) {
 void ReleaseUpdate::launch(const QString &tag) {
     setState(State::Installing);
     emit status(QStringLiteral("即將安裝 %1，請在系統授權視窗確認。完成後會重新開啟這個視窗。").arg(tag));
+    // Let Inno Setup elevate itself. ExecAsOriginalUser needs the original
+    // desktop identity when a different administrator approves the update.
     installer_.setWorkingDirectory(directory_->path());
     installer_.start(file_->fileName(), {QStringLiteral("/SILENT"), QStringLiteral("/NORESTART"),
                                          QStringLiteral("/RELAUNCH=1")});

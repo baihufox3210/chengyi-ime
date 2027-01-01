@@ -42,7 +42,7 @@ private:
     void setState(State state);
     void findRelease();
     void readChecksums(const QString &tag);
-    void download(const QString &tag, const QByteArray &digest);
+    void download(const QString &tag, const QByteArray &digest, bool allowCache = true);
     void launch(const QString &tag);
     QNetworkReply *get(const QUrl &url, bool followRedirects);
     void finish(const QString &tag, const QString &error);

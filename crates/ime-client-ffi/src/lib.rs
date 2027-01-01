@@ -960,6 +960,28 @@ pub unsafe extern "C" fn ime_admin_clear_history(c: *mut ImeClient) -> c_int {
 }
 
 #[unsafe(no_mangle)]
+pub unsafe extern "C" fn ime_admin_version(
+    c: *mut ImeClient,
+    f: Option<extern "C" fn(*mut c_void, *const c_char)>,
+    user: *mut c_void,
+) -> c_int {
+    guard(0, || {
+        let (Some(c), Some(f)) = (unsafe { client(c) }, f) else {
+            return 0;
+        };
+        let Ok(AdminReply::Version(v)) = c.admin(AdminReq::Version) else {
+            return 0;
+        };
+        if v.is_empty() || v.len() > 48 || !v.bytes().all(|b| b.is_ascii_digit() || b == b'.') {
+            return 0;
+        }
+        let value = CString::new(v).unwrap_or_default();
+        f(user, value.as_ptr());
+        1
+    })
+}
+
+#[unsafe(no_mangle)]
 pub unsafe extern "C" fn ime_admin_model_status(
     c: *mut ImeClient,
     f: Option<ImeModelFn>,

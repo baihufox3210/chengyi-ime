@@ -59,7 +59,11 @@ else
       printf '%s  %s\n' "$CHENGYI_PACKAGE_SHA256" "$asset" | sha256sum --check --status -; then
     echo "已驗證快取中的 $tag 套件。"
   else
-    fetch -L --max-time 1800 --max-filesize 268435456 -o "$asset" "$base/$asset"
+    free=$(df -B1 --output=avail . | tail -1)
+    [[ $free =~ ^[[:space:]]*[0-9]+$ ]] || { echo "無法確認暫存目錄可用空間。" >&2; exit 1; }
+    limit=$((free < 268435456 ? free : 268435456))
+    (( limit > 0 )) || { echo "暫存目錄空間不足。" >&2; exit 1; }
+    fetch -L --max-time 1800 --max-filesize "$limit" -o "$asset" "$base/$asset"
   fi
   printf '%s  %s\n' "$CHENGYI_PACKAGE_SHA256" "$asset" | sha256sum -c -
   pkg=$PWD/$asset

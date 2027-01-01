@@ -88,3 +88,9 @@ CARGO_TARGET_DIR="$PWD/build/windows-gnu-model" \
 CMAKE_PROJECT_ggml_INCLUDE="$PWD/shells/cmake/MinGWGgml.cmake" \
   cargo build --locked --release --target x86_64-pc-windows-gnu -p ime-daemon --features llama
 ```
+
+### 發布與驗證
+
+推送對應套件版本的 `vX.Y.Z` 標籤會建立草稿。Windows 安裝測試、Arch Linux 建置和共用測試通過後，發布流程會合併兩份校驗碼，並核對 GitHub 儲存的三個檔案。手動執行建置只產生測試用檔案。
+
+若要為安裝程式加入 Authenticode 簽章，請在 GitHub Actions secrets 設定 `WINDOWS_SIGN_PFX_BASE64`（含私鑰的程式碼簽署 PFX，以 Base64 編碼）與 `WINDOWS_SIGN_PASSWORD`。沒有設定憑證時產生未簽署的安裝程式。設定後會在計算校驗碼前驗證簽章與時間戳記。安裝時若出現錯誤碼 20，代表鍵盤或背景服務未能就緒，請用一般使用者身分重新執行安裝程式，讓安裝程式自行要求管理員授權。

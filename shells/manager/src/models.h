@@ -20,6 +20,7 @@ class Models : public QObject {
     QML_UNCREATABLE("Provided by the manager")
     Q_PROPERTY(bool pending READ pending NOTIFY pendingChanged)
     Q_PROPERTY(bool connected READ connected NOTIFY statusChanged)
+    Q_PROPERTY(QString serviceVersion READ serviceVersion NOTIFY statusChanged)
     Q_PROPERTY(int state READ state NOTIFY statusChanged)
     Q_PROPERTY(QString activePath READ activePath NOTIFY statusChanged)
     Q_PROPERTY(QString activeName READ activeName NOTIFY statusChanged)
@@ -41,6 +42,7 @@ public:
 
     bool pending() const { return channel_.busy(); }
     bool connected() const { return connected_; }
+    QString serviceVersion() const { return serviceVersion_; }
     int state() const { return state_; }
     QString activePath() const { return activePath_; }
     QString activeName() const;
@@ -84,6 +86,7 @@ private:
     QTimer poller_;
     bool connected_ = false;
     int state_ = IME_MODEL_DISABLED;
+    QString serviceVersion_;
     QString activePath_;
     QString switchTarget_;
     QString device_;

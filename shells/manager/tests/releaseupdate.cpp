@@ -125,6 +125,16 @@ int main(int argc, char **argv) {
     if (!out.done || out.failure.isEmpty() || out.failure.contains(QStringLiteral("校驗")) ||
         !out.messages.last().contains(QStringLiteral("即將安裝")) ||
         out.paths.last() != QStringLiteral("/releases/download/v1.16.0/") + QString::fromLatin1(name)) return 8;
+    out = run(true, "1.15.2", "v1.16.0", sums, program);
+    if (!out.done || out.failure.isEmpty() || out.paths.size() != 2) return 12;
+    QFile saved(cache.filePath("updates/" + QString::fromLatin1(name) + ".cache"));
+    if (!saved.open(QIODevice::WriteOnly) || saved.write("changed") != 7) return 13;
+    saved.close();
+    out = run(true, "1.15.2", "v1.16.0", sums, program);
+    if (!out.done || out.paths.size() != 3 || out.failure.contains(QStringLiteral("校驗"))) return 14;
+    saved.remove();
+    out = run(false, "1.15.2", "v1.16.0", sums + sums, program);
+    if (!out.tag.isEmpty() || out.error.isEmpty()) return 15;
     cache.rmdir("updates");
     QDir().rmdir(cache.path());
     return 0;

@@ -9,6 +9,9 @@
 #include <QClipboard>
 #include <QSysInfo>
 
+#include "backend.h"
+#include "models.h"
+
 // Each read channel backs off independently. Only the status channel may
 // launch a daemon, and only when the default Windows endpoint is in use.
 class Retry {
@@ -27,9 +30,6 @@ public:
         }
     }
 };
-
-#include "backend.h"
-#include "models.h"
 
 int main(int argc, char *argv[]) {
     if (!qEnvironmentVariableIsSet("QT_WAYLAND_DECORATION")) {
@@ -71,16 +71,19 @@ int main(int argc, char *argv[]) {
         plugins.observe(backend.pluginsAvailable() || !retryAllowed());
     });
     QObject::connect(&models, &Models::statusChanged, &service.timer, [&] {
-        if (!models.connected() && service.failures == 6 && !service.timer.isActive())
+        if (!models.connected() && service.failures == 6 && !service.timer.isActive()) {
             emit backend.failed(QStringLiteral("背景服務未回應，請檢查安裝後重新整理。"));
+            service.failures = 0;
+            return;
+        }
         service.observe(models.connected() || !retryAllowed());
     });
     QObject::connect(&backend, &Backend::diagnosticsRequested, &app, [&] {
         // Whitelist only fixed status fields. Never copy input, file paths or raw errors.
-        const auto report = QStringLiteral("Chengyi %1 (%2 %3)\nwords=%4 plugins=%5 service=%6 model=%7 reloadPending=%8")
+        const auto report = QStringLiteral("Chengyi %1 (%2 %3)\nwords=%4 plugins=%5 service=%6 model=%7 reloadPending=%8 daemon=%9")
             .arg(backend.installedVersion(), QSysInfo::productType(), QSysInfo::currentCpuArchitecture())
             .arg(backend.connected()).arg(backend.pluginsAvailable()).arg(models.connected())
-            .arg(models.state()).arg(backend.reloadPending());
+            .arg(models.state()).arg(backend.reloadPending()).arg(models.serviceVersion());
         QGuiApplication::clipboard()->setText(report);
         emit backend.notice(QStringLiteral("已複製診斷資訊，不含輸入內容。"));
     });

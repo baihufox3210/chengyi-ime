@@ -178,7 +178,7 @@ impl ModelCtl {
         drop(s);
         let start = Instant::now();
         let result = (self.loader)(&path, &self.options);
-        if std::env::var_os("IME_LLM_TIMING").is_some() {
+        if std::env::var_os("IME_LLM_TIMING").is_some_and(|v| v != "0") {
             log!("model load {:?}", start.elapsed());
         }
         let save_error = if result.is_ok() {

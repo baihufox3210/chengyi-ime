@@ -9,8 +9,8 @@ max_cache_size=$((256 * 1024 * 1024))
 installed=$(pacman -Q chengyi-ime 2>/dev/null) || fail '僅支援以 pacman 安裝的澄意注音。'
 if [[ ${1:-} == --check && ${2:-} == --report-installed ]]; then
     if [[ ${3:-} == --probe && -x /usr/lib/chengyi-ime/reload-session ]] &&
-        grep -Fq -- '== --check ]]' /usr/lib/chengyi-ime/reload-session &&
-        bash /usr/lib/chengyi-ime/reload-session --check >/dev/null 2>&1; then
+        [[ -e /usr/lib/chengyi-ime/session-check ]] &&
+        bash /usr/lib/chengyi-ime/session-check --check >/dev/null 2>&1; then
         echo session-ready
     fi
     printf 'installed=%s\n' "${installed#chengyi-ime }"
@@ -115,9 +115,13 @@ if "$cache_verified"; then
 else
     if [[ -n $cache ]]; then rm -f -- "$cache/$asset" 2>/dev/null || :; fi
     echo "正在下載 $tag，請保持視窗開啟。"
-    fetch --max-time 1800 --max-filesize "$max_cache_size" -o "$asset" "$base/$asset" ||
+    free=$(df -B1 --output=avail . | tail -1)
+    [[ $free =~ ^[[:space:]]*[0-9]+$ ]] || fail '無法確認暫存目錄可用空間。'
+    limit=$((free < max_cache_size ? free : max_cache_size))
+    (( limit > 0 )) || fail '暫存目錄空間不足。'
+    fetch --max-time 1800 --max-filesize "$limit" -o "$asset" "$base/$asset" ||
         fail '套件下載失敗，請檢查網路和可用空間。'
-    echo "正在驗證 $tag。"
+    echo "正在驗證 $tag（$(du -h --apparent-size "$asset" | cut -f1)）。"
     verify_package || exit 1
     if [[ -n $cache ]] && cache_size_ok "$asset"; then
         (

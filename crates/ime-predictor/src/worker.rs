@@ -218,6 +218,9 @@ impl PredictorWorker {
                                     worker.ghost_chars.load(Ordering::Relaxed);
                                 predictor.work(&job, &stale, &send);
                             }
+                            if timing_enabled() && stale() {
+                                eprintln!("[ime-llm] cancelled during inference");
+                            }
                             worker.finish();
                             if !priming {
                                 idle_at = idle_after();
@@ -357,10 +360,14 @@ impl Shared {
             queued_at: Instant::now(),
             replacing_completed_work,
         };
-        if q.pending.insert(ctx, pending).is_none() {
+        let replaced = q.pending.insert(ctx, pending).is_some();
+        if !replaced {
             q.order.push(ctx);
         }
         drop(q);
+        if replaced && timing_enabled() {
+            eprintln!("[ime-llm] replaced before inference");
+        }
         self.ready.notify_one();
     }
 

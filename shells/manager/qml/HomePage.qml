@@ -105,7 +105,7 @@ Item {
 
         GroupLabel {
             Layout.fillWidth: true
-            text: "背景服務" + (root.models.connected ? "已連線" : "未連線")
+            text: "背景服務" + (root.models.connected ? "已連線 " + root.models.serviceVersion : "未連線")
                 + "  ·  詞庫" + (root.backend.connected ? "正常" : "未連線")
                 + "  ·  外掛" + (root.backend.pluginsAvailable ? "正常" : "未連線")
         }

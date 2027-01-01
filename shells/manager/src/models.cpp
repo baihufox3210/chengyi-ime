@@ -100,9 +100,10 @@ void Models::request(Action action, const QString &path) {
     if (pending()) return;
     struct Result {
         std::optional<ModelStatus> status;
+        QString version;
         QString failure;
     };
-    channel_.run(this, [action, path, dir = userDir()](ImeClient *client) {
+    channel_.run(this, [action, path, dir = userDir(), queryVersion = !connected_](ImeClient *client) {
         Result r;
         // Serialize the fresh status check and deletion against other managers'
         // switches. When the daemon is still loading, neither model is removable.
@@ -117,12 +118,21 @@ void Models::request(Action action, const QString &path) {
         if (action == Action::Use && !ime_admin_set_model(client, path.toUtf8().constData()))
             r.failure = QString::fromUtf8(ime_admin_error(client));
         r.status = ModelStatus::read(client);
+        // Older daemons do not recognize the optional version query.
+        if (queryVersion && r.status->connected) {
+            ime_admin_version(client, [](void *out, const char *version) {
+                *static_cast<QString *>(out) = QString::fromLatin1(version);
+            }, &r.version);
+        }
         if (action == Action::Remove)
             r.failure = r.status->removeLocal(path, dir);
         return r;
     }, [this, action, path](Result r) {
         if (action == Action::Use && r.failure.isEmpty()) switchTarget_ = path;
-        if (r.status) applyStatus(*r.status);
+        if (r.status) {
+            if (!connected_ || !r.status->connected) serviceVersion_ = r.version;
+            applyStatus(*r.status);
+        }
         emit pendingChanged();
         if (!r.failure.isEmpty()) emit failed(r.failure);
         else if (action == Action::Remove)
@@ -227,8 +237,9 @@ void Models::scan() {
                             canonical(personal.absoluteFilePath()) != active},
         });
     }
-    local_ = local;
-    catalog_ = catalog;
+    if (local_ == local && catalog_ == catalog) return;
+    local_ = std::move(local);
+    catalog_ = std::move(catalog);
     emit listChanged();
 }
 

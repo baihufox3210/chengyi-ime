@@ -220,12 +220,17 @@ struct Program {
 };
 
 void pump(DWORD duration) {
+    unsigned timers = 0;
     const auto end = GetTickCount64() + duration;
     while (GetTickCount64() < end) {
         MSG message;
-        while (PeekMessageW(&message, nullptr, 0, 0, PM_REMOVE)) DispatchMessageW(&message);
+        while (PeekMessageW(&message, nullptr, 0, 0, PM_REMOVE)) {
+            if (message.message == WM_TIMER) ++timers;
+            DispatchMessageW(&message);
+        }
         Sleep(10);
     }
+    std::printf("TSF test thread: %u timer messages in %lu ms\n", timers, duration);
 }
 
 using Client = std::unique_ptr<Frontend, decltype(&chengyi_tsf_free)>;
