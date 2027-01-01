@@ -30,14 +30,23 @@ int main(int argc, char *argv[]) {
     retry.setSingleShot(true);
     retry.setInterval(1000);
     int attempts = 0;
+    bool retriedWords = false;
     QObject::connect(&retry, &QTimer::timeout, &models, &Models::refresh);
-    QObject::connect(&models, &Models::statusChanged, &app, [&] {
+    // Word and plugin requests use separate pipes and can fail independently
+    // while the listener is starting. Recheck these channels once it answers.
+    QObject::connect(&backend, &Backend::wordsChanged, &retry, [&] {
+        if (backend.connected()) retriedWords = false;
+        else if (endpoint.isEmpty() && !retriedWords && !retry.isActive() && !attempts)
+            retry.start();
+    });
+    QObject::connect(&models, &Models::statusChanged, &retry, [&] {
         if (models.connected()) {
             retry.stop();
-            if (attempts) {
+            if (attempts || (!backend.connected() && !backend.busy() && !retriedWords)) {
+                retriedWords = true;
                 backend.refresh();
-                backend.refreshPlugins();
             }
+            if (attempts || !backend.pluginsAvailable()) backend.refreshPlugins();
             attempts = 0;
             return;
         }
