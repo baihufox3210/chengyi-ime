@@ -184,6 +184,8 @@ ime-cli eval --llm cases.tsv
 
 Automatic corrections are tentative until the text is committed. They stay on screen while the next syllable is typed, and the decoder keeps their characters but may choose other word boundaries around them. A much cheaper longer word still replaces them, as 重新 replaces 崇 plus 新.
 
+When a model result arrives, the engine remembers the end of the reviewed Han prefix. As long as the next syllable is incomplete and the earlier spans match, the decoder uses the displayed characters as temporary picks for that decode and skips a redundant model request. An isolated initial can look like a single ASCII letter until the next key. Explicit English input bypasses this check. If typing outruns the model, the first review can still run during a pause. The next tone, a changed segmentation, an edit or new surrounding text reopens the review. These temporary picks never enter the user's selections or history.
+
 The first job for new input sets the tentative corrections aside. Candidate zero is the decoder's reading of all current keys. Only the current keys and context determine which candidates compete. `LlmJob::shown` records whether there was no earlier correction to review (`Unreviewed`), the screen matches a current candidate (`Ranked`), or the screen lies outside this list (`Missing`). The winner replaces the tentative corrections. Candidate zero takes them all back. Without a score, the screen stays as it is and a missing candidate cannot supply a completion.
 
 Refinement rounds for the same keys build on the corrections from the previous round. A confirmed correction also gets one, without predicting the continuation again. Manual choices and corrections undone with Backspace are never set aside.

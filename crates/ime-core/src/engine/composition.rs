@@ -127,6 +127,68 @@ impl Engine {
         }
     }
 
+    // An isolated initial may still look like a one-letter English word.
+    fn unfinished_tail(s: &CtxState, km: &dyn Keymap, tail: &Span) -> bool {
+        match &tail.kind {
+            SpanKind::Zhuyin(y) => y.is_pending(),
+            SpanKind::English(_) => {
+                tail.end == tail.start + 1
+                    && s.raw[tail.start].hint == LangHint::Auto
+                    && matches!(
+                        km.map(s.raw[tail.start].ch),
+                        Some(crate::keymap::ZhuyinKey::Initial(_))
+                    )
+            }
+        }
+    }
+
+    // A first answer may arrive during a pause after the next initial.
+    // Only reuse it if the preceding Han text was actually in the scored part.
+    pub(super) fn reviewed_prefix(s: &CtxState, km: &dyn Keymap) -> Option<usize> {
+        if !s.at_end() {
+            return None;
+        }
+        let (last, before) = s.segments.split_last()?;
+        let end = if !last.pending && last.kind == SegKind::Zh {
+            last
+        } else {
+            let tail = s.spans.last()?;
+            if last.raw.start != tail.start || !Self::unfinished_tail(s, km, tail) {
+                return None;
+            }
+            before.last()?
+        };
+        (!end.pending
+            && end.kind == SegKind::Zh
+            && end.text.chars().last().is_some_and(Self::is_han))
+        .then_some(end.raw.end)
+    }
+
+    // Keep the completed prefix for this decode only. Changing an earlier
+    // span or finishing the syllable reopens every automatic choice.
+    fn stable_prefix(s: &CtxState, km: &dyn Keymap, spans: &[Span]) -> Vec<Lock> {
+        let Some((tail, prefix)) = spans.split_last() else {
+            return Vec::new();
+        };
+        if s.reviewed_end != Some(tail.start)
+            || !s.at_end()
+            || prefix.is_empty()
+            || !Self::unfinished_tail(s, km, tail)
+            || !s.spans.starts_with(prefix)
+            || s.spans.last().is_none_or(|old| old.end + 1 != tail.end)
+        {
+            return Vec::new();
+        }
+        characters(&s.segments, &s.spans)
+            .into_iter()
+            .filter(|(raw, c)| raw.end <= tail.start && Self::is_han(*c))
+            .map(|(raw, c)| Lock {
+                raw,
+                text: c.to_string(),
+            })
+            .collect()
+    }
+
     pub(super) fn recompute(
         s: &mut CtxState,
         km: &dyn Keymap,
@@ -166,7 +228,11 @@ impl Engine {
         }
         let lex: &dyn Lexicon = &recent.over_with_pronoun(lex, pronoun_hint);
         Self::drop_absorbed_auto(s, &spans, lex);
-        Self::resegment(s, &spans, lex, en);
+        let prefix = Self::stable_prefix(s, km, &spans);
+        if prefix.is_empty() {
+            s.reviewed_end = None;
+        }
+        Self::resegment_with_picks(s, &spans, lex, en, prefix);
 
         let n = s.raw.len();
         let mut inside = vec![false; n + 1];

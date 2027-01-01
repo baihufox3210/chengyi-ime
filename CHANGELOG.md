@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Keep reviewed characters steady while the next Zhuyin syllable is incomplete. For example, 只 stays on screen as you type the first key of 適 in 只適合. The completed syllable can still change word boundaries.
 - Keep the same candidate list when an earlier automatic correction is still on screen. This fixes cases where slowing down changed the final text.
 - Choose 再 in 週末再測試 and 在 in 你在改的同時 and 你在說的同時.
 

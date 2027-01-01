@@ -284,3 +284,72 @@ fn retyping_the_same_keys_rejects_the_answer_from_before_backspace() {
     answer(&mut e, &current, &current.candidates[1]);
     assert_eq!(e.composition(CTX), current.candidates[1]);
 }
+
+#[test]
+fn unfinished_keys_keep_the_reviewed_text_until_the_next_tone() {
+    let mut e = engine_with(LEX_ZHI, EngineConfig::default());
+    type_str(&mut e, "53");
+    pick_auto(&mut e, "只");
+    let stale = last_job(&mut e);
+    type_str(&mut e, "g");
+    assert_eq!(e.composition(CTX), "只g");
+    assert!(!e.take_effects().iter().any(|f| matches!(f, Effect::Llm(_))));
+    assert!(e.apply_llm(LlmResult::empty(&stale)).is_none());
+    type_str(&mut e, "4");
+    let job = last_job(&mut e);
+    let mut fast = engine_with(LEX_ZHI, EngineConfig::default());
+    type_str(&mut fast, "53g4");
+    assert_eq!(job.candidates, last_job(&mut fast).candidates);
+    answer(&mut e, &job, "只是");
+    for (key, shown) in [("c", "只是c"), ("k", "只是ck")] {
+        type_str(&mut e, key);
+        assert_eq!(e.composition(CTX), shown);
+        assert!(!e.take_effects().iter().any(|f| matches!(f, Effect::Llm(_))));
+    }
+    type_str(&mut e, "6");
+    type_str(&mut fast, "ck6");
+    assert_eq!(last_job(&mut e).candidates, last_job(&mut fast).candidates);
+    assert!(e.ctxs[&CTX].picks.is_empty());
+}
+
+#[test]
+fn pause_during_the_next_syllable_can_still_correct_the_unreviewed_prefix() {
+    let mut e = engine_with(LEX_SPLIT, EngineConfig::default());
+    type_str(&mut e, "su3c");
+    pick_while_typing(&mut e, "妳c", "妳c");
+    e.take_effects();
+    type_str(&mut e, "l");
+    assert_eq!(e.composition(CTX), "妳cl");
+    assert!(!e.take_effects().iter().any(|f| matches!(f, Effect::Llm(_))));
+    type_str(&mut e, "3");
+    let job = last_job(&mut e);
+    answer(&mut e, &job, "你好");
+    assert_eq!(e.composition(CTX), "你好");
+}
+
+#[test]
+fn a_review_with_no_edit_is_reused_only_while_the_context_is_unchanged() {
+    let mut e = engine_with(LEX_SPLIT, EngineConfig::default());
+    type_str(&mut e, "su3");
+    let job = last_job(&mut e);
+    e.apply_llm(LlmResult::empty(&job));
+    type_str(&mut e, "cl");
+    assert_eq!(e.composition(CTX), "你cl");
+    assert!(!e.take_effects().iter().any(|f| matches!(f, Effect::Llm(_))));
+    e.handle(ShellMsg::Surrounding {
+        ctx: CTX,
+        text: "謝謝".into(),
+        cursor: 6,
+    });
+    assert_eq!(last_job(&mut e).context, "謝謝");
+}
+
+#[test]
+fn an_explicit_english_letter_is_new_context() {
+    let mut e = engine_with(LEX_SPLIT, EngineConfig::default());
+    type_str(&mut e, "su3");
+    let job = last_job(&mut e);
+    e.apply_llm(LlmResult::empty(&job));
+    type_str(&mut e, "C");
+    assert!(last_job(&mut e).candidates[0].ends_with('C'));
+}

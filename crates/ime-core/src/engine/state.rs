@@ -99,6 +99,8 @@ pub(super) struct CtxState {
     pub(super) job_alts: Vec<Option<Vec<WordEdit>>>,
     /// What `job_alts` changes, when that is not the composition on screen.
     pub(super) job_base: Option<Vec<Segment>>,
+    /// End of the completed prefix already considered by the model.
+    pub(super) reviewed_end: Option<usize>,
     pub(super) refined: u8,
     pub(super) decoder: Decoder,
     pub(super) segment_cache: SegmentCache,
@@ -122,6 +124,7 @@ impl CtxState {
         self.job_alts.clear();
         self.job_base = None;
         self.job_reading = None;
+        self.reviewed_end = None;
         self.refined = 0;
     }
 

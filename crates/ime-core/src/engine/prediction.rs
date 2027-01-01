@@ -117,7 +117,10 @@ impl LlmPreparation {
 impl Engine {
     pub(super) fn refresh(&mut self, ctx: CtxId, recompute: bool) -> Vec<Action> {
         let s = self.ctxs.get_mut(&ctx).unwrap();
+        // Only an append with the same completed spans can reuse the review.
+        let reviewed = s.reviewed_end.filter(|_| !recompute && s.cand.is_none());
         s.invalidate_prediction(self.tick);
+        s.reviewed_end = reviewed;
         if recompute {
             Self::recompute(s, &*self.keymap, &*self.lex, &self.en, &self.cfg.costs);
         }
@@ -133,7 +136,7 @@ impl Engine {
                 s.local_ghost = s.ghost.is_some();
                 s.ghost_breaks.clear();
             }
-            if self.cfg.enable_llm {
+            if self.cfg.enable_llm && s.reviewed_end.is_none() {
                 self.effects.push(Effect::PrepareLlm(LlmRequest {
                     ctx,
                     generation: s.generation,
@@ -656,6 +659,7 @@ impl Engine {
             return self.apply_reading(res.ctx);
         }
         let s = self.ctxs.get_mut(&res.ctx)?;
+        s.reviewed_end = Self::reviewed_prefix(s, &*self.keymap);
         let (mut changed, mut edited, mut visible, mut corrected) = (false, false, false, false);
         let mut unchanged = Vec::new();
         let reviewed = res.best.and_then(|_| s.job_base.take());
