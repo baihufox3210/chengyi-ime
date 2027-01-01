@@ -118,6 +118,21 @@ fn committed_text_is_spaced_only_when_the_editor_reports_it() {
 }
 
 #[test]
+fn a_commit_never_ends_with_an_added_space() {
+    for (keys, want) in [("su3cl3", "你好"), ("su3cl3github", "你好 GitHub")] {
+        let mut e = engine_in("test", 0);
+        // Some programs report text after the cursor that is not on screen.
+        e.handle(ShellMsg::Surrounding {
+            ctx: CTX,
+            text: "abc".into(),
+            cursor: 0,
+        });
+        type_str(&mut e, keys);
+        assert_eq!(commit(&mut e), want);
+    }
+}
+
+#[test]
 fn tab_finishes_the_english_word_in_the_composition() {
     let mut e = typed("gith");
     assert_eq!(e.ghost(CTX).as_deref(), Some("ub"));

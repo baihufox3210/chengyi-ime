@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+## 1.16.3 — 2027-01-01
+
+- Stop adding a space at the end of converted text. Some programs report letters after the cursor that are not on screen, which left a stray space after Chinese sentences. Spaces between Chinese and English inside the text are unchanged. When inserting Chinese right before existing English, type the space yourself.
+
 ## 1.16.2 — 2027-01-01
 
 - Stop the language model from switching a character to one that seldom has the typed reading, so 噁不噁心 no longer becomes 我不噁心. The model judges only the text, not how it is pronounced. Such characters can still be picked from the candidate list, and words, your own entries and nearby-key correction work as before.

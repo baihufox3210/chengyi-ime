@@ -941,11 +941,6 @@ impl Engine {
             }
             text.push_str(&extra);
         }
-        if n == s.segments.len()
-            && meets(text.chars().next_back(), s.context.right().chars().next())
-        {
-            text.push(' ');
-        }
         let words = s.words(prefix);
         let learned = s.learned_words_in(prefix, &*self.lex);
         s.context.push_committed(&text);
