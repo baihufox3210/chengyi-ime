@@ -48,6 +48,7 @@ impl Revision {
         ];
         let adjacent = edges.map(|_| std::cell::OnceCell::new());
         let mut actions = super::discourse::infer(run, &words);
+        actions.extend(super::frontier::infer(run, &words));
         actions.extend(super::action::infer(run, &words));
         actions.extend(super::complement::infer(run, &words));
         let compounds = super::compound::infer(run, &words);

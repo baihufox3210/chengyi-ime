@@ -7,6 +7,7 @@ mod boundary;
 mod complement;
 mod compound;
 mod discourse;
+mod frontier;
 pub(crate) use compound::{Join, compound_join};
 mod revision;
 

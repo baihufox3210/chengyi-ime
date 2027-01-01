@@ -1220,3 +1220,66 @@ fn prior_roles_require_the_same_predicate_and_respect_a_manual_choice() {
         ["他", "問", "他"]
     );
 }
+
+fn ambiguous_readings() -> MemLexicon {
+    lex(
+        "只\tㄓˇ\t10000\n指\tㄓˇ\t5000\n到\tㄉㄠˋ\t20000\n導\tㄉㄠˋ\t10\n\
+         導\tㄉㄠˇ\t15000\n指導\tㄓˇ ㄉㄠˋ\t3000\n指導\tㄓˇ ㄉㄠˇ\t6000\n甲\tㄐㄧㄚˇ\t1000000\n",
+    )
+}
+
+#[test]
+fn compound_competes_with_supported_independent_readings() {
+    let base = ambiguous_readings();
+    let spans = zh_run(&["ㄓˇ", "ㄉㄠˋ"]);
+    assert_eq!(texts(&decode(&spans, &base)), ["指導"]);
+    let learned = base.with_bigrams(HashMap::from([(("只".into(), "到".into()), 1.3)]));
+    assert_eq!(texts(&decode(&spans, &learned)), ["只", "到"]);
+    assert_eq!(
+        texts(&decode(&zh_run(&["ㄓˇ", "ㄉㄠˇ"]), &learned)),
+        ["指導"]
+    );
+    let lock = Lock {
+        raw: 0..2,
+        text: "指導".into(),
+    };
+    let mut decoder = Decoder::new(DecodeConfig::default());
+    assert_eq!(texts(&decoder.decode(&spans, &learned, &[lock])), ["指導"]);
+}
+
+#[test]
+fn reranking_the_same_readings_keeps_the_same_evidence() {
+    let lex = ambiguous_readings().with_bigrams(HashMap::from([(("只".into(), "到".into()), 1.3)]));
+    let spans = zh_run(&["ㄓˇ", "ㄉㄠˋ"]);
+    let mut decoder = Decoder::default();
+    let shown = [(0..1, '只'), (1..2, '到')];
+    let edit = [(0..1, '指'), (1..2, '導')];
+    let score = |d: &Decoder| crate::grammar::preference(d.agreements(), &shown, &edit);
+    decoder.decode(&spans, &lex, &[]);
+    let original = score(&decoder);
+    assert!(original < 0.0);
+    let picks = [Lock {
+        raw: 0..1,
+        text: "只".into(),
+    }];
+    let constraints = Constraints {
+        locks: &[],
+        picks: &picks,
+    };
+    let split = decoder.decode_without_alternatives(&spans, &lex, constraints, "");
+    assert_eq!(texts(&split), ["只", "到"]);
+    assert_eq!(score(&decoder), original);
+    decoder.decode_without_alternatives(&spans, &lex, constraints, "老師");
+    assert_eq!(score(&decoder), 0.0);
+}
+
+#[test]
+fn same_reading_split_yields_to_surrounding_context() {
+    let lex = lex("已\tㄧˇ\t10000\n以\tㄧˇ\t1000\n為\tㄨㄟˊ\t10000\n以為\tㄧˇ ㄨㄟˊ\t2000\n甲\tㄐㄧㄚˇ\t1000000\n")
+        .with_bigrams(HashMap::from([(("已".into(), "為".into()), 1.5)]));
+    let spans = zh_run(&["ㄧˇ", "ㄨㄟˊ"]);
+    let mut decoder = Decoder::default();
+    assert_eq!(texts(&decoder.decode(&spans, &lex, &[])), ["已", "為"]);
+    decoder.set_lead("我");
+    assert_eq!(texts(&decoder.decode(&spans, &lex, &[])), ["以為"]);
+}
