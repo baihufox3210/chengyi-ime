@@ -174,6 +174,9 @@ right_context = fast
 page_size = 9
 ghost_chars = 8
 history = on
+auto_space = on
+auto_casing = on
+auto_correct = on
 llm_idle = 300
 llm_threads = 2
 gpu_layers = 999
@@ -187,6 +190,9 @@ The following changes also apply on the next focus.
 
 - `page_size` sets the number of candidates per page (1–9). The symbol grid keeps 24 entries per page.
 - `ghost_chars` limits predictive text (1–32). Set it to 0 to hide suggestions and keep model-assisted character selection. For model predictions, an English word counts as one unit.
+- `auto_space` puts a space between Chinese and English letters or digits.
+- `auto_casing` writes known names the usual way, such as `github` as GitHub. The list is in [`data/en/terms.txt`](data/en/terms.txt).
+- `auto_correct` fixes clear English typos once the word is finished, and lets the language model read a syllable such as `ai` as the name it also spells.
 - `history = off` pauses automatic recording. Existing personal words remain available and can still be edited. Use the daemon option `--no-history` to disable the history service entirely.
 
 Restart the daemon with `systemctl --user restart chengyi-ime-daemon` after changing model resources. Explicit command-line options override the corresponding settings.

@@ -128,6 +128,7 @@ fn effects_map_to_history_events() {
         splits: vec![],
         want_prediction: false,
         completion: None,
+        reading: None,
     };
     assert!(to_event(Effect::Llm(job)).is_none());
 }

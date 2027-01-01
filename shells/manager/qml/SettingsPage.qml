@@ -69,6 +69,27 @@ Item {
                     onRequested: value => root.writer.save({ typoFixing: value })
                 }
                 Divider {}
+                ToggleRow {
+                    title: "中英文空格"
+                    description: "在中文與英文、數字之間加上空格"
+                    stored: root.backend.autoSpace
+                    onRequested: value => root.writer.save({ autoSpace: value })
+                }
+                Divider {}
+                ToggleRow {
+                    title: "專有名詞大小寫"
+                    description: "小寫打出的名稱改成慣用寫法，例如 GitHub"
+                    stored: root.backend.autoCasing
+                    onRequested: value => root.writer.save({ autoCasing: value })
+                }
+                Divider {}
+                ToggleRow {
+                    title: "英文自動修正"
+                    description: "修正明確的拼錯，並判讀和注音同鍵的名稱，例如 AI"
+                    stored: root.backend.autoCorrect
+                    onRequested: value => root.writer.save({ autoCorrect: value })
+                }
+                Divider {}
                 NumberRow {
                     title: "預選字數"
                     description: "0–%1，0 為不限".arg(root.backend.maxPreeditChars)

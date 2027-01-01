@@ -6,6 +6,13 @@ pub struct CompletionHint {
     pub conf: f32,
 }
 
+/// A syllable whose keys also spell an English name, shown both ways.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Reading {
+    pub chinese: String,
+    pub english: String,
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct LlmJob {
     pub ctx: CtxId,
@@ -20,6 +27,7 @@ pub struct LlmJob {
     pub splits: Vec<Vec<String>>,
     pub want_prediction: bool,
     pub completion: Option<CompletionHint>,
+    pub reading: Option<Reading>,
 }
 
 impl LlmJob {
@@ -35,6 +43,7 @@ impl LlmJob {
             splits: Vec::new(),
             want_prediction: false,
             completion: None,
+            reading: None,
         }
     }
 
@@ -67,6 +76,8 @@ pub struct LlmResult {
     pub keep: Vec<bool>,
     pub ghost: Option<String>,
     pub ghost_breaks: Vec<usize>,
+    /// The model reads the job's `reading` as English.
+    pub english: bool,
 }
 
 impl LlmResult {
@@ -78,6 +89,7 @@ impl LlmResult {
             keep: Vec::new(),
             ghost: None,
             ghost_breaks: Vec::new(),
+            english: false,
         }
     }
 
@@ -116,6 +128,7 @@ mod tests {
             splits: vec![],
             want_prediction: true,
             completion: None,
+            reading: None,
         }
     }
 

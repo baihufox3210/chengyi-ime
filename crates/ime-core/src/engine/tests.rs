@@ -1,6 +1,7 @@
 mod candidates;
 mod correction;
 mod editing;
+mod english;
 mod history;
 mod language;
 mod prediction;

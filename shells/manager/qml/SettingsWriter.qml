@@ -37,7 +37,10 @@ QtObject {
             gpuLayers: root.backend.gpuLayers,
             ghostChars: root.backend.ghostChars,
             pageSize: root.backend.pageSize,
-            history: root.backend.history
+            history: root.backend.history,
+            autoSpace: root.backend.autoSpace,
+            autoCasing: root.backend.autoCasing,
+            autoCorrect: root.backend.autoCorrect
         }
     }
 
@@ -51,7 +54,8 @@ QtObject {
         const restartRequired = ["llmIdle", "llmThreads", "gpuLayers"].some(k => next[k] !== before[k])
         const ok = root.backend.saveInputSettings(next.rightContext, next.preeditChars,
             next.wrongTones, next.typoFixing, next.llmIdle, next.llmThreads, next.gpuLayers,
-            next.ghostChars, next.pageSize, next.history)
+            next.ghostChars, next.pageSize, next.history,
+            next.autoSpace, next.autoCasing, next.autoCorrect)
         if (!ok) return false
         root.remember()
         if (restartRequired) root.saved(true)

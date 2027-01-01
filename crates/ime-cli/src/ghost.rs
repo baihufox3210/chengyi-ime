@@ -119,6 +119,7 @@ pub(super) fn model_ghost(predictor: &mut ModelGhost, context: &str, typed: &str
         splits: vec![],
         want_prediction: true,
         completion: None,
+        reading: None,
     });
     res.ghost.map(|text| Ghost {
         text,

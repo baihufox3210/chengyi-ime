@@ -83,6 +83,12 @@ InputSettings parseSettings(const QByteArray &source) {
             readNumber(value, settings.pageSize, 1, InputSettings::maxPageSize);
         } else if (key == "history") {
             readSwitch(value, settings.history);
+        } else if (key == "auto_space") {
+            readSwitch(value, settings.autoSpace);
+        } else if (key == "auto_casing") {
+            readSwitch(value, settings.autoCasing);
+        } else if (key == "auto_correct") {
+            readSwitch(value, settings.autoCorrect);
         }
     }
     return settings;
@@ -170,6 +176,15 @@ QString saveInputSettings(const QString &path, const InputSettings &before,
     }
     if (edited.history != before.history) {
         replaceSetting(source, "history", edited.history ? "on" : "off");
+    }
+    if (edited.autoSpace != before.autoSpace) {
+        replaceSetting(source, "auto_space", edited.autoSpace ? "on" : "off");
+    }
+    if (edited.autoCasing != before.autoCasing) {
+        replaceSetting(source, "auto_casing", edited.autoCasing ? "on" : "off");
+    }
+    if (edited.autoCorrect != before.autoCorrect) {
+        replaceSetting(source, "auto_correct", edited.autoCorrect ? "on" : "off");
     }
 
     if (source != original) {

@@ -156,6 +156,7 @@ fn main() {
                 splits: vec![],
                 want_prediction: false,
                 completion: None,
+                reading: None,
             };
             let t = Instant::now();
             let prod = predictor.run(&job).best.unwrap_or(0);
@@ -185,6 +186,7 @@ fn main() {
                 splits: vec![],
                 want_prediction: true,
                 completion: None,
+                reading: None,
             };
             let t = Instant::now();
             let ghost = predictor.run(&job).ghost;

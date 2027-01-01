@@ -3,6 +3,7 @@ pub struct ContextBuffer {
     left: String,
     right: String,
     max_chars: usize,
+    from_editor: bool,
 }
 
 impl ContextBuffer {
@@ -29,6 +30,7 @@ impl ContextBuffer {
 
     pub(crate) fn set_surrounding_bytes(&mut self, text: &str, cursor: usize) -> bool {
         let cursor = text.floor_char_boundary(cursor);
+        self.from_editor = true;
         let before = &text[..cursor];
         let start = tail_start(before, self.max_chars);
         let effective = &before[start..];
@@ -60,6 +62,12 @@ impl ContextBuffer {
     pub fn clear(&mut self) {
         self.left.clear();
         self.right.clear();
+        self.from_editor = false;
+    }
+
+    /// Whether the editor reports its text, so the end of it is the cursor.
+    pub fn from_editor(&self) -> bool {
+        self.from_editor
     }
 }
 

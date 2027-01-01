@@ -1,9 +1,123 @@
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::sync::OnceLock;
 
 use crate::lexicon::EnglishLexicon;
 
 const RULES: &str = include_str!("../../../data/en/rules.txt");
+const TERMS: &str = include_str!("../../../data/en/terms.txt");
+const EXTRA: &str = include_str!("../../../data/en/extra.txt");
+
+struct Terms {
+    /// Lowercase spelling to the usual one, such as `iphone` to `iPhone`.
+    spelling: HashMap<String, &'static str>,
+    /// Names from the word list that must not turn into another word.
+    names: HashSet<&'static str>,
+}
+
+fn terms() -> &'static Terms {
+    static TERMS_CELL: OnceLock<Terms> = OnceLock::new();
+    TERMS_CELL.get_or_init(|| {
+        let lines = |src: &'static str| src.lines().filter(|l| !l.starts_with('#'));
+        Terms {
+            spelling: lines(TERMS)
+                .flat_map(str::split_whitespace)
+                .map(|w| (w.to_lowercase(), w))
+                .collect(),
+            names: lines(EXTRA)
+                .skip_while(|l| l.trim() != "[names]")
+                .skip(1)
+                .take_while(|l| !l.starts_with('['))
+                .flat_map(str::split_whitespace)
+                .collect(),
+        }
+    })
+}
+
+/// Names written more than one way, such as Adobe Illustrator's `Ai` beside `AI`.
+const ALSO_SPELLED: &[(&str, &[&str])] = &[("ai", &["AI", "Ai"])];
+
+/// Other ways to write a known name, for the candidate list.
+pub fn other_spellings(word: &str) -> Vec<String> {
+    let lower = word.to_lowercase();
+    let Some(&usual) = terms().spelling.get(&lower) else {
+        return Vec::new();
+    };
+    let also = ALSO_SPELLED
+        .iter()
+        .find(|(name, _)| *name == lower)
+        .map_or(&[][..], |(_, spellings)| spellings);
+    // A name typed some other way, such as `GITHUB`, was meant that way.
+    if word != usual && word != lower && !also.contains(&word) {
+        return Vec::new();
+    }
+    let mut out: Vec<String> = Vec::new();
+    for s in [usual, lower.as_str()].iter().chain(also) {
+        if *s != word && !out.iter().any(|o| o == s) {
+            out.push((*s).to_string());
+        }
+    }
+    out
+}
+
+/// The usual spelling of a known name typed all in lowercase.
+pub fn spelling(word: &str) -> Option<&'static str> {
+    terms()
+        .spelling
+        .get(word)
+        .copied()
+        .filter(|&usual| usual != word)
+}
+
+pub fn is_term(word: &str) -> bool {
+    terms().spelling.contains_key(word)
+}
+
+/// The word meant by a typo that has only one likely reading: two neighboring
+/// letters swapped, or a letter doubled or left single. Short strings are too
+/// often real words or names, so they are held to more.
+pub fn typo_fix(word: &str, en: &EnglishLexicon) -> Option<String> {
+    // Three letters: only swapped function words, such as `teh`.
+    const SHORT: usize = 3;
+    // From here on doubled letters count, and a name can be the word meant.
+    const LONG: usize = 5;
+    if word.len() < SHORT || !word.bytes().all(|b| b.is_ascii_lowercase()) || is_name(word) {
+        return None;
+    }
+    let long = word.len() >= LONG;
+    let mut found = en
+        .corrections(word, usize::MAX)
+        .into_iter()
+        .filter(|meant| {
+            swaps_neighbours(word, meant) || long && without_doubles(word) == without_doubles(meant)
+        });
+    let best = found.next()?;
+    let freq = |w: &str| en.freq(w).unwrap_or(0.0);
+    let clear = found
+        .next()
+        .is_none_or(|next| freq(&best) >= 4.0 * freq(&next));
+    // The word list holds common typos too, far rarer than what was meant.
+    let rare = freq(&best) >= 1000.0 * freq(word);
+    let likely = match word.len() {
+        SHORT => rules().function.contains(&best),
+        LONG.. => en.is_common(&best) || is_term(&best),
+        _ => en.is_common(&best) && !is_term(&best),
+    };
+    (clear && rare && likely).then_some(best)
+}
+
+fn swaps_neighbours(a: &str, b: &str) -> bool {
+    let (a, b) = (a.as_bytes(), b.as_bytes());
+    let differing: Vec<usize> = (0..a.len().min(b.len()))
+        .filter(|&i| a[i] != b[i])
+        .collect();
+    a.len() == b.len()
+        && matches!(differing[..], [i, j] if j == i + 1 && a[i] == b[j] && a[j] == b[i])
+}
+
+fn is_name(lower: &str) -> bool {
+    let terms = terms();
+    terms.spelling.contains_key(lower) || terms.names.contains(lower)
+}
 
 #[derive(Default)]
 struct Rules {
@@ -188,6 +302,9 @@ fn clearly_misspelled(typed: &str, meant: &str) -> bool {
 pub fn contextual(word: &str, en: &EnglishLexicon, n: usize) -> Vec<String> {
     let w = word.to_lowercase();
     let mut out = Vec::new();
+    if is_name(&w) {
+        return out;
+    }
     if w == word && w.len() >= MIN_STEM && !en.contains(&w) {
         out.extend(en.corrections(&w, usize::MAX));
         out.retain(|meant| clearly_misspelled(&w, meant));
@@ -199,7 +316,40 @@ pub fn contextual(word: &str, en: &EnglishLexicon, n: usize) -> Vec<String> {
         }
     }
     out.truncate(n);
-    out.into_iter().map(|c| match_case(word, &c)).collect()
+    out.into_iter()
+        .map(|c| match spelling(&c).filter(|_| w == word) {
+            Some(usual) => usual.to_string(),
+            None => match_case(word, &c),
+        })
+        .collect()
+}
+
+/// The rest of the word being typed, when the dictionary clearly favors one.
+pub fn completion(word: &str, en: &EnglishLexicon) -> Option<String> {
+    const MIN_TYPED: usize = 3;
+    const MIN_ADDED: usize = 2;
+    if word.len() < MIN_TYPED || !word.bytes().all(|b| b.is_ascii_alphabetic()) {
+        return None;
+    }
+    let w = word.to_ascii_lowercase();
+    // A finished word gets no hint, so Tab keeps switching its language.
+    if en.contains(&w) {
+        return None;
+    }
+    let mut found = en.completions(&w, 2).into_iter();
+    let best = found.next()?;
+    let freq = |w: &str| en.freq(w).unwrap_or(0.0);
+    let rival = found.next().map_or(0.0, |next| freq(&next));
+    if best.len() < w.len() + MIN_ADDED || freq(&best) < 2.0 * rival {
+        return None;
+    }
+    let rest = &best[w.len()..];
+    let shouting = !word.bytes().any(|b| b.is_ascii_lowercase());
+    Some(if shouting {
+        rest.to_uppercase()
+    } else {
+        rest.to_string()
+    })
 }
 
 pub fn alternatives(word: &str, en: &EnglishLexicon, n: usize) -> Vec<String> {
@@ -345,6 +495,32 @@ mod tests {
         assert_eq!(contextual("ehllo", &en, 3), ["hello"]);
         assert_eq!(contextual("definately", &en, 3), ["definitely"]);
         assert_eq!(alternatives("gmail", &en, 3), ["email"]);
+    }
+
+    #[test]
+    fn known_names_are_never_swapped_for_another_word() {
+        let en = EnglishLexicon::from_list("window\t90\nwindows\t50\nand\t99\n").unwrap();
+        for name in ["windows", "Windows", "amd", "AMD"] {
+            assert!(contextual(name, &en, 3).is_empty(), "{name}");
+        }
+    }
+
+    #[test]
+    fn real_words_are_not_taken_for_typos() {
+        let en =
+            EnglishLexicon::from_list("from\t9000000\nform\t300000\nthis\t9000000\nthsi\t100\n")
+                .unwrap();
+        assert_eq!(typo_fix("form", &en), None);
+        assert_eq!(typo_fix("thsi", &en).as_deref(), Some("this"));
+    }
+
+    #[test]
+    fn ordinary_words_keep_their_case() {
+        for word in [
+            "rest", "arm", "led", "react", "zip", "dom", "rag", "threads",
+        ] {
+            assert_eq!(spelling(word), None, "{word}");
+        }
     }
 
     #[test]

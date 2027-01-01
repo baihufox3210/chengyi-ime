@@ -47,6 +47,12 @@ pub struct EngineConfig {
     pub enable_llm: bool,
     pub ghost_chars: usize,
     pub record_history: bool,
+    /// Put a space between Chinese and English letters or digits.
+    pub auto_space: bool,
+    /// Write known names the usual way, such as `GitHub` for `github`.
+    pub auto_casing: bool,
+    /// Fix clear English typos, and let the model read a name typed as Zhuyin.
+    pub auto_correct: bool,
     pub max_llm_candidates: usize,
     pub page_size: usize,
     pub max_contexts: usize,
@@ -64,6 +70,9 @@ impl Default for EngineConfig {
             enable_llm: true,
             ghost_chars: 8,
             record_history: true,
+            auto_space: false,
+            auto_casing: false,
+            auto_correct: false,
             max_llm_candidates: 32,
             page_size: DEFAULT_PAGE_SIZE,
             max_contexts: 256,
@@ -294,6 +303,24 @@ impl Engine {
         self.cfg.record_history = on;
     }
 
+    pub fn set_auto_space(&mut self, on: bool) {
+        self.cfg.auto_space = on;
+    }
+
+    pub fn set_auto_casing(&mut self, on: bool) {
+        self.cfg.auto_casing = on;
+        for s in self.ctxs.values_mut() {
+            s.auto_casing = on;
+        }
+    }
+
+    pub fn set_auto_correct(&mut self, on: bool) {
+        self.cfg.auto_correct = on;
+        for s in self.ctxs.values_mut() {
+            s.auto_correct = on;
+        }
+    }
+
     pub fn set_ghost_chars(&mut self, limit: usize) {
         if self.cfg.ghost_chars == limit {
             return;
@@ -374,7 +401,11 @@ impl Engine {
         let dc = &self.cfg.decode;
         let tick = self.tick;
         let page_size = self.cfg.page_size;
+        let auto_casing = self.cfg.auto_casing;
+        let auto_correct = self.cfg.auto_correct;
         self.ctxs.entry(ctx).or_insert_with(|| CtxState {
+            auto_casing,
+            auto_correct,
             // Keys can arrive without FocusIn after eviction or a reconnect.
             // Allow composition but never infer permission to learn.
             caps: caps::SENSITIVE,
@@ -589,7 +620,9 @@ impl Engine {
                 return eat(self.render(ctx));
             }
             NamedKey::Backspace => {
-                if let Some(edit) = s.last_auto.take() {
+                if let Some(reading) = s.last_reading.take() {
+                    self.take_back_reading(ctx, reading);
+                } else if let Some(edit) = s.last_auto.take() {
                     let from: String = edit
                         .added
                         .iter()
@@ -629,6 +662,7 @@ impl Engine {
                     return eat(vec![]);
                 }
                 s.last_auto = None;
+                s.last_reading = None;
                 let r = s.deletion(s.cursor, false);
                 s.remove_keys(r);
                 return eat(self.changed(ctx));
@@ -646,6 +680,7 @@ impl Engine {
                     _ => s.raw.len(),
                 };
                 s.last_auto = None;
+                s.last_reading = None;
                 return eat(self.render(ctx));
             }
             _ => return eat(vec![]),
@@ -699,6 +734,7 @@ impl Engine {
         }
         s.insert_key(key);
         s.last_auto = None;
+        s.last_reading = None;
         eat(self.typed(ctx, max_keys))
     }
 
@@ -756,6 +792,7 @@ impl Engine {
         s.clear_overlapping(&range, false);
         s.clear_picks(&range);
         s.last_auto = None;
+        s.last_reading = None;
         let (program, record) = s.meta();
         self.effects.push(Effect::LangToggled {
             ctx,
@@ -777,7 +814,15 @@ impl Engine {
         let selected = s.cand.as_ref().and_then(|c| c.items.get(c.selected));
         let mut segments = Vec::new();
         let mut cursor = 0usize;
-        for g in &s.segments {
+        let gaps = s.gaps(&s.segments, self.cfg.auto_space);
+        for (g, gap) in s.segments.iter().zip(gaps) {
+            if gap {
+                segments.push(PreeditSeg {
+                    text: " ".to_owned(),
+                    style: style::UNDERLINE,
+                });
+                cursor += usize::from(g.raw.start < s.cursor);
+            }
             let mut st = style::UNDERLINE;
             if g.auto_corrected {
                 st |= style::AUTO_CORRECTED;
@@ -877,15 +922,31 @@ impl Engine {
     }
 
     fn commit_segments(&mut self, ctx: CtxId, n: usize, extra: Option<String>) -> Vec<Action> {
+        let auto_space = self.cfg.auto_space;
         let s = self.ctxs.get_mut(&ctx).unwrap();
         let prefix = &s.segments[..n];
-        let mut text: String = prefix.iter().map(|g| s.seg_text(g)).collect();
-        if let Some(extra) = extra {
-            if text.is_empty() {
-                text = extra;
-            } else {
-                text.push_str(&extra);
+        let mut text = String::new();
+        for (g, gap) in prefix.iter().zip(s.gaps(prefix, auto_space)) {
+            if gap {
+                text.push(' ');
             }
+            text.push_str(&s.seg_text(g));
+        }
+        let meets = |a: Option<char>, b: Option<char>| {
+            auto_space
+                && a.zip(b)
+                    .is_some_and(|(a, b)| Script::of(a).meets(Script::of(b), b))
+        };
+        if let Some(extra) = extra {
+            if meets(text.chars().next_back(), extra.chars().next()) {
+                text.push(' ');
+            }
+            text.push_str(&extra);
+        }
+        if n == s.segments.len()
+            && meets(text.chars().next_back(), s.context.right().chars().next())
+        {
+            text.push(' ');
         }
         let words = s.words(prefix);
         let learned = s.learned_words_in(prefix, &*self.lex);
@@ -919,6 +980,9 @@ impl Engine {
         let Some(mut ghost) = s.ghost.take() else {
             return vec![];
         };
+        if s.word_ghost {
+            return self.finish_word(ctx, &ghost);
+        }
         let cut = if one_word {
             s.ghost_breaks.first().copied().unwrap_or(0)
         } else {
@@ -944,9 +1008,57 @@ impl Engine {
         actions
     }
 
+    /// Types the rest of an English word, leaving it in the composition.
+    fn finish_word(&mut self, ctx: CtxId, rest: &str) -> Vec<Action> {
+        let max_keys = self
+            .cfg
+            .max_raw_keys
+            .max(self.cfg.preedit_chars.saturating_mul(KEYS_PER_PREEDIT_CHAR));
+        let s = self.ctxs.get_mut(&ctx).unwrap();
+        let Some(word) = s.segments.last().map(|g| g.raw.clone()) else {
+            return vec![];
+        };
+        // Keep the finished word from being read as Zhuyin.
+        for k in &mut s.raw[word] {
+            k.hint = LangHint::En;
+        }
+        for ch in rest.chars() {
+            s.insert_key(RawKey {
+                ch,
+                hint: LangHint::En,
+            });
+        }
+        s.last_auto = None;
+        s.last_reading = None;
+        self.typed(ctx, max_keys)
+    }
+
+    /// Reads the keys as Zhuyin again after the model read them as a name.
+    fn take_back_reading(&mut self, ctx: CtxId, (keys, zh, name): (Range<usize>, String, String)) {
+        let s = self.ctxs.get_mut(&ctx).unwrap();
+        for k in &mut s.raw[keys] {
+            if k.ch != ' ' {
+                k.hint = LangHint::Zh;
+            }
+        }
+        let (program, record) = s.meta();
+        *self.reverted.entry((zh.clone(), name.clone())).or_default() += 1;
+        self.effects.push(Effect::AutoCorrectionReverted {
+            ctx,
+            program,
+            from: name,
+            to: zh,
+            record,
+        });
+    }
+
     fn commit_leading(&mut self, ctx: CtxId, n: usize) -> Vec<Action> {
         let actions = self.commit_segments(ctx, n, None);
         let s = self.ctxs.get_mut(&ctx).unwrap();
+        s.slid = s.segments[..n]
+            .iter()
+            .rev()
+            .find_map(|g| s.seg_text(g).chars().next_back());
         let cut = s.segments[n - 1].raw.end;
         s.raw.drain(..cut);
         s.cursor = s.cursor.saturating_sub(cut);
@@ -969,6 +1081,7 @@ impl Engine {
             g.raw = g.raw.start - cut..g.raw.end - cut;
         }
         s.last_auto = None;
+        s.last_reading = None;
         s.cand = None;
         s.decoder.invalidate();
         actions
@@ -983,9 +1096,11 @@ impl Engine {
         s.overrides.clear();
         s.picks.clear();
         s.segments.clear();
+        s.slid = None;
         s.cand = None;
         s.surrounding_changed_while_choosing = false;
         s.last_auto = None;
+        s.last_reading = None;
         s.invalidate_prediction(s.generation + 1);
     }
 }

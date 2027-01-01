@@ -1,7 +1,7 @@
-# 範例英文字表，供 tests/mixed.rs 使用；修改內容時請一併更新測試。
-# 格式：每行一個字，可加 <TAB>頻率（正數，省略時為 1）；不分大小寫
-#   - # 開頭為註解，空行會略過
-# 正式字表請另存為非 .sample 的檔名，並注意來源授權。
+# Sample English word list used by tests/mixed.rs; update the tests when you change it.
+# Format: one word per line, optionally <TAB>frequency (positive, 1 if omitted); case-insensitive.
+#   - Lines starting with # are comments, blank lines are skipped.
+# Save a real word list under a name without .sample, and mind the license of its source.
 a
 an
 and
@@ -43,7 +43,7 @@ what
 with
 yes
 you
-# 技術用語
+# Technical terms
 api
 app
 bug

@@ -1,4 +1,5 @@
 use super::*;
+use crate::llm::Reading;
 
 const EN_LLM_VARIANTS: usize = 6;
 const LLM_TOKEN_BUDGET: usize = 64;
@@ -31,6 +32,7 @@ pub struct LlmPreparation {
 pub struct PreparedLlm {
     job: LlmJob,
     alts: Vec<Option<Vec<WordEdit>>>,
+    reading: Option<(Range<usize>, String, String)>,
     current: Weak<()>,
 }
 
@@ -97,6 +99,7 @@ impl LlmPreparation {
         Some(PreparedLlm {
             job,
             alts: self.state.job_alts,
+            reading: self.state.job_reading,
             current: self.current,
         })
     }
@@ -108,6 +111,9 @@ impl Engine {
         s.invalidate_prediction(self.tick);
         if recompute {
             Self::recompute(s, &*self.keymap, &*self.lex, &self.en, &self.cfg.costs);
+        }
+        if self.cfg.ghost_chars > 0 {
+            Self::offer_word_ghost(s, &self.en);
         }
         if s.record() && !s.raw.is_empty() && s.cand.is_none() {
             let wants_prediction = Self::wants_prediction(s);
@@ -149,6 +155,25 @@ impl Engine {
             .or_else(|| history?.predict_limited(&typed, limit))
     }
 
+    /// Offers the rest of the English word at the end of the composition.
+    fn offer_word_ghost(s: &mut CtxState, en: &EnglishLexicon) {
+        if !s.at_end() || s.cand.is_some() {
+            return;
+        }
+        let Some(rest) = s
+            .segments
+            .last()
+            .filter(|g| g.kind == SegKind::En && !g.locked)
+            .and_then(|g| english::completion(&g.text, en))
+        else {
+            return;
+        };
+        s.ghost = Some(rest);
+        s.ghost_breaks.clear();
+        s.local_ghost = true;
+        s.word_ghost = true;
+    }
+
     fn can_apply_llm(enabled: bool, s: &CtxState, generation: u64) -> bool {
         enabled && generation == s.generation && s.record() && !s.raw.is_empty() && s.cand.is_none()
     }
@@ -168,6 +193,9 @@ impl Engine {
             },
             current: s.preparation_token(),
             state: CtxState {
+                caps: s.caps,
+                auto_casing: s.auto_casing,
+                auto_correct: s.auto_correct,
                 raw: s.raw.clone(),
                 cursor: s.cursor,
                 spans: s.spans.clone(),
@@ -197,6 +225,7 @@ impl Engine {
             return None;
         }
         s.job_alts = prepared.alts;
+        s.job_reading = prepared.reading;
         Some(prepared.job)
     }
 
@@ -448,6 +477,13 @@ impl Engine {
             }
         }
 
+        let reading = Self::name_reading(s).map(|(keys, zh, en, name)| {
+            s.job_reading = Some((keys, name.clone().0, name.1));
+            Reading {
+                chinese: zh,
+                english: en,
+            }
+        });
         Some(LlmJob {
             ctx,
             generation: s.generation,
@@ -464,7 +500,52 @@ impl Engine {
             splits,
             want_prediction: Self::wants_prediction(s),
             completion: None,
+            reading,
         })
+    }
+
+    /// The last lone syllable whose keys also spell a name, with the text
+    /// as it reads now and with the name instead.
+    #[allow(clippy::type_complexity)]
+    fn name_reading(s: &CtxState) -> Option<(Range<usize>, String, String, (String, String))> {
+        if !s.auto_correct {
+            return None;
+        }
+        let last = s.segments.len().checked_sub(1)?;
+        let (i, name) = s.segments.iter().enumerate().rev().find_map(|(i, g)| {
+            let keys = &s.raw[g.raw.clone()];
+            let letters: String = keys.iter().map(|k| k.ch).filter(|&c| c != ' ').collect();
+            let usable = g.kind == SegKind::Zh
+                && g.syllables.len() == 1
+                && !g.locked
+                && !g.auto_corrected
+                && !(i == last && g.pending)
+                && keys.iter().all(|k| k.hint == LangHint::Auto);
+            (usable && english::is_term(&letters)).then(|| {
+                let name = english::spelling(&letters).filter(|_| s.auto_casing);
+                (i, name.map_or(letters, str::to_string))
+            })
+        })?;
+        // Nothing to judge the name by.
+        if i == 0 && s.context.text().trim().is_empty() {
+            return None;
+        }
+        let text = |segs: &[Segment]| {
+            let mut out = String::new();
+            for (g, gap) in segs.iter().zip(s.gaps(segs, true)) {
+                if gap {
+                    out.push(' ');
+                }
+                out.push_str(&s.seg_text(g));
+            }
+            out
+        };
+        let mut segs = s.segments.clone();
+        let zh = s.seg_text(&segs[i]).into_owned();
+        let chinese = text(&segs);
+        segs[i].kind = SegKind::En;
+        segs[i].text = name.clone();
+        Some((s.segments[i].raw.clone(), chinese, text(&segs), (zh, name)))
     }
 
     fn selected_edits(s: &CtxState, chosen: &[WordEdit], keep: &[bool]) -> Vec<WordEdit> {
@@ -483,11 +564,38 @@ impl Engine {
         diffs.into_iter().cloned().collect()
     }
 
+    /// Reads the syllable the model chose as the English name it also spells.
+    fn apply_reading(&mut self, ctx: CtxId) -> Option<Vec<Action>> {
+        let s = self.ctxs.get_mut(&ctx)?;
+        let (keys, zh, name) = s.job_reading.take()?;
+        if !s.auto_correct
+            || self
+                .reverted
+                .get(&(zh.clone(), name.clone()))
+                .is_some_and(|&n| n >= REVERTS_TO_BLOCK)
+        {
+            return None;
+        }
+        for k in s.raw.get_mut(keys.clone())? {
+            if k.ch != ' ' {
+                k.hint = LangHint::En;
+            }
+        }
+        s.clear_overlapping(&keys, false);
+        s.last_auto = None;
+        s.last_reading = Some((keys, zh, name));
+        Some(self.refresh(ctx, true))
+    }
+
     pub fn apply_llm(&mut self, res: LlmResult) -> Option<Vec<Action>> {
         let s = self.ctxs.get_mut(&res.ctx)?;
         if !Self::can_apply_llm(self.cfg.enable_llm, s, res.generation) {
             return None;
         }
+        if res.english {
+            return self.apply_reading(res.ctx);
+        }
+        let s = self.ctxs.get_mut(&res.ctx)?;
         let mut changed = false;
         let mut edited = false;
         if let Some(chosen) = res
@@ -560,6 +668,10 @@ impl Engine {
             };
             s.ghost_breaks.clear();
             s.local_ghost = s.ghost.is_some();
+            s.word_ghost = false;
+            if self.cfg.ghost_chars > 0 {
+                Self::offer_word_ghost(s, &self.en);
+            }
         }
         // The worker may deliver the correction and continuation separately.
         if self.cfg.ghost_chars > 0

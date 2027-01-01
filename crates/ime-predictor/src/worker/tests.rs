@@ -74,7 +74,7 @@ fn finished_contexts_are_forgotten() {
 #[test]
 fn retry_deadline_is_rechecked_while_waiting_on_the_queue() {
     let queue = Shared::default();
-    queue.submit(JobInput::Ready(job(&["你好"])));
+    queue.submit(JobInput::Ready(Box::new(job(&["你好"]))));
     let retry_at = Instant::now() + Duration::from_millis(10);
     let next = queue.next(Duration::from_millis(100), None, false, Some(retry_at));
     assert!(matches!(next, Some(Next::Wanted)));
@@ -88,7 +88,7 @@ fn retry_deadline_is_rechecked_while_waiting_on_the_queue() {
 #[test]
 fn retry_backoff_still_lets_jobs_through_before_the_deadline() {
     let queue = Shared::default();
-    queue.submit(JobInput::Ready(job(&["你好"])));
+    queue.submit(JobInput::Ready(Box::new(job(&["你好"]))));
     let next = queue.next(
         Duration::ZERO,
         None,
@@ -104,7 +104,7 @@ fn cancellation_is_local_and_stays_set_until_dispatch() {
     let submit = |ctx| {
         let mut input = job(&["a"]);
         input.ctx = ctx;
-        shared.submit(JobInput::Ready(input));
+        shared.submit(JobInput::Ready(Box::new(input)));
     };
     let dispatch = || {
         let Some(Next::Job(input, _)) = shared.next(Duration::ZERO, None, true, None) else {

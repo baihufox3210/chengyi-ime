@@ -1,3 +1,4 @@
+use crate::english;
 use crate::keymap::{Keymap, ZhuyinKey};
 use crate::lexicon::{EnglishLexicon, Lexicon};
 use crate::punct;
@@ -40,6 +41,10 @@ pub struct Costs {
     pub en_glue: f32,
     pub zhuyin_number: f32,
     pub max_en_word: usize,
+    /// The text before the cursor ends with a space.
+    pub after_space: bool,
+    /// Keep a typo that will be fixed from being read as Zhuyin.
+    pub fix_typos: bool,
 }
 
 impl Default for Costs {
@@ -62,6 +67,8 @@ impl Default for Costs {
             en_glue: 10.0,
             zhuyin_number: 3.0,
             max_en_word: 32,
+            after_space: false,
+            fix_typos: false,
         }
     }
 }
@@ -611,6 +618,8 @@ pub(crate) struct SegmentCache {
     rows: Vec<Analysis>,
     lattice: Lattice,
     typo_fix: bool,
+    after_space: bool,
+    fix_typos: bool,
 }
 
 impl SegmentCache {
@@ -649,12 +658,17 @@ impl SegmentCache {
                 .rev()
                 .take_while(|k| k.ch.is_ascii_alphabetic() || k.ch == '\'')
                 .count();
-            self.lattice.stable = if self.typo_fix != costs.typo_fix {
+            let costs_changed = self.typo_fix != costs.typo_fix
+                || self.after_space != costs.after_space
+                || self.fix_typos != costs.fix_typos;
+            self.lattice.stable = if costs_changed {
                 0
             } else {
                 shared.saturating_sub(REPAIR_LOOKAHEAD.max(letters + 1))
             };
             self.typo_fix = costs.typo_fix;
+            self.after_space = costs.after_space;
+            self.fix_typos = costs.fix_typos;
             // A tone terminates both parsing and typo search. Nothing before
             // that boundary can depend on newly typed keys.
             let mut keep = shared;
@@ -839,7 +853,26 @@ impl SegmentCache {
                     || raw
                         .get(j + 1)
                         .is_none_or(|next| !next.ch.is_ascii() || next.hint == LangHint::Zh);
-                let cost = if whole_token
+                // Some names, such as `ai`, are also Zhuyin. After a space or an
+                // English word they are meant as the name.
+                let spaced_off = match &lat.back[i] {
+                    Some(SpanKind::English(w)) => {
+                        w.ends_with(' ') || w.chars().any(char::is_alphabetic)
+                    }
+                    _ => i == 0 && costs.after_space,
+                };
+                let name = at_boundary && spaced_off && english::is_term(&word);
+                let cost = if name {
+                    // Just under a common syllable, which covers the same keys.
+                    costs.zh_common - 0.1 + glue
+                } else if costs.fix_typos
+                    && whole_token
+                    && space_next
+                    && english::typo_fix(&word, en).is_some()
+                {
+                    // It replaces the word and its space, however they read as Zhuyin.
+                    costs.en_dict_word + glue
+                } else if whole_token
                     && at_boundary
                     && structured_ascii(&word, k.ch.is_ascii_digit() && toned[j + 1 - i])
                 {

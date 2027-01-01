@@ -112,6 +112,46 @@ impl Engine {
         }
     }
 
+    /// Fixes misspelled English words and writes known names the usual way.
+    /// Addresses, paths and options keep their spelling, and so does a
+    /// terminal line without Chinese.
+    fn spell_names(s: &CtxState, en: &EnglishLexicon, segs: &mut [Segment]) {
+        const JOINERS: &str = "./\\-_@:=~$";
+        let joins = |c: Option<char>| c.is_some_and(|c| JOINERS.contains(c));
+        let command_line =
+            s.caps & caps::TERMINAL != 0 && segs.iter().all(|g| g.kind != SegKind::Zh);
+        if !(s.auto_casing || s.auto_correct) || command_line {
+            return;
+        }
+        for i in 0..segs.len() {
+            let g = &segs[i];
+            if g.kind != SegKind::En
+                || g.locked
+                || joins(
+                    i.checked_sub(1)
+                        .and_then(|p| segs[p].text.chars().next_back()),
+                )
+                || joins(segs.get(i + 1).and_then(|n| n.text.chars().next()))
+                    && segs.get(i + 2).is_some()
+                || s.picks
+                    .iter()
+                    .any(|p| overlaps(&(p.span.start..p.span.end), &g.raw))
+                || s.overrides.contains_key(&(g.raw.start, g.raw.end))
+            {
+                continue;
+            }
+            // A misspelled word is fixed once something follows it.
+            let fixed = (s.auto_correct && i + 1 < segs.len())
+                .then(|| english::typo_fix(&g.text, en))
+                .flatten();
+            let word = fixed.as_deref().unwrap_or(&g.text);
+            let usual = english::spelling(word).filter(|_| s.auto_casing);
+            if let Some(text) = usual.map(str::to_string).or(fixed) {
+                segs[i].text = text;
+            }
+        }
+    }
+
     pub(super) fn recompute(
         s: &mut CtxState,
         km: &dyn Keymap,
@@ -120,6 +160,13 @@ impl Engine {
         costs: &Costs,
     ) {
         s.surrounding_changed_while_choosing = false;
+        let costs = &Costs {
+            after_space: s.context.from_editor()
+                && s.slid.is_none()
+                && s.context.text().ends_with(' '),
+            fix_typos: s.auto_correct,
+            ..costs.clone()
+        };
         let spans =
             s.segment_cache
                 .segment(&s.raw, km, lex, en, costs, s.picks.iter().map(|p| &p.span));
@@ -194,6 +241,7 @@ impl Engine {
                 before.push_str(&s.seg_text(g));
             }
         }
+        Self::spell_names(s, en, &mut segs);
         s.segments = segs;
         s.agreements = s.decoder.agreements().to_vec();
 

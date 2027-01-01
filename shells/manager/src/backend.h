@@ -50,6 +50,9 @@ class Backend : public QObject {
     Q_PROPERTY(bool updating READ updating NOTIFY updateChanged)
     Q_PROPERTY(QString updateStatus READ updateStatus NOTIFY updateChanged)
     Q_PROPERTY(bool history READ history NOTIFY inputSettingsChanged)
+    Q_PROPERTY(bool autoSpace READ autoSpace NOTIFY inputSettingsChanged)
+    Q_PROPERTY(bool autoCasing READ autoCasing NOTIFY inputSettingsChanged)
+    Q_PROPERTY(bool autoCorrect READ autoCorrect NOTIFY inputSettingsChanged)
 
 public:
     explicit Backend(const char *endpoint = nullptr, QObject *parent = nullptr);
@@ -78,6 +81,9 @@ public:
     int pageSize() const { return inputSettings_.pageSize; }
     int maxPageSize() const { return InputSettings::maxPageSize; }
     bool history() const { return inputSettings_.history; }
+    bool autoSpace() const { return inputSettings_.autoSpace; }
+    bool autoCasing() const { return inputSettings_.autoCasing; }
+    bool autoCorrect() const { return inputSettings_.autoCorrect; }
 
     // The update script installs the Arch package. Windows runs the release's installer.
 #ifdef Q_OS_WIN
@@ -109,7 +115,8 @@ public:
     Q_INVOKABLE bool refreshInputSettings();
     Q_INVOKABLE bool saveInputSettings(const QString &rightContext, int preeditChars,
                                        bool wrongTones, bool typoFixing, int llmIdle, int llmThreads,
-                                       int gpuLayers, int ghostChars, int pageSize, bool history);
+                                       int gpuLayers, int ghostChars, int pageSize, bool history,
+                                       bool autoSpace, bool autoCasing, bool autoCorrect);
 
 signals:
     void diagnosticsRequested();

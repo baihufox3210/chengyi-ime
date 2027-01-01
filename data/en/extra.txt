@@ -1,10 +1,11 @@
-# scripts/convert_english.py 使用的補充字表。
-# 每個區段以 [名稱] 開頭；# 開頭為註解，空行會略過。
-#   [contractions] 常用縮寫，頻率至少為 BOOST
-#   [tech]         開發用字，頻率至少為 BOOST
-#   [names]        品牌、網站與軟體名稱，頻率至少為 BOOST
-#   [life]         生活與辦公常用縮寫，頻率至少為 BOOST
-#   [two_letter]   保留原頻率的雙字母字；其餘雙字母字（多為人名、縮寫）頻率降為 1
+# Extra words for scripts/convert_english.py.
+# Each section starts with [name]; lines starting with # are comments, blank lines are skipped.
+#   [contractions] common contractions, frequency at least BOOST
+#   [tech]         development terms, frequency at least BOOST
+#   [names]        brands, websites and software, frequency at least BOOST
+#   [life]         everyday and office abbreviations, frequency at least BOOST
+#   [two_letter]   two-letter words that keep their frequency; all others (mostly
+#                  names and abbreviations) drop to 1
 
 [contractions]
 ain't aren't can't couldn't didn't doesn't don't hadn't hasn't haven't he'd

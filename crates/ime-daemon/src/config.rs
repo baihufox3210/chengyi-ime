@@ -13,6 +13,9 @@ pub struct Settings {
     pub ghost_chars: usize,
     pub page_size: usize,
     pub history: bool,
+    pub auto_space: bool,
+    pub auto_casing: bool,
+    pub auto_correct: bool,
 }
 
 pub const PREEDIT_CHARS_DEFAULT: usize = 20;
@@ -31,6 +34,9 @@ impl Default for Settings {
             ghost_chars: 8,
             page_size: 9,
             history: true,
+            auto_space: true,
+            auto_casing: true,
+            auto_correct: true,
         }
     }
 }
@@ -58,7 +64,8 @@ pub fn parse(src: &str) -> (Settings, Vec<String>) {
         };
         let (key, value) = (key.trim(), value.trim());
         match key {
-            "wrong_tones" | "typo_fixing" | "history" => {
+            "wrong_tones" | "typo_fixing" | "history" | "auto_space" | "auto_casing"
+            | "auto_correct" => {
                 let Some(flag) = parse_bool(value) else {
                     problems.push(format!("第 {at} 行的值不是 on 或 off：{value}"));
                     continue;
@@ -66,6 +73,9 @@ pub fn parse(src: &str) -> (Settings, Vec<String>) {
                 match key {
                     "wrong_tones" => settings.wrong_tones = flag,
                     "typo_fixing" => settings.typo_fixing = flag,
+                    "auto_space" => settings.auto_space = flag,
+                    "auto_casing" => settings.auto_casing = flag,
+                    "auto_correct" => settings.auto_correct = flag,
                     _ => settings.history = flag,
                 }
             }

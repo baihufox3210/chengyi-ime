@@ -2,6 +2,17 @@
 
 ## Unreleased
 
+## 1.15.13 — 2027-01-01
+
+- Put a space between Chinese and English letters or digits, so 我用GitHub寫 becomes 我用 GitHub 寫. Text already in the editor counts only when the program reports it. Set `auto_space = off` to turn this off.
+- Write known names the usual way when typed in lowercase, such as `sitcon` as SITCON, `iphone` as iPhone and `github` as GitHub. Addresses, paths and options keep their spelling, as does a terminal line without Chinese. The typed form stays in the candidate list. Set `auto_casing = off` to turn this off.
+- Read a known name that is also Zhuyin, such as `ai` or `ui`, as English after a space or an English word.
+- Without a space, the language model decides whether such a syllable is the name, so 我用ai becomes 我用 AI while 撫摸 stays. Backspace takes it back.
+- Turn automatic spacing, name capitalization and English correction on or off in the manager under 設定 → 打字.
+- Fix a clear typo once the word is finished, such as `teh` to "the" and `githbu` to GitHub: swapped neighboring letters, or in longer words a doubled or missing repeated letter. Deleting the space brings back what was typed. Set `auto_correct = off` to turn off both this and the model's reading of names.
+- Suggest the rest of an English word in gray, such as `ub` after `gith`. Tab or → finishes the word in the composition.
+- Add professional terms, community names and brands to the English word list. The model no longer turns a name into another word, such as `windows` into `window`.
+
 ## 1.15.12 — 2027-01-01
 
 - Use the existing on-device language model to compare single-character alternatives in the surrounding clause. This helps distinguish 你在改的同時 from 你再改一次 and 定位問題 from 餐廳訂位問題, including when part of the sentence is already in the editor.

@@ -1,0 +1,109 @@
+# Proper nouns and professional terms, in their usual capitalization.
+# The list serves three purposes:
+#   1. convert_english.py adds each word to the English word list in lowercase.
+#   2. A word typed all in lowercase is rewritten to the spelling here.
+#   3. The model must not turn it into another word or word form.
+# Use ASCII letters only. Leave out command names that are only ever lowercase
+# (git, npm, sudo) and ordinary English words (apple, swift, steam, switch, line),
+# so commands and plain sentences keep their case.
+
+# Communities and events
+SITCON COSCUP HITCON MOPCON PyCon DevFest
+
+# Companies, brands and services
+AMD ASUS Acer AWS Adobe Airbnb AirPods Akamai Amazon Anthropic Azure Bilibili
+Canva Cisco Claude Cloudflare Copilot Coursera Dcard Dell Discord Dropbox Facebook
+Figma Firefox Foodpanda GCP Garmin Gemini Gmail Gogoro Google Heroku HuggingFace
+IKEA Instagram Intel Jira KKBOX KKday Klook Lalamove Lenovo LinkedIn Logitech
+MacBook MediaTek Microsoft Netflix Netlify Notion Nvidia OpenAI Oracle
+PayPal PChome Pixiv PlayStation Pokemon Qualcomm Radeon Razer Ryzen Samsung Shopee
+Spotify Starbucks Telegram Tesla TikTok Trello Uber UberEats
+Uniqlo Vercel WhatsApp Wikipedia YouBike YouTube YouTuber ChatGPT GeForce
+
+# Products and operating systems
+Android ArchLinux Chrome Debian HomeKit iCloud iMac iMessage iOS
+iPad iPadOS iPhone iTunes Linux macOS Manjaro PowerPoint PowerShell
+Ubuntu Wayland Windows Xcode VSCode NixOS
+
+# Developer tools and frameworks
+Angular Ansible Apache Bitbucket ClickHouse CMake Django Docker
+Dockerfile Elasticsearch ESLint FastAPI Flask GitHub GitLab Gradle
+Grafana GraphQL Homebrew IntelliJ Java JavaScript Jenkins Jupyter Keras Kotlin
+Kubernetes Laravel MariaDB Markdown MongoDB MySQL Neovim Nginx NumPy Nuxt
+OpenCV OpenGL Postgres PostgreSQL PyTorch Python Redis Redux
+Scala Selenium Slurm SQLite Supabase Svelte Symfony TensorFlow Terraform
+TypeScript Vite Vue WebAssembly webpack WordPress Firebase Prometheus
+RabbitMQ Kafka Hadoop Arduino
+
+# Acronyms
+AI API APK ASCII BIOS CDN CEO CLI CORS CPR CPU CRM CSRF CSS CSV CTF CTO CUDA DNS
+DNA ERP GIF GPS GPU gRPC GUI HDD HDMI HTML HTTP HTTPS IDE IoT IP JPEG JPG JSON
+JWT KPI KTV LAN LCD LLM LTS MFA MRT MVP NFC NLP NPU OAuth OCR OKR OLED ORM
+OTP PDF PNG PPT PPTX ROI RPC SaaS SDK SEO SLA SOP SOS SQL SSD SSL SSO SVG
+TCP TLS TOEFL TOEIC TPU TSMC UDP UI URL USB UTF UUID UX VIP VPN VPS VRAM WAF WSL
+XLSX XML XSS YAML
+DevOps MLOps QRCode WiFi DOCX VLOG
+
+# Security and machine learning terms (lowercase: added and protected only)
+firewall malware phishing ransomware payload exploit sandbox hypervisor
+embedding tokenizer transformer inference quantization backpropagation
+hyperparameter overfitting softmax logits checkpoint dataset benchmark
+
+# Already accepted in lowercase, now with their usual spelling
+PTT Costco Coupang Agoda Panasonic Hotmail PyCharm FamilyMart PIXNET
+
+# Taiwan companies and hardware
+Synology QNAP ASUSTOR GIGABYTE AORUS ASRock ADATA XPG Apacer TEAMGROUP
+Thermaltake BenQ ZOWIE ViewSonic AVerMedia CyberLink Realtek Phison Foxconn
+Pegatron Wistron Wiwynn Advantech Innolux AUO Zyxel DrayTek KYMCO HTC Gogolook
+Whoscall Appier iKala KKCompany KKTV iCHEF
+
+# Taiwan services, learning and media
+iPASS EasyCard iThome Hahow Yourator VoiceTube ALPHAcamp PicCollage PressPlay
+
+# Consumer brands
+Nintendo Sony Xbox Huawei Xiaomi OPPO Lexar Kingston Sandisk Seagate Toshiba
+Epson Fujitsu Nikon Fujifilm GoPro DJI Anker Sennheiser SteelSeries HyperX Noctua
+Xiaohongshu Douyin WeChat Reddit Pinterest Snapchat Bluesky Substack Patreon
+Udemy Duolingo Expedia Shopify eBay Rakuten Taobao Alibaba Tencent Baidu
+ByteDance Disney Hulu YouTrack
+
+# AI services and tools
+DeepSeek Qwen NotebookLM Midjourney ElevenLabs ComfyUI LangChain LlamaIndex
+OpenRouter LiteLLM vLLM Gradio Streamlit Kaggle Groq Cerebras Anyscale
+
+# Cloud, infrastructure and security
+Linode DigitalOcean Hetzner Fastly OVHcloud Datadog Splunk Databricks Okta Twilio
+SendGrid PlanetScale CockroachDB DynamoDB BigQuery CloudFront CloudWatch
+SageMaker Kibana Logstash Zabbix OpenTelemetry OpenShift Istio ArgoCD CircleCI
+TravisCI SonarQube Proxmox VMware VirtualBox pfSense OPNsense OpenWrt TrueNAS
+Tailscale WireGuard OpenVPN Cloudinary Wireshark Metasploit Ghidra Fortinet
+FortiGate Sophos Kaspersky Bitwarden KeePass
+
+# Applications, editors and operating systems
+WebStorm CLion GoLand DataGrip JetBrains NetBeans Logseq Typora HackMD Overleaf
+Zotero Sourcetree GitKraken Gitea Codeberg SourceForge DBeaver phpMyAdmin
+Inkscape Krita KiCad AutoCAD SOLIDWORKS MATLAB Simulink LabVIEW Zapier Airtable
+ClickUp AnyDesk TeamViewer LibreOffice OpenOffice OneDrive OneNote SharePoint
+AirDrop FaceTime TestFlight AppKit SwiftUI UIKit WinUI WinForms FreeBSD OpenBSD
+openSUSE CentOS AlmaLinux EndeavourOS Gentoo KDE GNOME Hyprland Flatpak AppImage
+IBus
+
+# Languages, frameworks and libraries
+Golang Haskell Erlang Clojure Fortran COBOL Solidity Verilog VHDL MicroPython
+CircuitPython jQuery SvelteKit SolidJS NestJS Vuex Vuetify Zustand Vitest
+Turbopack TailwindCSS SQLAlchemy Pydantic SciPy Matplotlib Seaborn XGBoost
+LightGBM TensorRT ONNX TorchServe WebGL WebGPU WebRTC WebSocket Protobuf OpenAPI
+PySide PyQt Tauri Xamarin Blazor JUnit Mockito Godot
+
+# More acronyms
+IaaS PaaS OOP MVC MVVM DDD TDD BDD CNN RNN LSTM RLHF LoRA GGUF MCP DHCP SMTP IMAP
+FTP SFTP NFS VLAN QoS BGP DDoS SIEM EDR ISMS CVE CVSS GDPR ISO RFC IEEE ACM SRE
+PRD MRD UAT MOU NDA KOL CTR CPC CPM ROAS GMV MRR DAU WAU YoY QoQ EPS ETF IPO ESG
+PMO PLC CNC PCB SMT EDA FPGA ASIC MCU CISC NVMe SATA PCIe DDR HBM OTA BLE LPWAN
+OBD
+
+# Schools, certifications and events
+NTU NTHU NYCU NCKU NCCU NTNU NTUST NTUT NSYSU NCHU NCU CCU MIT UCLA PMP CCNA CCNP
+CISSP CISA OSCP LPIC RHCE TOCFL GEPT JLPT IELTS GMAT CPA CFA APCS CPE ITRI TWCERT
+NCC COMPUTEX WebConf JSDC RubyConf LaravelConf

@@ -64,6 +64,16 @@ void testAdvancedSettings(const QString &path) {
     check(saveInputSettings(path, saved, edited, settings).isEmpty(), "save automatic threads");
     check(loadInputSettings(path, settings).isEmpty() && settings.llmThreads == 0,
           "reload automatic threads");
+
+    check(settings.autoSpace && settings.autoCasing && settings.autoCorrect,
+          "English assistance is on by default");
+    auto off = settings;
+    off.autoSpace = off.autoCasing = off.autoCorrect = false;
+    InputSettings reloaded;
+    check(saveInputSettings(path, settings, off, reloaded).isEmpty(), "save English assistance");
+    check(loadInputSettings(path, reloaded).isEmpty() && !reloaded.autoSpace &&
+          !reloaded.autoCasing && !reloaded.autoCorrect,
+          "reload English assistance turned off");
 }
 
 }

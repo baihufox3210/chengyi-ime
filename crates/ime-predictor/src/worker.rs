@@ -13,7 +13,7 @@ pub trait ModelSource: Send {
 
 type Prepare = dyn FnOnce(&mut Predictor, &dyn Fn() -> bool) -> Option<LlmJob> + Send;
 enum JobInput {
-    Ready(LlmJob),
+    Ready(Box<LlmJob>),
     Deferred {
         ctx: CtxId,
         generation: u64,
@@ -64,7 +64,7 @@ impl JobInput {
 
     fn prepare(self, predictor: &mut Predictor, stale: &dyn Fn() -> bool) -> Option<LlmJob> {
         match self {
-            Self::Ready(job) => Some(job),
+            Self::Ready(job) => Some(*job),
             Self::Deferred { prepare, .. } => prepare(predictor, stale),
         }
     }
@@ -243,7 +243,7 @@ impl PredictorWorker {
     }
 
     pub fn submit(&self, job: LlmJob) {
-        self.shared.submit(JobInput::Ready(job));
+        self.shared.submit(JobInput::Ready(Box::new(job)));
     }
 
     pub fn cancel(&self, ctx: CtxId) {
@@ -270,7 +270,7 @@ impl PredictorHandle {
     }
 
     pub fn submit(&self, job: LlmJob) {
-        self.shared.submit(JobInput::Ready(job));
+        self.shared.submit(JobInput::Ready(Box::new(job)));
     }
 
     pub fn submit_deferred(

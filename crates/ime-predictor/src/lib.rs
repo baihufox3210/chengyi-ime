@@ -946,12 +946,31 @@ impl Predictor {
         }
     }
 
+    fn reads_as_english(&mut self, job: &LlmJob, stale: &dyn Fn() -> bool) -> bool {
+        // Clear of every Chinese sentence tried; English ones mostly score higher.
+        const MARGIN: f32 = 0.5;
+        let Some(reading) = &job.reading else {
+            return false;
+        };
+        let context = self.scoring_context(&job.context);
+        let both = [reading.chinese.clone(), reading.english.clone()];
+        let scores = self.model.score_until(context, &both, stale);
+        !stale() && scores.is_some_and(|s| s.len() == 2 && s[1] - s[0] > MARGIN)
+    }
+
     fn work(&mut self, job: &LlmJob, stale: &dyn Fn() -> bool, send: &dyn Fn(LlmResult) -> bool) {
         if stale() {
             return;
         }
         if job.is_priming() {
             self.prime(&job.context, stale);
+            return;
+        }
+        if job.reading.is_some() && timed("reading", || self.reads_as_english(job, stale)) {
+            send(LlmResult {
+                english: true,
+                ..LlmResult::empty(job)
+            });
             return;
         }
         let pick = timed("rerank", || self.rerank(job, stale));

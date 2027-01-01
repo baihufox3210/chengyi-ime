@@ -76,6 +76,7 @@ pub(super) fn job(c: &[&str]) -> LlmJob {
         splits: vec![],
         want_prediction: false,
         completion: None,
+        reading: None,
     }
 }
 

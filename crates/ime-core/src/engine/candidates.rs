@@ -60,12 +60,26 @@ impl Engine {
         })
     }
 
-    fn english_word_cands(g: &Segment, en: &EnglishLexicon) -> Vec<Candidate> {
-        let items = std::iter::once(g.text.clone()).chain(english::alternatives(
-            &g.text,
-            en,
-            EN_CANDIDATES,
-        ));
+    fn english_word_cands(s: &CtxState, g: &Segment, en: &EnglishLexicon) -> Vec<Candidate> {
+        // A known name keeps its other spellings one choice away.
+        let spellings = english::other_spellings(&g.text);
+        let others: Vec<_> = english::alternatives(&g.text, en, EN_CANDIDATES)
+            .into_iter()
+            .filter(|c| !spellings.contains(c))
+            .collect();
+        let items = std::iter::once(g.text.clone())
+            // A fixed typo can be taken back to what was typed.
+            .chain(
+                Some(
+                    s.raw[g.raw.clone()]
+                        .iter()
+                        .map(|k| k.ch)
+                        .collect::<String>(),
+                )
+                .filter(|keys| !keys.eq_ignore_ascii_case(&g.text)),
+            )
+            .chain(spellings)
+            .chain(others);
         Self::english_cands(g.raw.clone(), items).collect()
     }
 
@@ -142,13 +156,13 @@ impl Engine {
             return Self::zh_cands(s, lex, s.decoder.candidates_at(&s.spans, lex, s.cursor), sp);
         }
         s.en_word(|g| g.raw.start == s.cursor)
-            .map(|g| Self::english_word_cands(g, en))
+            .map(|g| Self::english_word_cands(s, g, en))
             .unwrap_or_default()
     }
 
     fn cands_before_cursor(s: &CtxState, lex: &dyn Lexicon, en: &EnglishLexicon) -> Vec<Candidate> {
         if let Some(g) = s.en_word(|g| g.raw.end == s.cursor) {
-            return Self::english_word_cands(g, en);
+            return Self::english_word_cands(s, g, en);
         }
         let Some(sp) = s.zh_spans().find(|sp| sp.end == s.cursor) else {
             return Vec::new();

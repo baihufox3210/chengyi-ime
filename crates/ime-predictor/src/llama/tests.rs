@@ -439,6 +439,7 @@ fn real_model_changes_english_word_choice_only_with_confidence() {
             splits: vec![],
             want_prediction: false,
             completion: None,
+            reading: None,
         };
         assert_eq!(p.run(&job).best, *want, "{cands:?}");
     }

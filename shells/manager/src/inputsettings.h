@@ -22,6 +22,9 @@ struct InputSettings {
     int ghostChars = defaultGhostChars;
     int pageSize = maxPageSize;
     bool history = true;
+    bool autoSpace = true;
+    bool autoCasing = true;
+    bool autoCorrect = true;
 };
 
 QString inputSettingsPath();

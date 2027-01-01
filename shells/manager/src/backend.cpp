@@ -176,7 +176,8 @@ bool Backend::refreshInputSettings() {
 
 bool Backend::saveInputSettings(const QString &rightContext, int preeditChars,
                                 bool wrongTones, bool typoFixing, int llmIdle, int llmThreads,
-                                int gpuLayers, int ghostChars, int pageSize, bool history) {
+                                int gpuLayers, int ghostChars, int pageSize, bool history,
+                                bool autoSpace, bool autoCasing, bool autoCorrect) {
     const InputSettings edited{
         .rightContext = rightContext.toLatin1(),
         .preeditChars = preeditChars,
@@ -188,6 +189,9 @@ bool Backend::saveInputSettings(const QString &rightContext, int preeditChars,
         .ghostChars = ghostChars,
         .pageSize = pageSize,
         .history = history,
+        .autoSpace = autoSpace,
+        .autoCasing = autoCasing,
+        .autoCorrect = autoCorrect,
     };
     InputSettings saved;
     const auto error = ::saveInputSettings(inputSettingsPath(), inputSettings_, edited, saved);

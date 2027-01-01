@@ -57,6 +57,12 @@ pub(super) fn overlaps(a: &Range<usize>, b: &Range<usize>) -> bool {
 pub(super) struct CtxState {
     pub(super) program: String,
     pub(super) caps: u32,
+    pub(super) auto_casing: bool,
+    pub(super) auto_correct: bool,
+    /// Keys of a syllable the model may read as an English name.
+    pub(super) job_reading: Option<(Range<usize>, String, String)>,
+    /// The name the model just read, for Backspace to take back.
+    pub(super) last_reading: Option<(Range<usize>, String, String)>,
     pub(super) raw: Vec<RawKey>,
     pub(super) cursor: usize,
     pub(super) stops: Vec<usize>,
@@ -69,6 +75,10 @@ pub(super) struct CtxState {
     pub(super) preparation: OnceLock<Arc<()>>,
     pub(super) ghost: Option<String>,
     pub(super) local_ghost: bool,
+    /// The ghost finishes the English word being typed.
+    pub(super) word_ghost: bool,
+    /// Last character of text slid out of the composition still being typed.
+    pub(super) slid: Option<char>,
     pub(super) ghost_withdrawn: bool,
     pub(super) ghost_breaks: Vec<usize>,
     pub(super) cand: Option<CandMode>,
@@ -101,6 +111,7 @@ impl CtxState {
         self.cancel_preparation();
         self.generation = generation;
         self.job_alts.clear();
+        self.job_reading = None;
         self.refined = 0;
     }
 
@@ -113,6 +124,7 @@ impl CtxState {
         self.invalidate_model(generation);
         self.ghost = None;
         self.local_ghost = false;
+        self.word_ghost = false;
         self.ghost_breaks.clear();
     }
 
@@ -216,6 +228,36 @@ impl CtxState {
 
     pub(super) fn at_end(&self) -> bool {
         self.cursor == self.raw.len()
+    }
+
+    /// The character in the editor that the composition continues from.
+    fn lead(&self) -> Option<char> {
+        self.slid.or_else(|| {
+            let known = self.context.from_editor();
+            self.context.text().chars().next_back().filter(|_| known)
+        })
+    }
+
+    /// Whether automatic spacing puts a space before each segment.
+    pub(super) fn gaps(&self, segments: &[Segment], enabled: bool) -> Vec<bool> {
+        let mut gaps = vec![false; segments.len()];
+        if !enabled {
+            return gaps;
+        }
+        let mut prev = self.lead().map_or(Script::Other, Script::of);
+        for (gap, g) in gaps.iter_mut().zip(segments) {
+            let text = self.seg_text(g);
+            let script = |c: char| match g.kind {
+                // Unfinished syllables show their keys, which are not English.
+                SegKind::Zh if Script::of(c) != Script::Han => Script::Other,
+                _ => Script::of(c),
+            };
+            let mut chars = text.chars();
+            let Some(first) = chars.next() else { continue };
+            *gap = prev.meets(script(first), first);
+            prev = script(chars.next_back().unwrap_or(first));
+        }
+        gaps
     }
 
     pub(super) fn text(&self) -> String {
@@ -600,4 +642,29 @@ pub(super) struct PaletteMode {
     pub shortcut: char,
     pub query: String,
     pub grid: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Script {
+    Han,
+    Latin,
+    Other,
+}
+
+impl Script {
+    pub(super) fn of(c: char) -> Self {
+        match c {
+            '\u{3400}'..='\u{9fff}' | '\u{f900}'..='\u{faff}' => Script::Han,
+            c if c.is_ascii_alphanumeric() || "%+#".contains(c) => Script::Latin,
+            _ => Script::Other,
+        }
+    }
+
+    /// Whether a space belongs between this and the character after it.
+    pub(super) fn meets(self, next: Script, first: char) -> bool {
+        matches!(
+            (self, next),
+            (Script::Han, Script::Latin) | (Script::Latin, Script::Han)
+        ) && (next == Script::Han || first.is_ascii_alphanumeric())
+    }
 }

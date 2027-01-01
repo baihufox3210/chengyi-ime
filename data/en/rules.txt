@@ -1,9 +1,9 @@
-# 英文詞形規則，由 crates/ime-core/src/english.rs 在編譯時嵌入。
-# 每個區段以 [名稱] 開頭；# 開頭為註解，空行會略過。
-#   [forms]       不規則變化，同一行的字互為詞形
-#   [confusable]  易混淆字，同一行的字互為候選
-#   [function]    虛詞，不套用規則變化
-#   [capitalized] 一律大寫首字母的字
+# English word form rules, embedded at compile time by crates/ime-core/src/english.rs.
+# Each section starts with [name]; lines starting with # are comments, blank lines are skipped.
+#   [forms]       irregular forms; words on a line are forms of each other
+#   [confusable]  easily confused words; words on a line are candidates for each other
+#   [function]    function words, not inflected by the regular rules
+#   [capitalized] words that always start with a capital letter
 
 [forms]
 be am is are was were been being

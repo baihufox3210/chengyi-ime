@@ -473,6 +473,9 @@ fn reload_settings(shared: &Shared) {
         engine.set_preedit_chars(new.preedit_chars);
         engine.set_page_size(new.page_size);
         engine.set_record_history(new.history);
+        engine.set_auto_space(new.auto_space);
+        engine.set_auto_casing(new.auto_casing);
+        engine.set_auto_correct(new.auto_correct);
         engine.set_ghost_chars(new.ghost_chars);
         shared.predictor.set_ghost_chars(new.ghost_chars);
         if let Some(lex) = lex {
@@ -798,6 +801,9 @@ fn run(args: Args) -> io::Result<()> {
         page_size: settings.page_size,
         ghost_chars: settings.ghost_chars,
         record_history: settings.history,
+        auto_space: settings.auto_space,
+        auto_casing: settings.auto_casing,
+        auto_correct: settings.auto_correct,
         ..EngineConfig::default()
     };
     log!("詞庫 {} 筆", base.len());
