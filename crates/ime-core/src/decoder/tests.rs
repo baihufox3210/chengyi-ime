@@ -1283,3 +1283,53 @@ fn same_reading_split_yields_to_surrounding_context() {
     decoder.set_lead("我");
     assert_eq!(texts(&decoder.decode(&spans, &lex, &[])), ["以為"]);
 }
+
+#[test]
+fn secondary_reading_evidence_survives_an_overlapping_word() {
+    let spans = zh_run(&["ㄓˇ", "ㄉㄠˋ", "ㄌㄨˋ"]);
+    let entries = "只\tㄓˇ\t10000\n指\tㄓˇ\t5000\n到\tㄉㄠˋ\t20000\n導\tㄉㄠˋ\t10\n\
+                    導\tㄉㄠˇ\t15000\n指導\tㄓˇ ㄉㄠˋ\t30\n道\tㄉㄠˋ\t1000\n\
+                    路\tㄌㄨˋ\t10000\n道路\tㄉㄠˋ ㄌㄨˋ\t2000\n甲\tㄐㄧㄚˇ\t1000000\n";
+    let build =
+        |src: &str| lex(src).with_bigrams(HashMap::from([(("只".into(), "到".into()), 1.3)]));
+    let lex = build(entries);
+    let fuzzy = build(&entries.replace("指導\tㄓˇ ㄉㄠˋ", "指導\tㄓˇ ㄉㄠˇ"));
+    let mut decoder = Decoder::default();
+    assert_eq!(texts(&decoder.decode(&spans, &fuzzy, &[])), ["只", "道路"]);
+    // A dictionary update must invalidate even a cached negative lookup.
+    decoder.invalidate();
+    let cfg = DecodeConfig {
+        grammar: false,
+        ..Default::default()
+    };
+    assert_eq!(texts(&decode_with(&spans, &lex, &cfg)), ["只", "道路"]);
+    assert_eq!(
+        texts(&decoder.decode(&spans, &lex, &[])),
+        ["只", "到", "路"]
+    );
+    let lock = Lock {
+        raw: 1..3,
+        text: "道路".into(),
+    };
+    assert_eq!(
+        texts(&decoder.decode(&spans, &lex, &[lock])),
+        ["只", "道路"]
+    );
+}
+
+#[test]
+fn same_dictionary_spelling_gets_evidence_even_on_separate_edges() {
+    let spans = zh_run(&["ㄓˇ", "ㄓㄨˋ", "ㄧˉ"]);
+    let base = lex("只\tㄓˇ\t10000\n止\tㄓˇ\t2000\n住\tㄓㄨˋ\t10000\n\
+                    止住\tㄓˇ ㄓㄨˋ\t1\n一\tㄧˉ\t10000\n甲\tㄐㄧㄚˇ\t1000000\n");
+    let lex = base.with_bigrams(HashMap::from([
+        (("只".into(), "住".into()), 1.2),
+        (("止".into(), "住".into()), 3.5),
+    ]));
+    let cfg = DecodeConfig {
+        grammar: false,
+        ..Default::default()
+    };
+    assert_eq!(texts(&decode_with(&spans, &lex, &cfg)), ["止", "住", "一"]);
+    assert_eq!(texts(&decode(&spans, &lex)), ["只", "住", "一"]);
+}

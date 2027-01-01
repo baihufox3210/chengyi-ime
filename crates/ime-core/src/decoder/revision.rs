@@ -8,6 +8,7 @@ use std::ops::Range;
 #[derive(Debug, Default)]
 pub(super) struct Revision {
     words: WordCache,
+    pairs: super::frontier::Pairs,
     run: RunCache,
 }
 
@@ -48,7 +49,7 @@ impl Revision {
         ];
         let adjacent = edges.map(|_| std::cell::OnceCell::new());
         let mut actions = super::discourse::infer(run, &words);
-        actions.extend(super::frontier::infer(run, &words));
+        actions.extend(super::frontier::infer(run, &words, &mut self.pairs));
         actions.extend(super::action::infer(run, &words));
         actions.extend(super::complement::infer(run, &words));
         let compounds = super::compound::infer(run, &words);
