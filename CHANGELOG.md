@@ -2,7 +2,8 @@
 
 ## Unreleased
 
-- Get the same text whether you type faster or slower than the language model. A mix of earlier automatic corrections left on screen could be chosen again, although fast typing never offered it.
+- Keep the same candidate list when an earlier automatic correction is still on screen. This fixes cases where slowing down changed the final text.
+- Choose 再 in 週末再測試 and 在 in 你在改的同時 and 你在說的同時.
 
 ## 1.16.5 — 2027-01-02
 
