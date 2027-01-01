@@ -26,6 +26,16 @@ else
   redirect=$(fetch -I --max-time 30 -o /dev/null -w '%{redirect_url}' "$repo/releases/latest")
   tag=${redirect#"$repo/releases/tag/"}
   [[ $tag =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "無法辨識正式版版本號" >&2; exit 1; }
+  skip_if_current() {
+    local installed comparison
+    installed=$(LC_ALL=C pacman -Q chengyi-ime 2>/dev/null) || return 0
+    comparison=$(vercmp "$1" "${installed#chengyi-ime }")
+    if [[ $comparison != 1 ]]; then
+      echo "目前安裝的 ${installed#chengyi-ime } 已是最新或較新版本。"
+      exit 0
+    fi
+  }
+  skip_if_current "${tag#v}"
   base="$repo/releases/download/$tag"
   if [[ ! -v CHENGYI_PACKAGE_SHA256 ]]; then
     fetch -L --max-time 30 --max-filesize 65536 -o SHA256SUMS "$base/SHA256SUMS"
@@ -41,6 +51,7 @@ else
     echo "套件名稱或版本不符，已停止安裝。" >&2
     exit 1
   fi
+  skip_if_current "${package#chengyi-ime }"
 fi
 sudo pacman -U --noconfirm "$pkg"
 

@@ -247,8 +247,7 @@ ChengyiImeEngine::ChengyiImeEngine(fcitx::Instance *instance)
     reloadConfig();
     surroundingEvent_ = instance_->eventLoop().addDeferEvent([this](fcitx::EventSource *) {
         flushPendingSurrounding();
-        watchFd();
-        apply();
+        syncClient();
         return true;
     });
     surroundingEvent_->setEnabled(false);
@@ -259,6 +258,9 @@ ChengyiImeEngine::ChengyiImeEngine(fcitx::Instance *instance)
             if (auto id = knownId(ic)) {
                 forget(ic);
                 ime_destroy(client_, *id);
+                // Destroy can reconnect and replay other fields. Drain after
+                // the current event, outside the context destruction callback.
+                surroundingEvent_->setEnabled(true);
             }
         }));
     watchers_.emplace_back(instance_->watchEvent(
@@ -287,8 +289,7 @@ ChengyiImeEngine::ChengyiImeEngine(fcitx::Instance *instance)
             }
             // Focus-in resets the engine state across a privacy boundary.
             focusIn(ic, *id, caps);
-            watchFd();
-            apply();
+            syncClient();
         }));
     watchFd();
 }
@@ -478,8 +479,7 @@ void ChengyiImeEngine::activate(const fcitx::InputMethodEntry &, fcitx::InputCon
     uint64_t id = idFor(ic);
     focusIn(ic, id, capsOf(ic));
     queueSurrounding(id);
-    watchFd();
-    apply();
+    syncClient();
 }
 
 void ChengyiImeEngine::deactivate(const fcitx::InputMethodEntry &, fcitx::InputContextEvent &event) {
@@ -488,8 +488,7 @@ void ChengyiImeEngine::deactivate(const fcitx::InputMethodEntry &, fcitx::InputC
         flushSurrounding(ic, *id);
         activeContexts_.erase(*id);
         ime_focus_out(client_, *id);
-        watchFd();
-        apply();
+        syncClient();
     }
     ic->inputPanel().reset();
     ic->updatePreedit();
@@ -500,8 +499,7 @@ void ChengyiImeEngine::reset(const fcitx::InputMethodEntry &, fcitx::InputContex
     if (auto id = knownId(event.inputContext())) {
         flushSurrounding(event.inputContext(), *id);
         ime_reset(client_, *id);
-        watchFd();
-        apply();
+        syncClient();
     }
 }
 
@@ -518,8 +516,7 @@ void ChengyiImeEngine::keyEvent(const fcitx::InputMethodEntry &, fcitx::KeyEvent
     const auto id = idFor(ic);
     flushSurrounding(ic, id);
     int handled = ime_key(client_, id, uni, named, mods);
-    watchFd();
-    apply();
+    syncClient();
     if (handled) keyEvent.filterAndAccept();
 }
 
@@ -532,7 +529,7 @@ void ChengyiImeEngine::selectCandidate(fcitx::InputContext *ic, int index) {
     uint32_t uni = 0;
     if (index == kPreviousPage || index == kNextPage) {
         named = index == kPreviousPage ? IME_KEY_PAGE_UP : IME_KEY_PAGE_DOWN;
-    } else if (index >= 0 && index < kGridPageSize && symbolPicker_ && std::getenv("CHENGYI_SYMBOL_GRID")) {
+    } else if (index >= 0 && index < kGridPageSize && active->second.symbolPicker && std::getenv("CHENGYI_SYMBOL_GRID")) {
         uni = static_cast<uint32_t>(0xe000 + index);
     } else if (index >= 0 && index < active->second.pageSize) {
         uni = static_cast<uint32_t>('1' + index);
@@ -541,6 +538,10 @@ void ChengyiImeEngine::selectCandidate(fcitx::InputContext *ic, int index) {
     }
     flushSurrounding(ic, *id);
     ime_key(client_, *id, uni, named, 0);
+    syncClient();
+}
+
+void ChengyiImeEngine::syncClient() {
     watchFd();
     apply();
 }
@@ -583,13 +584,17 @@ void ChengyiImeEngine::onAction(void *user, const ImeAction *a) {
 
     case IME_ACT_PREEDIT_BEGIN:
         self->preedit_ = fcitx::Text();
-        self->symbolPicker_ = false;
+        if (auto active = self->activeContexts_.find(a->ctx); active != self->activeContexts_.end()) {
+            active->second.symbolPicker = false;
+        }
         self->preeditCursor_ = a->value;
         break;
 
     case IME_ACT_PREEDIT_SEG:
         if (a->value & IME_STYLE_SYMBOL_PICKER) {
-            self->symbolPicker_ = true;
+            auto active = self->activeContexts_.find(a->ctx);
+            if (active == self->activeContexts_.end()) break;
+            active->second.symbolPicker = true;
             ic->inputPanel().setAuxDown(fcitx::Text(a->text));
             self->preeditCursor_ -= std::min(self->preeditCursor_, static_cast<uint32_t>(std::string_view(a->text).size()));
         } else {
@@ -618,21 +623,22 @@ void ChengyiImeEngine::onAction(void *user, const ImeAction *a) {
     case IME_ACT_CANDS_END: {
         auto active = self->activeContexts_.find(a->ctx);
         if (active == self->activeContexts_.end()) break;
-        if (!self->symbolPicker_) ic->inputPanel().setAuxDown(fcitx::Text());
+        const bool symbolPicker = active->second.symbolPicker;
+        if (!symbolPicker) ic->inputPanel().setAuxDown(fcitx::Text());
         if (self->cands_.empty()) {
             ic->inputPanel().setAuxUp(fcitx::Text());
             ic->inputPanel().setCandidateList(nullptr);
         } else {
             const int total = static_cast<int>(self->cands_.size());
             const int sel = std::clamp(static_cast<int>(self->candSel_), 0, total - 1);
-            const bool grid = self->symbolPicker_ && std::getenv("CHENGYI_SYMBOL_GRID");
+            const bool grid = symbolPicker && std::getenv("CHENGYI_SYMBOL_GRID");
             const int pageSize = grid ? kGridPageSize : active->second.pageSize;
             const int pages = (total + pageSize - 1) / pageSize;
             const int base = sel / pageSize * pageSize;
             const int n = std::min(total - base, pageSize);
 
             std::unique_ptr<fcitx::CommonCandidateList> list;
-            if (self->symbolPicker_) {
+            if (symbolPicker) {
                 list = std::make_unique<SymbolCandidateList>([self, ctx = a->ctx](int page) {
                     self->pageEvent_ = self->instance_->eventLoop().addDeferEvent(
                         [self, ctx, page](fcitx::EventSource *event) {
@@ -646,11 +652,11 @@ void ChengyiImeEngine::onAction(void *user, const ImeAction *a) {
             } else {
                 list = std::make_unique<fcitx::CommonCandidateList>();
             }
-            list->setPageSize(self->symbolPicker_ && !grid ? pageSize + 2 : pageSize);
+            list->setPageSize(symbolPicker && !grid ? pageSize + 2 : pageSize);
             list->setLayoutHint(grid ? kSymbolGridHint
-                : (self->symbolPicker_ ? fcitx::CandidateLayoutHint::Horizontal
-                                       : fcitx::CandidateLayoutHint::Vertical));
-            if (self->symbolPicker_) {
+                : (symbolPicker ? fcitx::CandidateLayoutHint::Horizontal
+                                : fcitx::CandidateLayoutHint::Vertical));
+            if (symbolPicker) {
                 list->setLabels(std::vector<std::string>(pageSize + 2, ""));
             } else {
                 std::vector<std::string> labels;
@@ -658,15 +664,15 @@ void ChengyiImeEngine::onAction(void *user, const ImeAction *a) {
                 list->setLabels(labels);
             }
             for (int i = 0; i < n; ++i) {
-                list->append<ChengyiCandidate>(self, self->symbolPicker_ ? self->cands_[base + i]
-                                                                      : padToColumns(self->cands_[base + i]), i);
+                list->append<ChengyiCandidate>(self, symbolPicker ? self->cands_[base + i]
+                                                               : padToColumns(self->cands_[base + i]), i);
             }
-            if (self->symbolPicker_ && !grid) {
+            if (symbolPicker && !grid) {
                 list->append<ChengyiCandidate>(self, "‹", kPreviousPage);
                 list->append<ChengyiCandidate>(self, "›", kNextPage);
             }
             list->setGlobalCursorIndex(sel - base);
-            ic->inputPanel().setAuxUp(self->symbolPicker_
+            ic->inputPanel().setAuxUp(symbolPicker
                 ? fcitx::Text()
                 : fcitx::Text("第 " + std::to_string(sel / pageSize + 1) + "/" + std::to_string(pages) + " 頁"));
             ic->inputPanel().setCandidateList(std::move(list));

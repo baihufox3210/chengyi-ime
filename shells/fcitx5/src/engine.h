@@ -60,6 +60,7 @@ private:
     void flushSurrounding(fcitx::InputContext *ic, uint64_t id);
     void flushPendingSurrounding();
     void sendSurrounding(fcitx::InputContext *ic, uint64_t id);
+    void syncClient();
     void apply();
     void watchFd();
     void notify(const std::string &text);
@@ -84,13 +85,13 @@ private:
         uint32_t caps;
         int pageSize;
         bool hasSurrounding = false;
+        bool symbolPicker = false;
     };
     std::unordered_map<uint64_t, ActiveContext> activeContexts_;
     std::unordered_set<uint64_t> pendingSurrounding_;
 
     fcitx::Text preedit_;
     uint32_t preeditCursor_ = 0;
-    bool symbolPicker_ = false;
     std::vector<std::string> cands_;
     uint32_t candSel_ = 0;
 };
