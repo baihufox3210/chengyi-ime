@@ -123,7 +123,7 @@ impl Lattice {
         syls: &[Syllable],
         lex: &dyn Lexicon,
         before: Before,
-        next: Option<&str>,
+        after: After,
         k: usize,
         penalty: impl Fn(&[Segment]) -> f32,
     ) -> Vec<Path> {
@@ -131,7 +131,7 @@ impl Lattice {
         let mut arena: Vec<(usize, usize, usize)> = Vec::new();
         let mut heap = BinaryHeap::new();
         for (i, node) in self.nodes[n].iter().enumerate() {
-            let tail = self.tail(lex, n, node, next);
+            let tail = self.tail(lex, n, node, after);
             arena.push((usize::MAX, n, i));
             heap.push(Ranked {
                 cost: node.best - tail,
@@ -298,7 +298,7 @@ fn run_nbest(
     let Some(slots) = slots else {
         let mut lattice = Lattice::default();
         lattice.extend(&syls, &run_locks, 0, lex, cfg, before);
-        return lattice.kbest(&items, &syls, lex, before, next, k, |_| 0.0);
+        return lattice.kbest(&items, &syls, lex, before, next.into(), k, |_| 0.0);
     };
     let max_len = lex.max_word_len();
     let n = syls.len();
@@ -341,7 +341,7 @@ fn run_nbest(
     slot.max_len = max_len;
     let out = slot
         .lattice
-        .kbest(&items, &syls, lex, before, next, k, |_| 0.0);
+        .kbest(&items, &syls, lex, before, next.into(), k, |_| 0.0);
     slot.syls = syls;
     if slots.len() >= NBEST_SLOTS {
         slots.remove(0);

@@ -48,6 +48,32 @@ fn bigrams_pick_the_word_that_usually_follows() {
 }
 
 #[test]
+fn right_context_changes_the_best_segmentation_on_a_cached_lattice() {
+    let base = lex("程式\tㄔㄥˊ ㄕˋ\t100\n和\tㄏㄜˊ\t100\n成\tㄔㄥˊ\t70\n適合\tㄕˋ ㄏㄜˊ\t70\n");
+    let learned = base.with_bigrams(HashMap::from([(("適合".into(), "的人".into()), 2.0)]));
+    let spans = zh_run(&["ㄔㄥˊ", "ㄕˋ", "ㄏㄜˊ"]);
+    let mut decoder = Decoder::new(DecodeConfig {
+        grammar: false,
+        ..DecodeConfig::default()
+    });
+    for (right, expected) in [
+        ("", ["程式", "和"]),
+        ("的人選", ["成", "適合"]),
+        ("。的人選", ["程式", "和"]),
+    ] {
+        let words =
+            decoder.decode_without_alternatives(&spans, &learned, Constraints::words(&[]), right);
+        assert_eq!(texts(&words), expected);
+        let path = decoder
+            .prefixes(&spans, &learned, Before::Nothing)
+            .nbest_with_penalty(3, 1, After::right(right), |_| 0.0)
+            .remove(0);
+        assert_eq!(texts(&path.1), expected);
+        assert!((path.0 - decoder.runs[0].cost).abs() < EPS);
+    }
+}
+
+#[test]
 fn incoming_bigram_can_promote_the_seventeenth_dictionary_entry() {
     let mut rows = String::from("他\tㄊㄚ\t100\n在\tㄗㄞˋ\t1\n");
     for (i, ch) in "甲乙丙丁戊己庚辛壬癸子丑寅卯辰巳".chars().enumerate() {

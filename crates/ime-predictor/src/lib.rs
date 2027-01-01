@@ -756,7 +756,13 @@ impl Predictor {
             let Some(cost) = job.cost(i).filter(|cost| cost.is_finite()) else {
                 return false;
             };
-            let cost_gap = f64::from(cost) - f64::from(base_cost);
+            let mut cost_gap = f64::from(cost) - f64::from(base_cost);
+            if job.resegmented.contains(&i) {
+                // A competing segmentation can have a high dictionary cost
+                // even when it explains an unchanged continuation better.
+                // Compare its gap in the same units used for model fusion.
+                cost_gap *= f64::from(self.cfg.cost_weight);
+            }
             weight += (gap - cost_gap).exp();
             if weight > 1.0 {
                 return false;
@@ -788,6 +794,9 @@ impl Predictor {
             && job.right_context.is_empty()
             && let Some(index) = self.continuation_choice(job, pick.index, stale)
         {
+            return Some(Pick::whole(index));
+        }
+        if let Some(index) = self.clause_choice(job, pick.index, stale) {
             return Some(Pick::whole(index));
         }
         // The clause comparison below only handles single-character edits.
@@ -901,6 +910,100 @@ impl Predictor {
         best
     }
 
+    // Compare a suffix in the whole clause and with only its adjacent
+    // character. The difference measures what the decoder's word pairs
+    // cannot see: support for the reading from farther back in the clause.
+    fn clause_choice(
+        &mut self,
+        job: &LlmJob,
+        proposed: usize,
+        stale: &dyn Fn() -> bool,
+    ) -> Option<usize> {
+        let base = job.candidates.first()?;
+        if stale() || !job.right_context.is_empty() || !Self::uniform_han(job) {
+            return None;
+        }
+        let (end_start, _) = base.char_indices().rev().nth(1)?;
+        let (left, ending) = base.split_at(end_start);
+        let preceding = job
+            .context
+            .rsplit(['。', '，', '！', '？', '；', '\n'])
+            .next()?;
+        let full_left = format!("{preceding}{left}");
+        if full_left.chars().count() < 3 {
+            return None;
+        }
+        let near = &full_left[tail_start(&full_left, 1)..];
+        let far = &full_left[tail_start(&full_left, 8)..];
+        let endings: Vec<_> = (1..job.ordinary_len())
+            .filter(|&i| proposed == 0 || proposed == i)
+            .filter_map(|i| {
+                let alt = &job.candidates[i];
+                let (at, _, _) = Self::single_edit(base, alt)?;
+                let gap = job.cost(i)? - job.cost(0)?;
+                (at == end_start && gap.is_finite() && gap.abs() <= 4.0 && job.split(i).is_empty())
+                    .then(|| (i, gap, &alt[at..]))
+            })
+            .take(4)
+            .collect();
+        if endings.is_empty() {
+            return None;
+        }
+        // Score each distinct shorter window. A four-character lead has
+        // one neighboring window; longer leads can compare two.
+        let far_len = far.chars().count();
+        let shorter = [3, 4]
+            .into_iter()
+            .filter(|&len| len < far_len)
+            .map(|len| &far[tail_start(far, len)..]);
+        let contexts: Vec<_> = [far, near].into_iter().chain(shorter).collect();
+        let batch: Vec<_> = std::iter::once(ending)
+            .chain(endings.iter().map(|&(_, _, text)| text))
+            .flat_map(|text| contexts.iter().map(move |prefix| format!("{prefix}{text}")))
+            .collect();
+        let scores = self.model.score_until("。", &batch, stale)?;
+        if scores.len() != batch.len() || stale() {
+            return None;
+        }
+        let mut rows = scores.chunks_exact(contexts.len());
+        let baseline = rows.next()?;
+        let mut best = None;
+        for (&(index, gap, _), row) in endings.iter().zip(rows) {
+            if !row.iter().chain(baseline).all(|score| score.is_finite()) {
+                continue;
+            }
+            let gain = |j| row[j] - baseline[j];
+            // Evaluate the same pair in both directions when a refinement
+            // presents the previous correction as the decoder baseline.
+            let sign = if gain(1) > 0.0 && proposed != 0 {
+                -1.0
+            } else {
+                1.0
+            };
+            let near = sign * gain(1);
+            let full = sign * gain(0);
+            let support = match row.len() {
+                // With only one shorter view, charge it for any evidence
+                // against the edit in the full clause. Two shorter views
+                // corroborate each other only if both favor the edit.
+                3 => full.max(sign * gain(2) + full.min(0.0)),
+                4 => full.max((sign * gain(2)).min(sign * gain(3))),
+                _ => full,
+            };
+            let margin =
+                support - near - self.cfg.cost_weight * (sign * gap) - self.cfg.switch_bias;
+            if support > 0.0
+                && near < 0.0
+                && margin.is_finite()
+                && margin > 0.0
+                && best.is_none_or(|(_, previous)| margin > previous)
+            {
+                best = Some((if sign > 0.0 { index } else { 0 }, margin));
+            }
+        }
+        best.map(|(index, _)| index)
+    }
+
     fn single_edit(base: &str, alt: &str) -> Option<(usize, char, char)> {
         if base.len() != alt.len() {
             return None;
@@ -934,10 +1037,7 @@ impl Predictor {
         let reset = clause.len() < job.context.len();
         // Single-character insertions already get conditional suffix scoring.
         // Preserve names and spelling preferences inherited from earlier clauses.
-        if base.len() <= a.len_utf8()
-            || !gap.is_finite()
-            || (gap > 4.0 && !reset && job.right_context.is_empty())
-        {
+        if base.len() <= a.len_utf8() || !gap.is_finite() {
             return None;
         }
         // The order of candidates can reverse during refinement. Check both
@@ -960,12 +1060,16 @@ impl Predictor {
             return None;
         }
         let internal = at > 0 && !reset;
-        let short_lead = internal
+        let short_lead = !reset
             && !proposed
-            && job.context.is_empty()
             && job.right_context.is_empty()
             && left.chars().count() == 1
             && right.chars().count() >= 2;
+        // This contrast tests the prefix and the whole expression separately,
+        // so let the final margin account for the cost of reopening the word.
+        if gap > 4.0 && !reset && job.right_context.is_empty() && !short_lead {
+            return None;
+        }
         if internal
             && !proposed
             && !short_lead

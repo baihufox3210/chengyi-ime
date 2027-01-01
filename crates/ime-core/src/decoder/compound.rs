@@ -411,7 +411,7 @@ fn compare(
             syls,
             run.lex,
             before,
-            Some(next),
+            super::After::Word(next),
             LOCAL_PATHS,
             |path| {
                 SEARCH_GAIN - evidence(run.lex, shown, path, syls.len(), next).unwrap_or_default()

@@ -12,7 +12,8 @@ mod revision;
 
 use crate::grammar::Agreement;
 use crate::lexicon::{
-    BOUNDARY, Entry, Lexicon, LookupBuffer, LookupEntry, bigram_after, context_tail, is_han,
+    BOUNDARY, Entry, Lexicon, LookupBuffer, LookupEntry, bigram_after, bigram_before, context_tail,
+    is_han,
 };
 use crate::segment::{Span, SpanKind};
 use crate::syllable::Syllable;
@@ -258,6 +259,16 @@ impl Decoder {
         before: Before,
         next: Option<&str>,
     ) -> Option<f32> {
+        self.path_cost_to(segs, lex, before, next.into())
+    }
+
+    pub(crate) fn path_cost_to(
+        &self,
+        segs: &[Segment],
+        lex: &dyn Lexicon,
+        before: Before,
+        after: After,
+    ) -> Option<f32> {
         let mut total = 0.0;
         let mut prev: Option<&str> = None;
         for g in segs {
@@ -273,10 +284,48 @@ impl Decoder {
             total += cost + self.cfg.segment_penalty + link;
             prev = Some(&g.text);
         }
-        if let (Some(p), Some(w)) = (prev, next) {
-            total += lex.backoff(p) - lex.bigram(p, w);
+        if let Some(p) = prev {
+            total -= after.bonus(lex, p) - after.backoff(lex.backoff(p));
         }
         Some(total)
+    }
+}
+
+#[derive(Clone, Copy)]
+pub(crate) enum After<'a> {
+    Nothing,
+    Word(&'a str),
+    Text(&'a str),
+}
+
+impl<'a> From<Option<&'a str>> for After<'a> {
+    fn from(word: Option<&'a str>) -> Self {
+        word.map_or(Self::Nothing, Self::Word)
+    }
+}
+
+impl<'a> After<'a> {
+    pub(crate) fn right(text: &'a str) -> Self {
+        if text.starts_with(is_han) {
+            Self::Text(text)
+        } else {
+            Self::Word(BOUNDARY)
+        }
+    }
+
+    fn bonus(self, lex: &dyn Lexicon, prev: &str) -> f32 {
+        match self {
+            Self::Nothing => 0.0,
+            Self::Word(word) => lex.bigram(prev, word),
+            Self::Text(text) => bigram_before(lex, prev, text),
+        }
+    }
+
+    fn backoff(self, cost: f32) -> f32 {
+        match self {
+            Self::Nothing => 0.0,
+            _ => cost,
+        }
     }
 }
 
@@ -339,7 +388,7 @@ impl Prefixes<'_> {
         k: usize,
         next: Option<&str>,
     ) -> Vec<(f32, Vec<Segment>)> {
-        self.nbest_with_penalty(syllables, k, next, |_| 0.0)
+        self.nbest_with_penalty(syllables, k, next.into(), |_| 0.0)
     }
 
     // The penalty must be nonnegative so a partial path's decoder cost is
@@ -348,7 +397,7 @@ impl Prefixes<'_> {
         &self,
         syllables: usize,
         k: usize,
-        next: Option<&str>,
+        after: After,
         penalty: impl Fn(&[Segment]) -> f32,
     ) -> Vec<(f32, Vec<Segment>)> {
         let n = syllables.min(self.syls.len());
@@ -358,7 +407,7 @@ impl Prefixes<'_> {
                 &self.syls[..n],
                 self.lex,
                 self.before,
-                next,
+                after,
                 k,
                 penalty,
             )
@@ -496,12 +545,13 @@ impl Lattice {
         }
     }
 
-    fn tail(&self, lex: &dyn Lexicon, n: usize, node: &Node, next: Option<&str>) -> f32 {
-        match next {
-            Some(w) if n > 0 && node.cap.is_some() => lex.bigram(self.text(n, node), w) - node.out,
-            Some(_) if n > 0 => -node.out,
-            _ => 0.0,
-        }
+    fn tail(&self, lex: &dyn Lexicon, n: usize, node: &Node, after: After) -> f32 {
+        let bonus = if n > 0 && node.cap.is_some() {
+            after.bonus(lex, self.text(n, node))
+        } else {
+            0.0
+        };
+        bonus - after.backoff(node.out)
     }
 
     fn prune(&mut self, k: usize) {
@@ -788,10 +838,11 @@ impl Lattice {
         lex: &dyn Lexicon,
         before: Before,
         max_alts: usize,
+        after: After,
     ) -> (f32, Vec<Segment>) {
         let n = syls.len();
         let last = &self.nodes[n];
-        let total = |i: usize| last[i].best - self.tail(lex, n, &last[i], Some(BOUNDARY));
+        let total = |i: usize| last[i].best - self.tail(lex, n, &last[i], after);
         let Some(mut i) = (0..last.len()).reduce(|b, i| {
             if better(total(i), last[i].count, total(b), last[b].count) {
                 i
@@ -870,9 +921,14 @@ impl RunCache {
         let before = Before::lead(lead);
         self.lattice
             .extend(syls, &run_locks, p, lex, run.cfg, before);
+        let after = if syls.last().is_some_and(Syllable::is_pending) {
+            After::Word(BOUNDARY)
+        } else {
+            After::right(run.right)
+        };
         let (cost, words) = self
             .lattice
-            .best_path(items, syls, lex, before, run.max_alts);
+            .best_path(items, syls, lex, before, run.max_alts, after);
         self.cost = cost;
 
         self.syls.clone_from(syls);

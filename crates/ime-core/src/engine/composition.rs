@@ -13,7 +13,19 @@ impl Engine {
             .filter(|(_, o)| o.is_tentative())
             .map(|(&range, _)| range)
             .collect();
-        if autos.is_empty() {
+        if autos.is_empty() || s.spans == spans {
+            return;
+        }
+        let changed: Vec<_> = spans
+            .iter()
+            .filter(|span| {
+                s.spans
+                    .binary_search_by_key(&span.start, |old| old.start)
+                    .ok()
+                    .is_none_or(|i| s.spans[i] != **span)
+            })
+            .collect();
+        if changed.is_empty() {
             return;
         }
         autos.sort_unstable();
@@ -38,6 +50,9 @@ impl Engine {
                     && g.raw.start <= b
                     && e <= g.raw.end
                     && (g.raw.start, g.raw.end) != (b, e)
+                    && changed
+                        .iter()
+                        .any(|span| g.raw.start <= span.start && span.end <= g.raw.end)
                     // Preserve the earlier correction across a manual suffix choice.
                     && !manual
                         .iter()
@@ -186,7 +201,22 @@ impl Engine {
         lex: &dyn Lexicon,
         en: &EnglishLexicon,
     ) {
-        let (locks, picks) = s.constraints(spans, None);
+        Self::resegment_with_picks(s, spans, lex, en, Vec::new());
+    }
+
+    pub(super) fn resegment_with_picks(
+        s: &mut CtxState,
+        spans: &[Span],
+        lex: &dyn Lexicon,
+        en: &EnglishLexicon,
+        mut unchanged: Vec<Lock>,
+    ) {
+        let (locks, mut picks) = s.constraints(spans, None);
+        if !unchanged.is_empty() {
+            unchanged.retain(|l| !locks.iter().chain(&picks).any(|p| overlaps(&l.raw, &p.raw)));
+            picks.extend(unchanged);
+            picks.sort_by_key(|p| p.raw.start);
+        }
         let mut segs = s.decoder.decode_without_alternatives(
             spans,
             lex,

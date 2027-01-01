@@ -1,4 +1,5 @@
 use super::*;
+use crate::decoder::After;
 use crate::lexicon::BOUNDARY;
 use crate::recent::is_referent_pronoun;
 use std::collections::HashSet;
@@ -86,12 +87,12 @@ fn fixed_word(s: &CtxState, g: &Segment) -> bool {
                 .is_some_and(|o| o.locked && o.text == g.text))
 }
 
-fn after_window(s: &CtxState, j: usize) -> Option<&str> {
+fn after_window(s: &CtxState, j: usize) -> After<'_> {
     match s.segments.get(j + 1) {
-        None => Some(BOUNDARY),
-        Some(g) if g.kind != SegKind::Zh => Some(BOUNDARY),
-        Some(g) if g.auto_corrected || fixed_word(s, g) => None,
-        Some(g) => Some(g.text.as_str()),
+        None => After::right(s.context.right()),
+        Some(g) if g.kind != SegKind::Zh => After::Word(BOUNDARY),
+        Some(g) if g.auto_corrected || fixed_word(s, g) => After::Nothing,
+        Some(g) => After::Word(&g.text),
     }
 }
 
@@ -395,7 +396,7 @@ pub(super) fn window_edits(
             }
             let Some(base) = s
                 .decoder
-                .path_cost(&segs[i..=j], lex, before, next)
+                .path_cost_to(&segs[i..=j], lex, before, next)
                 .or_else(|| {
                     paths
                         .iter()
@@ -424,7 +425,7 @@ pub(super) fn window_edits(
             let ordinary = paths.len();
             for &path in &guided {
                 if !paths.iter().any(|(_, p)| p == path)
-                    && let Some(mut cost) = s.decoder.path_cost(path, lex, before, next)
+                    && let Some(mut cost) = s.decoder.path_cost_to(path, lex, before, next)
                 {
                     if isolated_split(&segs[i..=j], path, lex) {
                         cost += INTACT_WORD_SPLIT_PENALTY;
@@ -441,8 +442,12 @@ pub(super) fn window_edits(
             let mut shapes: Vec<(Vec<usize>, f32, usize)> = Vec::new();
             // A frequent character can mask the loss of a strong association
             // with the next character. The LM also sees that frequency prior.
-            let neighbor =
-                next.filter(|w| syllables == 1 && *w != BOUNDARY && w.chars().count() == 1);
+            let neighbor = match next {
+                After::Word(w) if syllables == 1 && w != BOUNDARY && w.chars().count() == 1 => {
+                    Some(w)
+                }
+                _ => None,
+            };
             let link = |word: &str, right: &str| lex.bigram(word, right) - lex.backoff(word);
             let association = neighbor.map(|w| (w, link(shown, w)));
             // Check the individual words even for joint edits. Otherwise a
@@ -663,7 +668,7 @@ fn path_delta(s: &CtxState, lex: &dyn Lexicon, shown: &[Segment]) -> Option<f32>
             return None;
         }
         let (before, next) = (before_window(s, from), after_window(s, i.checked_sub(1)?));
-        let cost = |path: &[Segment]| s.decoder.path_cost(path, lex, before, next);
+        let cost = |path: &[Segment]| s.decoder.path_cost_to(path, lex, before, next);
         delta += cost(new)? - cost(old)?;
         if isolated_split(old, new, lex) {
             delta += INTACT_WORD_SPLIT_PENALTY;

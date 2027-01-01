@@ -1131,6 +1131,18 @@ fn failed_load_stays_unloaded_and_does_not_spin() {
 }
 
 #[test]
+fn gate_accounts_for_the_model_weight_of_a_competing_segmentation() {
+    let mut j = job(&["甲乙丙丁", "甲己丙丁"]);
+    j.costs = vec![Some(0.0), Some(6.5)];
+    let p = fake(&[], None);
+    assert!(p.skips_rerank(&j));
+    j.resegmented.push(1);
+    assert!(!p.skips_rerank(&j));
+    j.costs[1] = Some(8.0);
+    assert!(p.skips_rerank(&j));
+}
+
+#[test]
 fn right_context_reranks_at_document_start_without_becoming_output() {
     let mut j = job(&["會意", "會議"]);
     j.costs = vec![Some(0.0), Some(8.0)];
@@ -1337,6 +1349,48 @@ fn common_continuation_needs_support_from_the_left_context() {
 }
 
 #[test]
+fn clause_context_compares_multiple_homophones_before_an_unchanged_ending() {
+    let mut j = job(&["甲乙丙丁戊", "甲乙丙己戊", "甲乙丙庚戊", "甲乙丙辛戊"]);
+    j.costs = vec![Some(0.), Some(1.), Some(2.), Some(1.)];
+    let (mut p, _) = scripted(Some(vec![0., 0., 2., 1., 1., -3., -2., -8.]), None);
+    // 己 wins even in the short context. 辛 gains in the full
+    // context but still loses. Only 庚 reverses the ranking.
+    assert_eq!(p.clause_choice(&j, 0, &|| false), Some(2));
+    assert_eq!(p.clause_choice(&j, 0, &|| true), None);
+    j.costs[2] = Some(5.);
+    let (mut p, _) = scripted(Some(vec![0., 0., 2., 1., -2., -8.]), None);
+    assert_eq!(p.clause_choice(&j, 0, &|| false), None);
+}
+
+#[test]
+fn clause_context_checks_the_same_pair_when_the_decoder_baseline_reverses() {
+    let mut j = job(&["甲乙丙己戊", "甲乙丙丁戊"]);
+    j.costs = vec![Some(0.), Some(-2.)];
+    let (mut p, _) = scripted(Some(vec![0., 0., -1., 3.]), None);
+    assert_eq!(p.clause_choice(&j, 1, &|| false), Some(0));
+}
+
+#[test]
+fn clause_context_discounts_a_single_shorter_window_when_the_full_clause_disagrees() {
+    let mut j = job(&["甲乙丙丁戊己", "甲乙丙丁庚己"]);
+    j.costs = vec![Some(0.), Some(3.)];
+    for (full_gain, expected) in [(-0.2, Some(1)), (-0.9, None)] {
+        let (mut p, _) = scripted(Some(vec![0., 0., 0., full_gain, -3., 0.7]), None);
+        assert_eq!(p.clause_choice(&j, 0, &|| false), expected);
+    }
+}
+
+#[test]
+fn clause_context_can_back_off_to_two_overlapping_windows() {
+    let mut j = job(&["甲乙丙丁戊己庚", "甲乙丙丁戊辛庚"]);
+    j.costs = vec![Some(0.), Some(2.)];
+    for (shorter_gain, expected) in [(0.9, Some(1)), (-0.5, None)] {
+        let (mut p, _) = scripted(Some(vec![0., 0., 0., 0., -4., -3., shorter_gain, 1.]), None);
+        assert_eq!(p.clause_choice(&j, 0, &|| false), expected);
+    }
+}
+
+#[test]
 fn a_review_reports_which_text_won_against_the_decoder_baseline() {
     // The correction needs no extra margin over itself, and the baseline
     // needs none to return: both are judged as if seen for the first time.
@@ -1443,6 +1497,15 @@ fn a_short_left_context_requires_support_before_and_after_the_edit() {
     j.costs = vec![Some(0.), Some(1.)];
     let mut p = fake(&[("甲己", 3.), ("甲己丙丁", -0.5)], None);
     assert_eq!(p.local_choice(&j, 1, false, &|| false), Some(true));
+    j.costs[1] = Some(4.5);
+    assert_eq!(p.local_choice(&j, 1, false, &|| false), Some(true));
+    j.context = "甲".into();
+    j.candidates = vec!["乙丙丁".into(), "己丙丁".into()];
+    assert_eq!(p.local_choice(&j, 1, false, &|| false), Some(true));
+
+    j.context.clear();
+    j.candidates = vec!["甲乙丙丁".into(), "甲己丙丁".into()];
+    j.costs[1] = Some(1.);
     let mut p = fake(&[("甲己", 5.), ("甲己丙丁", -2.)], None);
     assert_eq!(p.local_choice(&j, 1, false, &|| false), None);
     let mut p = fake(&[("甲己丙丁", 3.)], None);

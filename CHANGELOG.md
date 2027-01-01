@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+## 1.15.16 — 2027-01-01
+
+- Compare nearby and full-clause context when choosing homophones, so phrases such as 到回收廠見嗎 and 要在不調整 can select the intended characters.
+- Use text after the cursor in the dictionary decoder, so an existing 的 helps select 成適合 in 選成適合的.
+- Keep surrounding spellings stable when applying a model correction. Reconsider word boundaries when new input can change them.
+
 ## 1.15.15 — 2027-01-01
 
 - Use the words that follow, including text after the cursor, to tell apart homophones and word boundaries, as in 只到明天 and 指導老師, or 在處理 and 再處理一次.

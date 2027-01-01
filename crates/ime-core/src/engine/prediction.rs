@@ -667,6 +667,7 @@ impl Engine {
         }
         let s = self.ctxs.get_mut(&res.ctx)?;
         let (mut changed, mut edited, mut visible, mut corrected) = (false, false, false, false);
+        let mut unchanged = Vec::new();
         let reviewed = res.best.and_then(|_| s.job_base.take());
         if let Some(chosen) = res
             .best
@@ -677,6 +678,20 @@ impl Engine {
             let chosen = chosen.as_deref().unwrap_or_default();
             let diffs = Self::selected_edits(s, base, chosen, &res.keep);
             let replaced = |g: &&Segment| diffs.iter().any(|(r, _)| overlaps(&g.raw, r));
+            if !diffs.is_empty() {
+                unchanged = characters(base, &s.spans)
+                    .into_iter()
+                    .filter(|(raw, c)| {
+                        Self::is_han(*c)
+                            && !diffs.iter().any(|(edit, _)| overlaps(edit, raw))
+                            && !base.iter().any(|g| g.pending && overlaps(&g.raw, raw))
+                    })
+                    .map(|(raw, c)| Lock {
+                        raw,
+                        text: c.to_string(),
+                    })
+                    .collect();
+            }
             if !self.reverted.is_empty() && !diffs.is_empty() {
                 let before: String = base
                     .iter()
@@ -759,7 +774,14 @@ impl Engine {
         }
         if edited || reviewed.is_some() {
             let before = std::mem::take(&mut s.segments);
-            Self::recompute(s, &*self.keymap, &*self.lex, &self.en, &self.cfg.costs);
+            // The model scored a complete composition. Reuse the current
+            // spans and spellings so rediscovering word boundaries cannot
+            // change an unedited character before the user sees the result.
+            let recent = Arc::clone(&s.recent);
+            let lex = recent.over_with_pronoun(&*self.lex, s.pronoun_hint);
+            let spans = std::mem::take(&mut s.spans);
+            Self::resegment_with_picks(s, &spans, &lex, &self.en, unchanged);
+            s.spans = spans;
             changed |= before != s.segments;
         }
         if visible {

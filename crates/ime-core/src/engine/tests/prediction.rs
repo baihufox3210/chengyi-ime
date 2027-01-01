@@ -562,12 +562,43 @@ fn llm_can_change_several_words_and_backspace_reverts_all() {
 }
 
 #[test]
+fn applying_a_model_edit_preserves_the_unedited_characters_it_scored() {
+    let lex = MemLexicon::from_tsv(LEX_SPLIT)
+        .unwrap()
+        .with_bigrams(HashMap::from([(("妳".into(), "郝".into()), 1.5)]));
+    let mut e = Engine::new(
+        Box::new(Dachen),
+        Arc::new(lex),
+        Arc::new(EnglishLexicon::default()),
+        EngineConfig::default(),
+    );
+    focus(&mut e, 0);
+    type_str(&mut e, "su3cl3");
+    assert_eq!(e.composition(CTX), "你好");
+    pick_auto(&mut e, "你郝");
+
+    named(&mut e, NamedKey::Backspace);
+    assert_eq!(e.composition(CTX), "你好");
+}
+
+#[test]
 fn llm_edit_on_a_lone_syllable_does_not_pin_a_longer_word() {
     let mut e = engine_with(LEX_CHONG, EngineConfig::default());
     type_str(&mut e, "tj/6");
     pick_auto(&mut e, "崇");
     type_str(&mut e, "vup ");
     assert_eq!(e.composition(CTX), "重新");
+}
+
+#[test]
+fn llm_can_split_a_frequent_word_after_both_syllables_are_typed() {
+    let lex = LEX_CHONG.replace("\t3000\n", "\t500\n");
+    let mut e = engine_with(&lex, EngineConfig::default());
+    type_str(&mut e, "tj/6vup ");
+    assert_eq!(e.composition(CTX), "重新");
+    pick_auto(&mut e, "崇新");
+    type_str(&mut e, "vup ");
+    assert!(e.composition(CTX).starts_with("崇新"));
 }
 
 #[test]
