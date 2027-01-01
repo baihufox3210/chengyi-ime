@@ -88,6 +88,17 @@ target/release/examples/latency "$endpoint" 1 --tsv 40 < eval/homophones.tsv
 "$cli" eval --llm --paced --right eval/lm/cursor-pairs.tsv
 ```
 
+### Public-set baseline
+
+`eval/bench/baseline.py` converts every public set without the model, with the model on the finished input and with the model after every key. Per set it reports correct cases, corrections that broke a decoder-correct case, corrections that fixed one, and the lines where the two typing speeds differ. It takes every fifth Common Voice sentence to keep the slow mode manageable. A full run takes tens of minutes; `--skip-slow` or a set name narrows it.
+
+```sh
+python3 eval/bench/baseline.py            # all sets
+python3 eval/bench/baseline.py paced      # sets whose name contains "paced"
+```
+
+Set the five `IME_*` data variables first. The output begins with their checksums, so compare two runs only when those match.
+
 ### Testing homophones across a composition boundary
 
 Use the packaged dictionary, English list, bigrams and unigram overrides from `dist/arch/PKGBUILD` with the four environment variables above. The following commands use the decoder with the model disabled.
