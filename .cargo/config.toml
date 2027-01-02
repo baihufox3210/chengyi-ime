@@ -1,6 +1,11 @@
+# Local Linux builds use the host CPU. Packagers override this with RUSTFLAGS
+# for the portable launcher and its separately compiled x86-64-v3 daemon.
+[target.x86_64-unknown-linux-gnu]
+rustflags = ["-C", "target-cpu=native"]
+
 [env]
 # ggml enables newer x86 instructions even when GGML_NATIVE is off.
-# Keep ordinary Cargo builds compatible with the x86-64 release baseline.
+# Keep explicit baseline builds portable. Native builds use -march=native.
 GGML_SSE42 = "OFF"
 GGML_AVX = "OFF"
 GGML_AVX2 = "OFF"

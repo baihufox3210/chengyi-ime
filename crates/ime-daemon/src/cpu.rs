@@ -12,7 +12,17 @@ fn variant_of(program: &Path) -> Option<PathBuf> {
 
 fn has_v3() -> bool {
     use std::arch::is_x86_feature_detected as has;
+    // A VM can expose AVX2 while masking other v2/v3 features.
     has!("avx2")
+        && has!("avx")
+        && has!("cmpxchg16b")
+        && has!("popcnt")
+        && has!("sse3")
+        && has!("ssse3")
+        && has!("sse4.1")
+        && has!("sse4.2")
+        // LAHF/SAHF in long mode, CPUID.80000001H:ECX[0].
+        && std::arch::x86_64::__cpuid(0x8000_0001).ecx & 1 != 0
         && has!("bmi1")
         && has!("bmi2")
         && has!("f16c")

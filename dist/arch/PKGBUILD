@@ -1,5 +1,5 @@
 pkgname=chengyi-ime
-pkgver=1.16.6
+pkgver=1.16.7
 pkgrel=1
 pkgdesc='Chinese-English zhuyin input method for fcitx5 with an on-device language model'
 arch=('x86_64')
@@ -41,7 +41,7 @@ sha256sums=('5351ff405b1126ef555791dd4d9798a48e3e9a501a9fc481a9da957752cfb458'
             'b23ee86542c6edb85d6a90036d93501d16c6d9ebd5d84e9b72b8be72cca12c05')
 
 _root=$(realpath "$startdir/../..")
-_march=${CHENGYI_MARCH:-native}
+_march=${CHENGYI_MARCH:-x86-64}
 
 _env() {
   local _march=${1:-$_march}
@@ -175,7 +175,9 @@ check_data() (
 check() (
   _env
   cargo test --release --locked --workspace && check_data || return
-  if [[ $_march == x86-64 ]] && grep -qw avx2 /proc/cpuinfo; then
+  # Check the whole ISA level, including OS support for saving AVX state.
+  if [[ $_march == x86-64 ]] &&
+      LC_ALL=C /lib64/ld-linux-x86-64.so.2 --help | grep -Fq 'x86-64-v3 (supported'; then
     _env x86-64-v3
     check_data
   fi

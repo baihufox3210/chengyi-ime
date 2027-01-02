@@ -82,7 +82,7 @@ The package holds the daemon, the fcitx5 addon, the manager, the systemd user se
 
 Needs Rust (stable), CMake, clang, fcitx5 development files, `rsvg-convert` (librsvg), Qt 6.5+ (Qt Quick Controls and Qt SVG, for the manager only) and Python 3.
 
-Run Cargo from the repository root so it picks up the CPU settings in `.cargo/config.toml`. If you built the model backend before 1.12.0, run `cargo clean -p llama-cpp-sys-2` once to discard cached CPU flags. For a build used only on this machine, you can set `RUSTFLAGS="-C target-cpu=native"`.
+Run Cargo from the repository root. On x86-64 Linux with glibc, Cargo uses the build machine's CPU features by default, including AVX2 when available. Rebuild on the destination machine if its CPU differs. For a portable single binary, set `RUSTFLAGS="-C target-cpu=x86-64"`. For automatic selection at startup, use the Arch package, which builds both variants by default.
 
 ```sh
 cargo build --release --locked -p ime-daemon --features llama

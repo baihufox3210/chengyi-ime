@@ -1159,10 +1159,11 @@ impl Predictor {
             let near = sign * gain(1);
             let full = sign * gain(0);
             let support = match row.len() {
-                // With only one shorter view, charge it for any evidence
-                // against the edit in the full clause. Two shorter views
-                // corroborate each other only if both favor the edit.
-                3 => full.max(sign * gain(2) + full.min(0.0)),
+                // The two windows share a suffix. Let the full clause veto
+                // a shorter view if its counterevidence outweighs the gain,
+                // but don't subtract it again from the winning view.
+                3 if full + sign * gain(2) > 0.0 => full.max(sign * gain(2)),
+                // Two shorter views must agree.
                 4 => full.max((sign * gain(2)).min(sign * gain(3))),
                 _ => full,
             };

@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+## 1.16.7 — 2027-01-02
+
+- Use the host CPU features by default for local x86-64 Linux GNU builds. Local Arch packages now include both daemons, just like release packages. Check the full x86-64-v3 feature set before switching to the faster daemon.
+- Keep overlapping context windows from double-counting evidence against a candidate. This fixes 到回收廠見嗎 on AVX2 builds.
+
 ## 1.16.6 — 2027-01-02
 
 - Reduce repeated corrections as new words take shape, including 只到明天 and 只住一天. Reuse model scores when a later pass compares the same text in reverse order.

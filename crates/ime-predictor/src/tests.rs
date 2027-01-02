@@ -1450,7 +1450,7 @@ fn clause_context_checks_the_same_pair_when_the_decoder_baseline_reverses() {
 }
 
 #[test]
-fn clause_context_discounts_a_single_shorter_window_when_the_full_clause_disagrees() {
+fn clause_context_vetoes_a_shorter_window_when_counterevidence_is_stronger() {
     let mut j = job(&["甲乙丙丁戊己", "甲乙丙丁庚己"]);
     j.costs = vec![Some(0.), Some(3.)];
     for (full_gain, expected) in [(-0.2, Some(1)), (-0.9, None)] {
@@ -1458,6 +1458,18 @@ fn clause_context_discounts_a_single_shorter_window_when_the_full_clause_disagre
         assert_eq!(
             p.clause_margins(&j, &|| false).first().map(|&(i, _)| i),
             expected
+        );
+    }
+}
+
+#[test]
+fn overlapping_windows_keep_the_same_choice_across_cpu_rounding_differences() {
+    let mut j = job(&["甲乙丙丁戊己", "甲乙丙丁庚己"]);
+    j.costs = vec![Some(0.), Some(3.165)];
+    for (full, near, shorter) in [(-0.214, -3.080, 0.411), (-0.1, -3.1, 0.5)] {
+        let (mut p, _) = scripted(Some(vec![0., 0., 0., full, near, shorter]), None);
+        assert!(
+            matches!(p.clause_margins(&j, &|| false).as_slice(), [(1, margin)] if *margin > 0.0)
         );
     }
 }
