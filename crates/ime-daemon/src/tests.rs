@@ -1413,3 +1413,40 @@ fn automatic_threads_allow_fixed_override() {
         .apply_model_overrides(&mut settings);
     assert_eq!(settings.llm_threads, 2);
 }
+
+#[test]
+fn corrections_generalize_to_new_sentences_after_reopening_history() {
+    let dir = TempDir::new();
+    let path = dir.0.join("corrections.log");
+    let (shared, _worker) = shared();
+    let base =
+        MemLexicon::from_tsv("感\tㄍㄢˇ\t200\n敢\tㄍㄢˇ\t100\n說\tㄕㄨㄛ\t100\n他\tㄊㄚ\t100\n")
+            .unwrap();
+    let mut rec = recorder_at(path.clone()).unwrap();
+    rec.record(&chosen_ev("敢"), true).unwrap();
+    let input = || type_and_clear(&shared, 1, "w8 e03gji ");
+    lock(&shared.engine).set_lexicon(Arc::new(boosted(&base, &mut rec)));
+    assert_eq!(input(), "他感說");
+    for (text, zhuyin) in [
+        ("敢說嗎", "ㄍㄢˇ ㄕㄨㄛ ㄇㄚ˙"),
+        ("敢說話", "ㄍㄢˇ ㄕㄨㄛ ㄏㄨㄚˋ"),
+    ] {
+        rec.record(
+            &HistoryEvent::WordLearned {
+                program: "kate".into(),
+                zhuyin: zhuyin.into(),
+                text: text.into(),
+            },
+            true,
+        )
+        .unwrap();
+    }
+    drop(rec);
+    let mut rec = recorder_at(path).unwrap();
+    lock(&shared.engine).set_lexicon(Arc::new(boosted(&base, &mut rec)));
+    assert_eq!(input(), "他敢說");
+    assert_eq!(type_and_clear(&shared, 1, "e03"), "感");
+    rec.forget_learned().unwrap();
+    lock(&shared.engine).set_lexicon(Arc::new(boosted(&base, &mut rec)));
+    assert_eq!(input(), "他感說");
+}

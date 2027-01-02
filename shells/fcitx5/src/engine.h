@@ -68,7 +68,7 @@ private:
 
     fcitx::Instance *instance_;
     ChengyiImeConfig config_;
-    RightContext rightContext_ = RightContext::Fast;
+    RightContext rightContext_ = RightContext::Full;
     std::optional<struct stat> configFileStamp_;
     bool configFileMissing_ = false;
     ImeClient *client_;

@@ -303,7 +303,7 @@ ChengyiImeEngine::~ChengyiImeEngine() {
 
 ChengyiImeEngine::RightContext ChengyiImeEngine::defaultRightContext() {
     const char *setting = std::getenv("IME_RIGHT_CONTEXT");
-    const std::string_view mode = setting ? setting : "fast";
+    const std::string_view mode = setting ? setting : "full";
     return mode == "1" || mode == "full" ? RightContext::Full
          : mode == "fast" ? RightContext::Fast : RightContext::Off;
 }

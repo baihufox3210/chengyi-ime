@@ -130,6 +130,24 @@ For 在, 再 and 載, count rows whose key field starts with `y94`. A split case
 
 The generator selects 21 Daqian readings in aligned Han sentences and uses the first expected spelling. Split cases commit a nonempty prefix and retype the entire remaining suffix. Insertion cases type one syllable between the original prefix and up to two or eight following characters. Identical rows count once. Truncation can leave different answers with identical visible context. Keep the generated files fixed across decoder versions. These are diagnostics and the CLI exits with status 1 when any row fails.
 
+To compare the two context limits on identical rows, generate the eight-character set first and truncate only the fourth field. Generating each length separately deduplicates different rows. The menu test opens the actual Down-arrow list without the model and reports the top one, three and five for all insertions and for decoder misses separately.
+
+```sh
+python3 -I - <<'PYTHON'
+from pathlib import Path
+root = Path("target/full")
+rows = (root / "insert.tsv").read_text(encoding="utf-8").splitlines()
+with (root / "fast.tsv").open("w", encoding="utf-8") as dest:
+    for row in rows:
+        left, right = row.rsplit("\t", 1)
+        print(left, right[:2], sep="\t", file=dest)
+PYTHON
+for cases in target/full/fast.tsv target/full/insert.tsv; do
+    "$cli" eval --llm --right "$cases" || test $? = 1
+    MENU_CASES="$PWD/$cases" cargo test --release -p ime-cli insertion_menu_coverage -- --ignored --nocapture
+done
+```
+
 With `--right` the fourth column is required and contains existing text after the cursor. Later columns list acceptable alternatives. The same format works with `--llm --right`.
 
 ### Replay your own typing

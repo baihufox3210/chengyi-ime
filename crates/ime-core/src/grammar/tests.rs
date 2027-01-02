@@ -587,3 +587,24 @@ fn a_standalone_phrase_bridges_only_matching_unfinished_extensions() {
     assert!(matches("要到加", "油", true).is_empty());
     assert!(matches("要到加", "", false).is_empty());
 }
+
+#[test]
+fn seating_and_exercises_stay_distinct_when_the_editor_supplies_context() {
+    let lex = MemLexicon::from_tsv(&format!(
+        "{WORDS}做\tㄗㄨㄛˋ\t800\n坐\tㄗㄨㄛˋ\t200\n一\tㄧ\t900\n下\tㄒㄧㄚˋ\t900\n"
+    ))
+    .unwrap();
+    let mut decoder = Decoder::new(DecodeConfig::default());
+    for (left, reading, right, want) in [
+        ("有位子你先", "ㄗㄨㄛˋ ㄧ ㄒㄧㄚˋ", "", "坐一下"),
+        ("我們", "ㄗㄨㄛˋ", "最後一排", "坐"),
+        ("請", "ㄗㄨㄛˋ", "最後一排的題目", "做"),
+        ("請", "ㄗㄨㄛˋ", "最前一列的練習", "做"),
+        ("我們", "ㄗㄨㄛˋ", "最後一排的靠窗位", "坐"),
+    ] {
+        assert_eq!(
+            at_cursor(&mut decoder, &lex, left, reading, right, &[]),
+            want
+        );
+    }
+}

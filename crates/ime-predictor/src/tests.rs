@@ -1741,3 +1741,29 @@ fn reopening_a_cheaper_internal_word_needs_suffix_support() {
     j.resegmented.push(1);
     assert_eq!(p.local_choice(&j, 1, false, &|| false), None);
 }
+
+#[test]
+fn reopening_an_initial_homophone_needs_a_clear_local_win() {
+    let mut j = job(&["甲乙", "丙乙"]);
+    j.context = "前文".into();
+    j.costs = vec![Some(0.), Some(1.)];
+    let mut weak = fake(&[("前文丙乙", 1.)], None);
+    assert_eq!(weak.local_choice(&j, 1, false, &|| false), Some(false));
+    assert_eq!(weak.local_choice(&j, 1, true, &|| false), Some(true));
+    let mut strong = fake(&[("前文丙乙", 3.)], None);
+    assert_eq!(strong.local_choice(&j, 1, false, &|| false), Some(true));
+}
+
+#[test]
+fn changing_two_characters_and_a_boundary_needs_extra_support_after_one_character() {
+    let mut j = job(&["甲乙丙", "丁戊丙"]);
+    j.context = "他".into();
+    j.costs = vec![Some(0.); 2];
+    j.resegmented.push(1);
+    let mut p = fake(&[("丁戊丙", 1.5)], None);
+    assert_eq!(p.run(&j).best, None);
+    let mut strong = fake(&[("丁戊丙", 3.)], None);
+    assert_eq!(strong.run(&j).best, Some(1));
+    j.resegmented.clear();
+    assert_eq!(p.run(&j).best, Some(1));
+}

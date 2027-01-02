@@ -851,3 +851,17 @@ fn changing_only_the_right_context_invalidates_an_inflight_pick() {
     set(&mut e, "");
     assert!(last_job(&mut e).right_context.is_empty());
 }
+
+#[test]
+fn external_suffix_ranks_alternatives_without_displacing_the_local_first_choice() {
+    let tsv = "再\tㄗㄞˋ\t100\n在\tㄗㄞˋ\t90\n載\tㄗㄞˋ\t80\n";
+    let mut e = bigram_engine_with(tsv, &[("載", "客")]);
+    e.handle(ShellMsg::Surrounding {
+        ctx: CTX,
+        text: "客".into(),
+        cursor: 0,
+    });
+    type_str(&mut e, "y94");
+    let r = named(&mut e, NamedKey::Down);
+    assert_eq!(candidate_items(&r)[..3], ["再", "載", "在"]);
+}

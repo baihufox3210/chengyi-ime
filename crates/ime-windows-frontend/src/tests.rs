@@ -107,6 +107,8 @@ fn settings_follow_the_daemon_config_and_fail_closed() {
             right_chars: RIGHT_CONTEXT_CHARS,
         }
     );
+    assert_eq!(Settings::default().right_chars, RIGHT_CONTEXT_CHARS);
+    assert_eq!(Settings::parse("right_context = fast").right_chars, 2);
     let invalid = Settings::parse("page_size = 12\nright_context = maybe");
     assert_eq!(invalid.page_size, DEFAULT_PAGE_SIZE);
     assert_eq!(invalid.right_chars, 0);

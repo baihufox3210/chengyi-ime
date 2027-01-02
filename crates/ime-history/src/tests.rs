@@ -958,3 +958,44 @@ fn oversized_append_does_not_break_future_appends() {
     store.append(&chosen("kate", "丙")).unwrap();
     assert_eq!(store.verify().unwrap().records, 2);
 }
+
+#[test]
+fn repeated_corrections_transfer_only_with_an_explicit_choice() {
+    let dir = TempDir::new();
+    let mut r = recorder(&dir);
+    let pair = ("再".into(), "試".into());
+    r.record(&learn("再試再試"), true).unwrap();
+    r.record(&learn("再試一次"), false).unwrap();
+    assert!(r.bigram_boost(1.0).unwrap().is_empty());
+    r.record(&learn("再試看看"), true).unwrap();
+    assert!(r.bigram_boost(1.0).unwrap().is_empty());
+    r.record(&chosen("kate", "再"), true).unwrap();
+    let b = r.bigram_boost(1.0).unwrap();
+    assert_eq!(b.len(), 1);
+    assert!((b[&pair] - 2f32.ln()).abs() < 1e-6);
+    r.weights.chosen = 0.0;
+    assert!(r.bigram_boost(1.0).unwrap().is_empty());
+    let mut reopened = recorder(&dir);
+    assert_weights_close(&reopened.bigram_boost(1.0).unwrap(), &b);
+    reopened.forget_learned().unwrap();
+    assert!(reopened.bigram_boost(1.0).unwrap().is_empty());
+}
+
+#[test]
+fn correction_pair_bonus_decays_and_cannot_grow_without_bound() {
+    let dir = TempDir::new();
+    let mut r = recorder(&dir);
+    let pair = ("敢".into(), "說".into());
+    let score = |weight, repetitions| {
+        let mut counts = Counts::default();
+        for _ in 0..repetitions {
+            counts.add(&chosen("kate", "敢"), weight);
+            counts.add(&learn("敢說"), weight);
+        }
+        counts
+    };
+    r.counts = Some(score(0.5, 2));
+    assert!(r.bigram_boost(1.).unwrap().is_empty());
+    r.counts = Some(score(1., 100));
+    assert_eq!(r.bigram_boost(1.).unwrap()[&pair], 1.5);
+}

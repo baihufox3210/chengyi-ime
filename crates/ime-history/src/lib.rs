@@ -268,6 +268,8 @@ struct Counts {
     committed: HashMap<String, f32>,
     pairs: HashMap<(String, String), f32>,
     learned: HashMap<(String, String), u32>,
+    // Adjacent characters in committed corrections, independent of segmentation.
+    corrected_pairs: HashMap<(char, char), f32>,
     manual: HashSet<(String, String)>,
     reverted: HashMap<(String, String), u32>,
     sentence_texts: HashSet<Arc<str>>,
@@ -283,6 +285,13 @@ impl Counts {
             HistoryEvent::WordLearned { zhuyin, text, .. }
                 if !zhuyin.is_empty() && !text.is_empty() =>
             {
+                // One observation per pair per correction, even in repeated text.
+                let mut seen = HashSet::new();
+                for pair in text.chars().zip(text.chars().skip(1)) {
+                    if matches!(pair, ('一'..='鿿', '一'..='鿿')) && seen.insert(pair) {
+                        *self.corrected_pairs.entry(pair).or_default() += weight;
+                    }
+                }
                 *self
                     .learned
                     .entry((zhuyin.clone(), text.clone()))
@@ -409,12 +418,30 @@ impl Recorder {
     }
 
     pub fn bigram_boost(&mut self, scale: f32) -> io::Result<HashMap<(String, String), f32>> {
-        Ok(self
-            .counts()?
+        let choice_weight = self.weights.chosen;
+        let counts = self.counts()?;
+        let mut pairs: HashMap<_, _> = counts
             .pairs
             .iter()
             .map(|(pair, &n)| (pair.clone(), n.ln_1p() * scale))
-            .collect())
+            .collect();
+        // Transfer a repeated correction to a different sentence only if one
+        // character was explicitly selected. Keep the bonus local and capped.
+        if choice_weight > 0.0 {
+            for (&(a, b), &n) in &counts.corrected_pairs {
+                if n <= 1.0 {
+                    continue;
+                }
+                let pair = (a.to_string(), b.to_string());
+                let choices = |key: &String| counts.chosen.get(key).copied().unwrap_or_default();
+                let support = (n - 1.0).min(choices(&pair.0).max(choices(&pair.1)));
+                if support > 0.0 {
+                    *pairs.entry(pair).or_default() +=
+                        (support * choice_weight).ln_1p().min(1.5) * scale;
+                }
+            }
+        }
+        Ok(pairs)
     }
 
     pub fn sentences(&mut self) -> io::Result<Vec<String>> {

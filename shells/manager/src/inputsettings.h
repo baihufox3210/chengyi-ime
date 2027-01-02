@@ -12,7 +12,7 @@ struct InputSettings {
     static constexpr int maxGhostChars = 32;
     static constexpr int maxPageSize = 9;
 
-    QByteArray rightContext = "fast";
+    QByteArray rightContext = "full";
     int preeditChars = 20;
     bool wrongTones = true;
     bool typoFixing = false;

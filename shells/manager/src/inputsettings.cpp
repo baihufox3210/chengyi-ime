@@ -52,7 +52,8 @@ InputSettings parseSettings(const QByteArray &source) {
     InputSettings settings;
     const auto legacy = qgetenv("IME_RIGHT_CONTEXT");
     if (legacy == "1" || legacy == "full") settings.rightContext = "full";
-    else if (qEnvironmentVariableIsSet("IME_RIGHT_CONTEXT") && legacy != "fast") {
+    else if (legacy == "fast") settings.rightContext = "fast";
+    else if (qEnvironmentVariableIsSet("IME_RIGHT_CONTEXT")) {
         settings.rightContext = "off";
     }
 

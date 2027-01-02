@@ -697,6 +697,9 @@ impl Predictor {
         let calibrated_ranks = self
             .calibration
             .and_then(|profile| profile.ranks(job, scores));
+        let short_context = job.right_context.is_empty()
+            && job.context.chars().take(2).count() == 1
+            && Self::uniform_han(job);
         let mut best = None;
         let mut independent = None;
         let mut defended_baseline: Option<f64> = None;
@@ -734,6 +737,17 @@ impl Predictor {
                         continue;
                     }
                     if score < scores[0] && contextual_score.is_none() {
+                        continue;
+                    }
+                    // A short external prefix gives little evidence for rewriting
+                    // multiple characters across a word boundary. Require an
+                    // extra switch margin when there is no suffix to check.
+                    if contextual_score.is_none()
+                        && short_context
+                        && job.resegmented.contains(&i)
+                        && Self::single_edit(&candidates[0], &candidates[i]).is_none()
+                        && score < scores[0] + cfg.switch_bias
+                    {
                         continue;
                     }
                     // Use the fitted cost weight only to break competition between
@@ -1386,6 +1400,21 @@ impl Predictor {
         };
         let margin = if short_lead {
             gain - 0.75 - 0.25 * gap.max(0.0)
+        } else if !proposed
+            && at == 0
+            && job.right_context.is_empty()
+            && (contrast || reset)
+            && (left.chars().count() <= 2 || right.chars().count() <= 2)
+        {
+            // With little evidence on one side, require the normal switch
+            // margin to overrule both the decoder and the primary ranking.
+            // A prefix contrast already discounts common completions.
+            let weight = if contrast {
+                0.5 * self.cfg.cost_weight
+            } else {
+                self.cfg.cost_weight
+            };
+            gain - self.cfg.switch_bias - weight * gap.max(0.0)
         } else if internal {
             Self::fused(&self.cfg, job, gain, index)
         } else {

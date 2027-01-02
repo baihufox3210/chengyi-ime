@@ -82,7 +82,7 @@ impl Default for Settings {
     fn default() -> Self {
         Self {
             page_size: DEFAULT_PAGE_SIZE,
-            right_chars: 2,
+            right_chars: RIGHT_CONTEXT_CHARS,
         }
     }
 }

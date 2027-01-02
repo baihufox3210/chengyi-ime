@@ -62,7 +62,7 @@ private:
     std::unique_ptr<QSocketNotifier> notifier_;
     QTimer retry_;
     int watchedFd_ = -1;
-    int rightContextChars_ = 2;
+    int rightContextChars_ = 8;
     int pageSize_ = InputSettings::maxPageSize;
     bool focused_ = false;
     bool connected_ = false;

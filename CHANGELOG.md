@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+## 2.0.0-alpha.1 — 2027-01-02
+
+- Use up to eight characters after the cursor by default. Existing fast and off settings still apply. The candidate menu uses this context for alternatives while keeping the first shortcut stable.
+- Require stronger evidence before the language model changes the start of a phrase with limited context or rewrites multiple characters across a word boundary.
+- Learn recurring pairs from corrected phrases when one of the characters has been explicitly chosen. This uses the existing local history and respects its retention and deletion settings.
+
 ## 1.16.11 — 2027-01-02
 
 - Write 然後我在看書 instead of 然後我再看書, and choose 在 for 我在 followed by a verb leading up to 的時候, as in 我在打字的時候.

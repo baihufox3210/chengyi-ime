@@ -170,7 +170,7 @@ The manager and the Fcitx 5 configuration tool (澄意注音 → Configure) shar
 wrong_tones = on
 typo_fixing = off
 preedit_chars = 20
-right_context = fast
+right_context = full
 page_size = 9
 ghost_chars = 8
 history = on
@@ -184,7 +184,7 @@ gpu_layers = 999
 
 `wrong_tones` accepts a wrong tone. In mixed input, a nearby syllable can support a correction when the two readings form a word in the dictionary. For example, `hello s3cl3` (a missing key) and `hello us3cl3` (two keys in reverse order) both give "hello 你好". Turn on `typo_fixing` to also consider isolated typos. `preedit_chars` (0–50, 0 = no character-based limit) sets the target preedit length. Sliding commits complete leading words. If a cut would split a possible compound or an unfinished dictionary word, the preedit can temporarily exceed both the character and keystroke limits. Changes apply the next time a text field gets focus.
 
-Use `right_context = fast` (two characters), `full` (up to eight) or `off`. An explicit setting takes precedence over the legacy `IME_RIGHT_CONTEXT` environment variable.
+Use `right_context = fast` (two characters), `full` (default, up to eight) or `off`. An explicit setting takes precedence over the legacy `IME_RIGHT_CONTEXT` environment variable.
 
 The following changes also apply on the next focus.
 
@@ -193,6 +193,7 @@ The following changes also apply on the next focus.
 - `auto_space` puts a space between Chinese and English letters or digits.
 - `auto_casing` writes known names the usual way, such as `github` as GitHub. The list is in [`data/en/terms.txt`](data/en/terms.txt).
 - `auto_correct` fixes clear English typos once the word is finished, and lets the language model read a syllable such as `ai` as the name it also spells.
+- Repeated corrected phrases can promote adjacent characters in new sentences when you explicitly picked one of them. This bounded preference uses existing local history and decays with age.
 - `history = off` pauses automatic recording. Existing personal words remain available and can still be edited. Use the daemon option `--no-history` to disable the history service entirely.
 
 Restart the daemon with `systemctl --user restart chengyi-ime-daemon` after changing model resources. Explicit command-line options override the corresponding settings.
@@ -246,7 +247,7 @@ Data files are looked up in `~/.local/share/chengyi-ime/`, then `/usr/share/chen
 - The manager checks GitHub for a new stable release at startup and every six hours while open. Package and model downloads start when you request them. No input history is sent.
 - History (`~/.local/share/chengyi-ime/history.log`) is encrypted with ChaCha20-Poly1305. The key is created on first run in `~/.config/chengyi-ime/keys/` (mode 0600).
 - Nothing is recorded in password fields, terminals or password managers. Terminals are also recognised by program name (`data/privacy.txt`), since many do not set fcitx5's terminal flag.
-- **Right context** defaults to fast mode. In eligible fields without a selection, Fcitx can send up to two characters after the cursor to the local daemon for scoring. Full mode allows up to eight. Choose Off in the manager to disable it. This suffix stays out of history and ghost text. See [the evaluation procedure](eval/lm/README.md#游標右文實驗).
+- **Right context** defaults to full mode. In eligible fields without a selection, Fcitx can send up to eight characters after the cursor to the local daemon for scoring. Fast mode limits this to two. Choose Off in the manager to disable it. This suffix stays out of history and ghost text. See [the evaluation procedure](eval/lm/README.md#游標右文實驗).
 - History is kept for 180 days, except words you add by hand. **設定 → 資料 → 清除輸入紀錄** removes automatic learning, selection frequencies and word associations while keeping manually added words. **設定 → 資料 → 清除全部輸入紀錄** also deletes manually added words. Neither action changes the recording switch.
 
 </details>

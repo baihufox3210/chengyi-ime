@@ -193,3 +193,60 @@ fn schedules_are_reproducible_and_use_one_based_key_numbers() {
     assert!(answers(Schedule::Burst).is_empty());
     assert_eq!(answers(Schedule::Random), [4, 6]);
 }
+
+#[test]
+#[ignore = "Set MENU_CASES to the absolute path of insert.tsv and load packaged dictionaries"]
+fn insertion_menu_coverage() {
+    let mut engine = Typist::without_model(&Ime::load().unwrap(), false).engine;
+    let path = std::env::var("MENU_CASES").unwrap();
+    let mut counts = [[0usize; 4]; 2];
+    for (i, line) in std::fs::read_to_string(&path).unwrap().lines().enumerate() {
+        let Some(case) = commands::eval_case(line, &path, i + 1, true).unwrap() else {
+            continue;
+        };
+        let ctx = (i + 1) as CtxId;
+        engine.handle(ShellMsg::FocusIn {
+            ctx,
+            program: "ime-cli".into(),
+            caps: 0,
+        });
+        engine.handle(ShellMsg::Surrounding {
+            ctx,
+            text: format!("{}{}", case.context, case.right),
+            cursor: case.context.len() as u32,
+        });
+        for c in case.keys.chars() {
+            engine.handle(ShellMsg::Key {
+                ctx,
+                key: KeyEvent::char(c),
+            });
+        }
+        let matches = |s: &str| s == case.want || case.alternatives.contains(&s);
+        let miss = !matches(&engine.composition(ctx));
+        let response = engine.handle(ShellMsg::Key {
+            ctx,
+            key: KeyEvent::named(ime_protocol::NamedKey::Down),
+        });
+        let rank = response
+            .actions
+            .iter()
+            .find_map(|a| match a {
+                Action::Candidates { items, .. } => items.iter().position(|s| matches(s)),
+                _ => None,
+            })
+            .unwrap_or(usize::MAX);
+        for group in &mut counts[..=usize::from(miss)] {
+            group[0] += 1;
+            for (i, k) in [1, 3, 5].iter().enumerate() {
+                group[i + 1] += usize::from(rank < *k);
+            }
+        }
+        engine.handle(ShellMsg::Destroy { ctx });
+        engine.take_effects();
+    }
+    assert!(counts[0][0] > 0);
+    println!(
+        "Rows, top 1, top 3, top 5 | all {:?} | decoder misses {:?}",
+        counts[0], counts[1]
+    );
+}

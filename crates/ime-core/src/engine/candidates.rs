@@ -125,11 +125,13 @@ impl Engine {
                         after.push_str(&text[start..]);
                     }
                 }
-                let mut keyed: Vec<(f32, Candidate)> = cands[start..start + n]
+                let local_end = after.len();
+                after.push_str(s.context.right());
+                let mut keyed: Vec<_> = cands[start..start + n]
                     .iter()
                     .map(|c| {
                         let mut bonus = bigram_after(lex, &before, &c.text)
-                            + bigram_before(lex, &c.text, &after);
+                            + bigram_before(lex, &c.text, &after[..local_end]);
                         if aligned && c.text.chars().count() == replaced.len() {
                             let edited: Vec<_> = replaced
                                 .iter()
@@ -142,6 +144,15 @@ impl Engine {
                     })
                     .collect();
                 keyed.sort_by(|a, b| a.0.total_cmp(&b.0));
+                // Apply editor context only to alternatives, keeping the
+                // same first shortcut even when surrounding text changes.
+                if local_end != after.len() {
+                    for (cost, c) in &mut keyed[1..] {
+                        *cost -= bigram_before(lex, &c.text, &after)
+                            - bigram_before(lex, &c.text, &after[..local_end]);
+                    }
+                    keyed[1..].sort_by(|a, b| a.0.total_cmp(&b.0));
+                }
                 // A character mostly typed inside words, such as 試, is rare
                 // on its own. Count those uses when listing the others. The
                 // first choice stays as it was.

@@ -85,7 +85,10 @@ int main() {
     qunsetenv("IME_RIGHT_CONTEXT");
     InputSettings settings;
     check(loadInputSettings(path, settings).isEmpty(), "load defaults when config is missing");
-    check(settings.rightContext == "fast", "right context defaults to fast");
+    check(settings.rightContext == "full", "right context defaults to full");
+    qputenv("IME_RIGHT_CONTEXT", "fast");
+    check(loadInputSettings(path, settings).isEmpty() && settings.rightContext == "fast",
+          "explicit legacy fast setting still limits right context");
     check(settings.preeditChars == 20, "preedit limit defaults to twenty");
     check(settings.wrongTones && !settings.typoFixing, "load default correction switches");
     qputenv("IME_RIGHT_CONTEXT", "1");
