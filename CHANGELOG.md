@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+## 1.16.10 — 2027-01-02
+
+- Count a character's uses inside words when ordering single characters in the candidate window. The first candidate stays the same.
+
 ## 1.16.9 — 2027-01-02
 
 - Keep a long dictionary word from losing its last character to a neighbouring word, so 資料夾是的 is no longer written as 資料夾式的.

@@ -488,6 +488,10 @@ impl Lexicon for RecentLexicon<'_> {
         self.base.partner_bonus(a, b)
     }
 
+    fn word_usage(&self, ch: char, syl: &Syllable) -> f32 {
+        self.base.word_usage(ch, syl)
+    }
+
     fn compound_counts(&self, ch: char, len: usize) -> [u32; 3] {
         self.base.compound_counts(ch, len)
     }
