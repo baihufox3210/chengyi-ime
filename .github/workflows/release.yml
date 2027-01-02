@@ -31,10 +31,12 @@ jobs:
         with:
           persist-credentials: false
       - name: Check the tag against pkgver
+        shell: bash
         if: github.ref_type == 'tag'
         run: |
           pkgver=$(sed -n 's/^pkgver=//p' dist/arch/PKGBUILD)
-          if [ "v$pkgver" != "$GITHUB_REF_NAME" ]; then
+          # Arch pkgver cannot contain a hyphen.
+          if [ "v$pkgver" != "${GITHUB_REF_NAME/-/}" ]; then
             echo "標籤 $GITHUB_REF_NAME 與 PKGBUILD 的 pkgver=$pkgver 不一致" >&2
             exit 1
           fi
@@ -118,7 +120,11 @@ jobs:
           done | sort > expected
           gh api "$api" --jq '.assets[] | [.name,.digest] | join(" ")' | sort | diff expected -
           test "$(gh api "repos/$GITHUB_REPOSITORY/commits/$GITHUB_REF_NAME" --jq .sha)" = "$GITHUB_SHA"
-          gh api --method PATCH "$api" -F draft=false --silent
+          flags=()
+          if [[ "$GITHUB_REF_NAME" == *-* ]]; then
+            flags=(-F prerelease=true -f make_latest=false)
+          fi
+          gh api --method PATCH "$api" -F draft=false "${flags[@]}" --silent
 
   windows-data:
     if: github.event_name == 'push' || inputs.package == 'windows'
