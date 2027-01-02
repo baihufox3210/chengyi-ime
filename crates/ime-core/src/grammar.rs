@@ -99,18 +99,25 @@ impl Agreement {
 }
 
 pub(crate) fn preference(agreements: &[Agreement], shown: &[Shown], edited: &[Shown]) -> f32 {
-    let (mut net, mut most) = (0.0f32, 0.0f32);
+    let mut sides = [(0.0f32, 0.0f32); 2];
     for a in agreements {
-        let gained = match (a.met_by(&[], shown), a.met_by(edited, shown)) {
-            (false, true) => a.weight,
-            (true, false) => -a.weight,
+        let (sum, most) = match (a.met_by(&[], shown), a.met_by(edited, shown)) {
+            (false, true) => &mut sides[0],
+            (true, false) => &mut sides[1],
             _ => continue,
         };
-        net += gained;
-        most = most.max(a.weight);
+        *sum += a.weight;
+        *most = most.max(a.weight);
     }
-    let most = most + ALLIED_WEIGHT;
-    net.clamp(-most, most)
+    let [(gained, for_edit), (lost, against)] = sides;
+    // All rules for a lone character describe the same choice. Cap each side
+    // by its own strongest rule, so overlapping weak matches cannot outvote
+    // a clear one. Across a longer text they can be independent evidence.
+    if shown.len() == 1 {
+        return gained.min(for_edit + ALLIED_WEIGHT) - lost.min(against + ALLIED_WEIGHT);
+    }
+    let most = for_edit.max(against) + ALLIED_WEIGHT;
+    (gained - lost).clamp(-most, most)
 }
 
 #[derive(Debug, Clone)]
@@ -462,8 +469,14 @@ impl Reading<'_> {
             heads.dedup();
             for index in heads {
                 let rule = &self.grammar.rules[index];
+                // A rule without a right condition means the end of the text
+                // by `$`, not a cursor in the middle of a sentence.
+                let interrupted = rule.to_end
+                    && rule.right.is_empty()
+                    && self.right.starts_with(crate::lexicon::is_han);
                 if (rule.from_start && at > 0)
                     || (rule.alone && !self.alone)
+                    || interrupted
                     || !self
                         .grammar
                         .matches_left(self.lead, &rule.left, rule.left_gap)

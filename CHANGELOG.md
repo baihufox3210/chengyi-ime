@@ -7,6 +7,11 @@
 - Promote the RC input engine to stable with improved cursor context, typo recovery and local learning.
 - Test Windows upgrades, downgrades and re-upgrades with encrypted activity and custom dictionary entries before publication.
 
+## 2.0.0-rc.2 — 2027-01-02
+
+- Relate a subject to its predicate across adverbs, for example 電話一直在響 and 公車只載到火車站.
+- Stop treating the cursor as the end of a sentence when text follows it. Alternatives such as 再 and 載 now reach the language model.
+
 ## 2.0.0-rc.1 — 2027-01-02
 
 - Use preceding subjects and negation to distinguish ongoing actions from repetitions after a partial commit.
