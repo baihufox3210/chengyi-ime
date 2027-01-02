@@ -299,12 +299,14 @@ impl Decoder {
 // Nats. Heavier weights start to split set phrases the other way.
 const SPLIT_PENALTY: f32 = 2.0;
 
-/// Cost of reading one long dictionary word as two neighbouring words.
-/// The corpus segmentation keeps such a word whole, so a pair score across
-/// its pieces must not outweigh the word itself.
+/// Cost of cutting the last character off a long dictionary word, where it
+/// can pair with what follows. The corpus segmentation keeps such a word
+/// whole, so those pair scores must not outweigh the word itself.
 fn split_penalty(lex: &dyn Lexicon, syls: &[Syllable], prev: &str, next: &str) -> f32 {
     let len = syls.len();
-    if len < 3 || !lex.has_prefix(syls) {
+    // A leading single character is often a verb before its object, as in
+    // 加 一點, even when the dictionary also lists both together.
+    if len < 3 || next.chars().nth(1).is_some() || !lex.has_prefix(syls) {
         return 0.0;
     }
     let whole = lex

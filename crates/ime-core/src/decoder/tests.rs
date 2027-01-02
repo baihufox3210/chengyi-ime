@@ -1375,3 +1375,15 @@ fn a_pair_inside_a_long_word_does_not_break_the_word_apart() {
     let spans = zh_run(&["ㄗˉ", "ㄌㄧㄠˋ", "ㄐㄧㄚˊ", "ㄕˋ"]);
     assert_eq!(texts(&decode(&spans, &lex)), ["資料夾", "是"]);
 }
+
+#[test]
+fn a_verb_before_its_object_may_split_a_listed_phrase() {
+    let lex = lex("加一點\tㄐㄧㄚ ㄧ ㄉㄧㄢˇ\t5\n加\tㄐㄧㄚ\t30\n一點\tㄧ ㄉㄧㄢˇ\t40\n糖\tㄊㄤˊ\t5\n堂\tㄊㄤˊ\t6\n")
+        .with_bigrams(
+            [("一點", "糖", 1.0)]
+                .map(|(a, b, w)| ((a.to_string(), b.to_string()), w))
+                .into(),
+        );
+    let spans = zh_run(&["ㄐㄧㄚˉ", "ㄧˉ", "ㄉㄧㄢˇ", "ㄊㄤˊ"]);
+    assert_eq!(texts(&decode(&spans, &lex)), ["加", "一點", "糖"]);
+}
