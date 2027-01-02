@@ -1155,11 +1155,15 @@ impl Predictor {
             return None;
         }
         let internal = at > 0 && !reset;
-        let short_lead = !reset
-            && !proposed
+        let single_lead = !reset
             && job.right_context.is_empty()
             && left.chars().count() == 1
             && right.chars().count() >= 2;
+        let short_lead = single_lead && !proposed;
+        // Only a committed lead is fixed across alternative segmentations.
+        // An internal lead can itself be part of the word being replaced.
+        let boundary = single_lead && at == 0 && job.resegmented.contains(&index);
+        let check_prefix = short_lead || boundary;
         // This contrast tests the prefix and the whole expression separately,
         // so let the final margin account for the cost of reopening the word.
         if gap > 4.0 && !reset && job.right_context.is_empty() && !short_lead {
@@ -1193,7 +1197,7 @@ impl Predictor {
         } else {
             // Average sentence and indented paragraph starts in a single batch.
             // Neither framing token is ever returned to the application.
-            let mut batch = Vec::with_capacity(if contrast || short_lead { 8 } else { 4 });
+            let mut batch = Vec::with_capacity(if contrast || check_prefix { 8 } else { 4 });
             for prefix in [left, ""].into_iter().take(if contrast { 2 } else { 1 }) {
                 for indent in ["", "　"] {
                     for c in [a, b] {
@@ -1201,7 +1205,7 @@ impl Predictor {
                     }
                 }
             }
-            if short_lead {
+            if check_prefix {
                 for indent in ["", "　"] {
                     for c in [a, b] {
                         batch.push(format!("{indent}{left}{c}"));
@@ -1214,12 +1218,59 @@ impl Predictor {
             }
             let advantage = |s: &[f32]| ((s[1] - s[0]) + (s[3] - s[2])) * 0.5;
             let joint = advantage(&scores);
-            if short_lead {
+            if check_prefix {
                 let prefix = advantage(&scores[4..]);
-                // With a single preceding character, require both the prefix
-                // and the full clause to support the edit. A common prefix
-                // alone must not win against a contradictory continuation.
-                if !prefix.is_finite() || prefix <= 0.0 || joint < prefix - self.cfg.switch_bias {
+                if !prefix.is_finite() || !joint.is_finite() {
+                    return None;
+                }
+                // An alternative that loses both the prefix and the decoder
+                // vote must recover its cost from the complete clause.
+                if boundary
+                    && proposed
+                    && prefix < 0.0
+                    && gap > 0.0
+                    && Self::fused(&self.cfg, job, joint, index) <= 0.0
+                {
+                    return Some(false);
+                }
+                // Refinement can swap the displayed and proposed candidates.
+                // Orient every margin toward the rival of the first-pass winner.
+                let sign = if proposed { -1.0 } else { 1.0 };
+                let bias = self.cfg.switch_bias;
+                if boundary
+                    && gap.abs() <= bias
+                    && sign * prefix > bias
+                    && sign * (prefix - joint) > bias
+                {
+                    // A joint score includes the likelihood of generating the
+                    // lead itself. Condition on it instead and check whether
+                    // the next character and the full suffix sustain the edit.
+                    let next = right.chars().next()?;
+                    let batch = [
+                        format!("{a}{next}"),
+                        format!("{b}{next}"),
+                        format!("{a}{right}"),
+                        format!("{b}{right}"),
+                    ];
+                    let scoped = self
+                        .model
+                        .score_until(&format!("。{left}"), &batch, stale)?;
+                    if let [x, y, u, v] = scoped.as_slice()
+                        && scoped.iter().all(|s| s.is_finite())
+                        && !stale()
+                    {
+                        let adjacent = sign * (y - x);
+                        let full = sign * (v - u);
+                        let cost = self.cfg.cost_weight * (sign * gap).max(0.0);
+                        if adjacent > 0.0
+                            && full > -bias
+                            && sign * prefix + adjacent + full > bias + cost
+                        {
+                            return Some(!proposed);
+                        }
+                    }
+                }
+                if short_lead && (prefix <= 0.0 || joint < prefix - bias) {
                     return None;
                 }
             }

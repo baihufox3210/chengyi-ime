@@ -1613,3 +1613,57 @@ fn a_failed_review_cannot_predict_from_an_absent_candidate() {
             .any(|s| s.starts_with("predict:"))
     );
 }
+
+#[test]
+fn conditional_evidence_survives_reversed_refinement_order() {
+    // The joint sentence favors 乙, but with 甲 already supplied the
+    // first following character favors 己 and the whole suffix is close.
+    let mut p = fake(
+        &[
+            ("甲己", 2.),
+            ("己丙", 1.),
+            ("甲己丙丁", -3.),
+            ("己丙丁", -1.25),
+        ],
+        None,
+    );
+    let mut j = job(&["乙丙丁", "己丙丁"]);
+    j.context = "甲".into();
+    j.costs = vec![Some(0.), Some(0.5)];
+    assert_eq!(p.local_choice(&j, 1, false, &|| false), None);
+    j.resegmented.push(1);
+    assert_eq!(p.local_choice(&j, 1, false, &|| false), Some(true));
+    j.candidates.swap(0, 1);
+    j.costs.swap(0, 1);
+    assert_eq!(p.local_choice(&j, 1, true, &|| false), Some(false));
+
+    let mut inline = job(&["甲乙丙丁", "甲己丙丁"]);
+    inline.costs = vec![Some(0.), Some(0.5)];
+    inline.resegmented.push(1);
+    assert_eq!(p.local_choice(&inline, 1, false, &|| false), None);
+    j.candidates.swap(0, 1);
+    j.costs = vec![Some(0.), Some(3.)];
+    assert_eq!(p.local_choice(&j, 1, false, &|| false), None);
+}
+
+#[test]
+fn conditional_evidence_cannot_override_a_contradictory_suffix() {
+    let mut p = fake(&[("甲己", 3.), ("己丙", 1.), ("己丙丁", -3.)], None);
+    let mut j = job(&["乙丙丁", "己丙丁"]);
+    j.context = "甲".into();
+    j.resegmented.push(1);
+    j.costs = vec![Some(0.), Some(0.5)];
+    assert_eq!(p.local_choice(&j, 1, false, &|| false), None);
+}
+
+#[test]
+fn a_costly_proposal_needs_to_overcome_a_conflicting_prefix() {
+    let mut j = job(&["乙丙丁", "己丙丁"]);
+    j.context = "甲".into();
+    j.resegmented.push(1);
+    j.costs = vec![Some(0.), Some(2.)];
+    let mut weak = fake(&[("甲己", -2.), ("甲己丙丁", 3.)], None);
+    let mut strong = fake(&[("甲己", -2.), ("甲己丙丁", 6.)], None);
+    assert_eq!(weak.local_choice(&j, 1, true, &|| false), Some(false));
+    assert_eq!(strong.local_choice(&j, 1, true, &|| false), Some(true));
+}
