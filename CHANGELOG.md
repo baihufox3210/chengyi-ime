@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 2.0.0-alpha.3 — 2027-01-02
+
 - Improve cursor choices for transport, timing and repeated actions, including 載, 在 and 再.
 - With typo fixing on, consider a wider set of matches for an entire word when no stronger repair exists.
 - Keep independent typo repairs in the same composition and undo the most recent one with Backspace.
