@@ -346,11 +346,71 @@ fn tail_start(text: &str, max_chars: usize) -> usize {
 
 const ANCHOR_CHARS: usize = 24;
 
+// Local rescoring always compares pairs. A refinement may reverse every
+// pair without changing any model input. Keep raw scores only, never a
+// decision that depends on the current lattice costs or winner.
+struct LocalBatch {
+    ctx: CtxId,
+    context: String,
+    texts: Vec<String>,
+    scores: Vec<f32>,
+}
+
+impl LocalBatch {
+    fn score(
+        slot: &mut Option<Self>,
+        model: &mut dyn LanguageModel,
+        ctx: CtxId,
+        context: &str,
+        texts: Vec<String>,
+        stale: &dyn Fn() -> bool,
+    ) -> Option<Vec<f32>> {
+        if stale() {
+            return None;
+        }
+        if let Some(old) = slot
+            && old.ctx == ctx
+            && old.context == context
+            && texts.len() == old.texts.len()
+        {
+            if texts == old.texts {
+                return Some(old.scores.clone());
+            }
+            if texts
+                .iter()
+                .enumerate()
+                .all(|(i, s)| old.texts.get(i ^ 1) == Some(s))
+            {
+                let mut scores = old.scores.clone();
+                for pair in scores.as_chunks_mut::<2>().0 {
+                    pair.swap(0, 1);
+                }
+                return Some(scores);
+            }
+        }
+        let scores = model.score_until(context, &texts, stale)?;
+        if stale() || scores.len() != texts.len() {
+            return None;
+        }
+        if scores.iter().all(|s| s.is_finite()) {
+            *slot = Some(Self {
+                ctx,
+                context: context.to_owned(),
+                texts,
+                scores: scores.clone(),
+            });
+        }
+        Some(scores)
+    }
+}
+
 pub struct Predictor {
     model: Box<dyn LanguageModel>,
     cfg: PredictorConfig,
     calibration: Option<RerankCalibration>,
     anchor: String,
+    clause_scores: Option<LocalBatch>,
+    conditional_scores: Option<LocalBatch>,
 }
 
 impl Predictor {
@@ -360,6 +420,8 @@ impl Predictor {
             cfg,
             calibration: None,
             anchor: String::new(),
+            clause_scores: None,
+            conditional_scores: None,
         }
     }
 
@@ -657,6 +719,20 @@ impl Predictor {
                     } else {
                         f32::NEG_INFINITY
                     };
+                    // A more expensive resegmentation may reopen several
+                    // independent words. The fused score already pays for one
+                    // switch. Require enough joint evidence for the others
+                    // before checking each word against its own alternative.
+                    let extra = job.split(i).len().saturating_sub(1);
+                    if selection
+                        && extra > 0
+                        && contextual_score.is_none()
+                        && job.resegmented.contains(&i)
+                        && job.cost(i).zip(job.cost(0)).is_some_and(|(a, b)| a > b)
+                        && score - cfg.switch_bias * (extra as f32) < scores[0]
+                    {
+                        continue;
+                    }
                     if score < scores[0] && contextual_score.is_none() {
                         continue;
                     }
@@ -1187,9 +1263,14 @@ impl Predictor {
             // With only one following character, retain the full left prefix
             // as conditioning context instead of scoring it as generated text.
             let texts = [a, b].map(|c| format!("{c}{right}"));
-            let scores = self
-                .model
-                .score_until(&format!("。{left}"), &texts, stale)?;
+            let scores = LocalBatch::score(
+                &mut self.clause_scores,
+                &mut *self.model,
+                job.ctx,
+                &format!("。{left}"),
+                texts.into(),
+                stale,
+            )?;
             let [x, y] = scores.as_slice() else {
                 return None;
             };
@@ -1212,10 +1293,14 @@ impl Predictor {
                     }
                 }
             }
-            let scores = self.model.score_until("。", &batch, stale)?;
-            if scores.len() != batch.len() {
-                return None;
-            }
+            let scores = LocalBatch::score(
+                &mut self.clause_scores,
+                &mut *self.model,
+                job.ctx,
+                "。",
+                batch,
+                stale,
+            )?;
             let advantage = |s: &[f32]| ((s[1] - s[0]) + (s[3] - s[2])) * 0.5;
             let joint = advantage(&scores);
             if check_prefix {
@@ -1252,9 +1337,14 @@ impl Predictor {
                         format!("{a}{right}"),
                         format!("{b}{right}"),
                     ];
-                    let scoped = self
-                        .model
-                        .score_until(&format!("。{left}"), &batch, stale)?;
+                    let scoped = LocalBatch::score(
+                        &mut self.conditional_scores,
+                        &mut *self.model,
+                        job.ctx,
+                        &format!("。{left}"),
+                        batch.into(),
+                        stale,
+                    )?;
                     if let [x, y, u, v] = scoped.as_slice()
                         && scoped.iter().all(|s| s.is_finite())
                         && !stale()
@@ -1269,6 +1359,16 @@ impl Predictor {
                             return Some(!proposed);
                         }
                     }
+                }
+                // An internal lead may itself be absorbed by the alternative.
+                // Require the suffix to support reopening a cheaper segmentation.
+                if short_lead
+                    && internal
+                    && gap > 0.0
+                    && job.resegmented.contains(&index)
+                    && joint <= prefix
+                {
+                    return None;
                 }
                 if short_lead && (prefix <= 0.0 || joint < prefix - bias) {
                     return None;

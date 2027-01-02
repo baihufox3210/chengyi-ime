@@ -340,12 +340,17 @@ impl Typist {
             });
         }
         let mut done = String::new();
+        // Keep synchronous engine work separate from simulated background
+        // prediction. Emit only offsets and durations, never the typed text.
+        let timing = std::env::var_os("IME_KEY_TIMING").is_some_and(|v| v != "0");
         let mut keys = keys.chars().enumerate().peekable();
         while let Some((i, c)) = keys.next() {
+            let start = timing.then(std::time::Instant::now);
             let r = self.engine.handle(ShellMsg::Key {
                 ctx,
                 key: KeyEvent::char(c),
             });
+            let handled = start.map(|t| t.elapsed());
             done.push_str(&committed(&r.actions));
             #[cfg(feature = "llama")]
             let mut step = steps.as_ref().map(|_| trace::TypingStep {
@@ -360,6 +365,15 @@ impl Typist {
                     &mut done,
                     #[cfg(feature = "llama")]
                     step.as_mut().map(|step| &mut step.rounds),
+                );
+            }
+            if let (Some(start), Some(handled)) = (start, handled) {
+                let elapsed = start.elapsed();
+                eprintln!(
+                    "[ime-key] ctx={ctx} key={} handle_us={} total_us={}",
+                    i + 1,
+                    handled.as_micros(),
+                    elapsed.as_micros()
                 );
             }
             if let Some(screens) = screens.as_deref_mut() {

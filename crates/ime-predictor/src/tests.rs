@@ -1667,3 +1667,56 @@ fn a_costly_proposal_needs_to_overcome_a_conflicting_prefix() {
     assert_eq!(weak.local_choice(&j, 1, true, &|| false), Some(false));
     assert_eq!(strong.local_choice(&j, 1, true, &|| false), Some(true));
 }
+
+#[test]
+fn local_batch_reuses_only_matching_pairs_in_the_same_context() {
+    let (mut p, calls) = scripted(Some(vec![1., 2., 3., 4.]), None);
+    let mut cached = None;
+    let mut score = |ctx, prefix: &str, texts: [&str; 4], stale| {
+        LocalBatch::score(
+            &mut cached,
+            &mut *p.model,
+            ctx,
+            prefix,
+            texts.map(String::from).into(),
+            &|| stale,
+        )
+    };
+    let first = ["甲", "乙", "甲丙", "乙丙"];
+    let reversed = ["乙", "甲", "乙丙", "甲丙"];
+    assert_eq!(score(1, "。", first, false), Some(vec![1., 2., 3., 4.]));
+    assert_eq!(score(1, "。", reversed, false), Some(vec![2., 1., 4., 3.]));
+    assert_eq!(score(1, "。", first, true), None);
+    assert_eq!(calls.lock().unwrap().len(), 1);
+    score(2, "。", first, false);
+    score(2, "。你", first, false);
+    score(2, "。你", ["乙", "甲", "甲丙", "乙丙"], false);
+    assert_eq!(calls.lock().unwrap().len(), 4);
+}
+
+#[test]
+fn separated_edits_need_more_support_than_one_word() {
+    let mut p = fake(&[("丁乙戊", 2.1), ("丁戊丙", 2.1)], None);
+    let mut j = job(&["甲乙丙", "丁乙戊"]);
+    j.costs = vec![Some(0.), Some(1.)];
+    j.resegmented.push(1);
+    j.splits = vec![vec![], vec!["丁乙丙".into(), "甲乙戊".into()]];
+    assert_eq!(p.pick("", &j, &|| false, None).unwrap().index, 0);
+    let splits = std::mem::take(&mut j.splits);
+    j.candidates[1] = "丁戊丙".into();
+    assert_eq!(p.pick("", &j, &|| false, None).unwrap().index, 1);
+    j.candidates[1] = "丁乙戊".into();
+    j.splits = splits;
+    let mut strong = fake(&[("丁乙戊", 4.)], None);
+    assert_eq!(strong.pick("", &j, &|| false, None).unwrap().index, 1);
+}
+
+#[test]
+fn reopening_a_cheaper_internal_word_needs_suffix_support() {
+    let mut p = fake(&[("甲己", 2.), ("甲己丙丁", -0.25)], None);
+    let mut j = job(&["甲乙丙丁", "甲己丙丁"]);
+    j.costs = vec![Some(0.), Some(0.5)];
+    assert_eq!(p.local_choice(&j, 1, false, &|| false), Some(true));
+    j.resegmented.push(1);
+    assert_eq!(p.local_choice(&j, 1, false, &|| false), None);
+}
