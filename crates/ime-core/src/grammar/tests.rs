@@ -527,3 +527,63 @@ fn editing_and_gaze_resegment_the_same_reading_without_overriding_manual_choices
         "僵住是"
     );
 }
+
+#[test]
+fn a_standalone_phrase_bridges_only_matching_unfinished_extensions() {
+    let grammar = Grammar::parse("8 ^^ 要 到|倒 $\n12 ^^ 要 到 加油站 吃飯 $").unwrap();
+    let lex =
+        MemLexicon::from_tsv(&format!("{WORDS}加油\tㄐㄧㄚ ㄧㄡˊ\t90\n吃\tㄔ\t100\n")).unwrap();
+    let syls = [
+        "ㄧㄠˋ",
+        "ㄉㄠˋ",
+        "ㄐㄧㄚ",
+        "ㄧㄡˊ",
+        "ㄓㄢˋ",
+        "ㄔ",
+        "ㄈㄢˋ",
+        "ㄌㄜ˙",
+    ]
+    .map(syllable);
+    let items: Vec<_> = syls
+        .iter()
+        .enumerate()
+        .map(|(i, &s)| (s, i, i + 1))
+        .collect();
+    let mut cache = WordCache::default();
+    let mut matches = |text: &str, right: &str, alone| {
+        let shown: Vec<_> = text
+            .chars()
+            .enumerate()
+            .map(|(i, c)| (i..i + 1, c))
+            .collect();
+        let n = shown.len();
+        let mut reading = grammar.read(
+            &items[..n],
+            &syls[..n],
+            &lex,
+            ("", right),
+            alone,
+            &mut cache,
+        );
+        reading
+            .agreements(&shown, &[])
+            .into_iter()
+            .map(|(a, _)| (a.picks.len(), a.weight))
+            .collect::<Vec<_>>()
+    };
+    for (text, weight) in [
+        ("要到", 8.),
+        ("要到加", 8.),
+        ("要到加油", 8.),
+        ("要到加油站", 10.),
+        ("要到加油站吃", 10.),
+    ] {
+        assert_eq!(matches(text, "", true), [(2, weight)], "{text}");
+    }
+    // The longer rule gets the whole match, without a second bonus.
+    assert_eq!(matches("要到加油站吃飯", "", true), [(7, 12.)]);
+    assert!(matches("要到加油站吃飯了", "", true).is_empty());
+    assert!(matches("要倒加", "", true).is_empty());
+    assert!(matches("要到加", "油", true).is_empty());
+    assert!(matches("要到加", "", false).is_empty());
+}

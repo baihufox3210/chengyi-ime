@@ -75,7 +75,62 @@ impl Grammar {
         }
         grammar.compounds = classes.remove("@不可拆").unwrap_or_default();
         grammar.breaks = classes.remove(BREAKS).unwrap_or_default();
+        grammar.index_extensions();
         Ok(grammar)
+    }
+
+    // A standalone phrase may also start a longer pattern. Only link
+    // contiguous required words. Gaps, exclusions and editor constraints
+    // need information that an unfinished composition cannot provide.
+    fn index_extensions(&mut self) {
+        let fixed = |r: &Rule| {
+            r.left.is_empty()
+                && r.right.is_empty()
+                && r.not_after.is_empty()
+                && r.parts.iter().all(|p| p.fixed_set().is_some())
+        };
+        let mut tails = WordSet::default();
+        for i in 0..self.rules.len() {
+            let rule = &self.rules[i];
+            if !rule.alone || !rule.to_end || rule.parts.len() < 2 || !fixed(rule) {
+                continue;
+            }
+            let mut extensions = Vec::new();
+            for (j, other) in self.rules.iter().enumerate() {
+                if other.parts.len() <= rule.parts.len() || !fixed(other) {
+                    continue;
+                }
+                if !rule.parts.iter().zip(&other.parts).all(|(a, b)| {
+                    a.fixed_set()
+                        .zip(b.fixed_set())
+                        .is_some_and(|(x, y)| !x.is_disjoint(y))
+                }) {
+                    continue;
+                }
+                tails.extend(
+                    other.parts[rule.parts.len()..]
+                        .iter()
+                        .filter_map(Part::fixed_set)
+                        .flatten()
+                        .copied(),
+                );
+                extensions.push(j);
+            }
+            self.rules[i].extensions = extensions;
+        }
+        let words: Vec<_> = self
+            .ids
+            .iter()
+            .filter(|(_, id)| tails.contains(*id))
+            .map(|(s, id)| (s.clone(), *id))
+            .collect();
+        for (word, id) in words {
+            for (end, _) in word.char_indices().skip(1) {
+                let next = (self.ids.len() + self.endings.len()) as u32;
+                let prefix = *self.ids.entry(word[..end].to_owned()).or_insert(next);
+                self.prefixes.entry(prefix).or_default().insert(id);
+            }
+        }
     }
 
     fn collect(

@@ -36,6 +36,20 @@ enum Part {
     },
 }
 
+impl Part {
+    fn fixed_set(&self) -> Option<&WordSet> {
+        match self {
+            Self::Words {
+                set,
+                min: 1,
+                max: 1,
+                whole: false,
+            } => Some(set),
+            _ => None,
+        }
+    }
+}
+
 #[derive(Debug, Default)]
 struct Rule {
     weight: f32,
@@ -48,6 +62,7 @@ struct Rule {
     from_start: bool,
     alone: bool,
     to_end: bool,
+    extensions: Vec<usize>,
 }
 
 #[derive(Debug, Default)]
@@ -59,6 +74,7 @@ pub struct Grammar {
     compounds: WordSet,
     rules: Vec<Rule>,
     by_head: FxHashMap<u32, Vec<usize>>,
+    prefixes: FxHashMap<u32, WordSet>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -240,7 +256,10 @@ impl Reading<'_> {
             return;
         }
         let Some(p) = rule.parts.get(part) else {
-            if !rule.to_end || at == self.starts.len() {
+            if !rule.to_end
+                || at == self.starts.len()
+                || (!rule.extensions.is_empty() && self.right.is_empty())
+            {
                 out.push(words.clone());
             }
             return;
@@ -312,7 +331,57 @@ impl Reading<'_> {
         }
     }
 
+    // Count complete words beyond the shared head. A prefix of the next
+    // word keeps the match alive but contributes no extra evidence. Once
+    // the entire pattern matches, the ordinary rule takes over.
+    fn unfinished(&self, at: usize, parts: &[Part]) -> Option<usize> {
+        let (part, rest) = parts.split_first()?;
+        if at == self.starts.len() {
+            return Some(0);
+        }
+        let set = part.fixed_set()?;
+        self.starts[at]
+            .iter()
+            .filter(|f| !f.by_ending)
+            .filter_map(|f| {
+                if set.contains(&f.id)
+                    && let Some(n) = self.unfinished(at + f.len, rest)
+                {
+                    return Some(n + 1);
+                }
+                (at + f.len == self.starts.len()
+                    && self
+                        .grammar
+                        .prefixes
+                        .get(&f.id)
+                        .is_some_and(|ids| !set.is_disjoint(ids)))
+                .then_some(0)
+            })
+            .max()
+    }
+
+    // Keep only the already established head. The trailing syllables
+    // are evidence, never picks. Don't stack overlapping rule bonuses.
+    fn extension_weight(&self, rule: &Rule, head: &[u32], at: usize) -> Option<f32> {
+        rule.extensions
+            .iter()
+            .filter_map(|&i| {
+                let longer = &self.grammar.rules[i];
+                let (start, rest) = longer.parts.split_at(head.len());
+                for (part, id) in start.iter().zip(head) {
+                    if !part.fixed_set()?.contains(id) {
+                        return None;
+                    }
+                }
+                let complete = self.unfinished(at, rest)?;
+                let progress = complete as f32 / rest.len() as f32;
+                Some(rule.weight + (longer.weight - rule.weight) * progress)
+            })
+            .max_by(f32::total_cmp)
+    }
+
     fn choose(&self, rule: &Rule, words: &[(usize, usize, usize)]) -> Option<Choice> {
+        let mut head = Vec::new();
         let (mut picks, mut covered) = (Vec::new(), Vec::new());
         let (mut changed, mut cost) = (0, 0.0);
         for (i, &(at, len, part)) in words.iter().enumerate() {
@@ -326,6 +395,9 @@ impl Reading<'_> {
             let best = options()
                 .find(|f| self.shows(at, f))
                 .or_else(|| options().min_by(|a, b| a.cost.total_cmp(&b.cost)))?;
+            if !rule.extensions.is_empty() {
+                head.push(best.id);
+            }
             let kept = self.shows(at, best);
             if *whole && kept {
                 let begins = i > 0 || self.word_starts.contains(&self.raw[at].start);
@@ -352,10 +424,17 @@ impl Reading<'_> {
                 });
             }
         }
+        let mut weight = rule.weight;
+        if !head.is_empty() {
+            let &(at, len, _) = words.last()?;
+            if at + len < self.starts.len() {
+                weight = self.extension_weight(rule, &head, at + len)?;
+            }
+        }
         let agreement = Agreement {
             picks,
             words: covered,
-            weight: rule.weight,
+            weight,
         };
         Some((agreement, changed, cost))
     }
