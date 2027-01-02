@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- With `typo_fixing` on, recover a valid but mistyped syllable in a three- or four-syllable word. Backspace restores the original input.
+- Keep reviewed text stable when the preedit slides during an unfinished syllable. Reconsider it when the next tone arrives.
+- Learn the character before or after a manually selected two-character word from repeated corrections. Forgetting learned words removes this context.
+
 ## 2.0.0-alpha.1 — 2027-01-02
 
 - Use up to eight characters after the cursor by default. Existing fast and off settings still apply. The candidate menu uses this context for alternatives while keeping the first shortcut stable.

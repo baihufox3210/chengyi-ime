@@ -182,7 +182,7 @@ llm_threads = 2
 gpu_layers = 999
 ```
 
-`wrong_tones` accepts a wrong tone. In mixed input, a nearby syllable can support a correction when the two readings form a word in the dictionary. For example, `hello s3cl3` (a missing key) and `hello us3cl3` (two keys in reverse order) both give "hello 你好". Turn on `typo_fixing` to also consider isolated typos. `preedit_chars` (0–50, 0 = no character-based limit) sets the target preedit length. Sliding commits complete leading words. If a cut would split a possible compound or an unfinished dictionary word, the preedit can temporarily exceed both the character and keystroke limits. Changes apply the next time a text field gets focus.
+`wrong_tones` accepts a wrong tone. In mixed input, a nearby syllable can support a correction when the two readings form a word in the dictionary. For example, `hello s3cl3` (a missing key) and `hello us3cl3` (two keys in reverse order) both give "hello 你好". Turn on `typo_fixing` to also consider isolated typos. If a nearby key produces a valid syllable with the same tone, the engine can recover an unambiguous three- or four-syllable word. It preserves exact dictionary matches. Press Backspace immediately to undo this repair and keep the original keys. `preedit_chars` (0–50, 0 = no character-based limit) sets the target preedit length. Sliding commits complete leading words. If a cut would split a possible compound or an unfinished dictionary word, the preedit can temporarily exceed both the character and keystroke limits. Changes apply the next time a text field gets focus.
 
 Use `right_context = fast` (two characters), `full` (default, up to eight) or `off`. An explicit setting takes precedence over the legacy `IME_RIGHT_CONTEXT` environment variable.
 

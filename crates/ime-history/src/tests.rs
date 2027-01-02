@@ -999,3 +999,26 @@ fn correction_pair_bonus_decays_and_cannot_grow_without_bound() {
     r.counts = Some(score(1., 100));
     assert_eq!(r.bigram_boost(1.).unwrap()[&pair], 1.5);
 }
+
+#[test]
+fn selected_words_learn_neighbours_on_either_side_once_per_correction() {
+    let dir = TempDir::new();
+    let mut r = recorder(&dir);
+    r.record(&chosen("kate", "程式"), true).unwrap();
+    r.record(&learn("寫程式碼寫程式碼"), true).unwrap();
+    r.record(&learn("寫程式碼"), false).unwrap();
+    r.record(&learn("寫，程式，碼"), true).unwrap();
+    assert!(r.bigram_boost(1.).unwrap().is_empty());
+    r.record(&learn("寫程式碼吧"), true).unwrap();
+    let pairs = r.bigram_boost(1.).unwrap();
+    assert_eq!(pairs.len(), 2);
+    for (a, b) in [("寫", "程式"), ("程式", "碼")] {
+        assert!((pairs[&(a.into(), b.into())] - 2f32.ln()).abs() < 1e-6);
+    }
+    r.weights.chosen = 0.;
+    assert!(r.bigram_boost(1.).unwrap().is_empty());
+    let mut reopened = recorder(&dir);
+    assert_weights_close(&reopened.bigram_boost(1.).unwrap(), &pairs);
+    reopened.forget_learned().unwrap();
+    assert!(reopened.bigram_boost(1.).unwrap().is_empty());
+}

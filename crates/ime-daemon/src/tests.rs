@@ -1450,3 +1450,49 @@ fn corrections_generalize_to_new_sentences_after_reopening_history() {
     lock(&shared.engine).set_lexicon(Arc::new(boosted(&base, &mut rec)));
     assert_eq!(input(), "他感說");
 }
+
+#[test]
+fn corrected_two_character_word_prefers_the_learned_context_only() {
+    let dir = TempDir::new();
+    let path = dir.0.join("context.log");
+    let (shared, _worker) = shared();
+    let base = MemLexicon::from_tsv(
+        "看\tㄎㄢˋ\t100\n城市\tㄔㄥˊ ㄕˋ\t200\n程式\tㄔㄥˊ ㄕˋ\t100\n他\tㄊㄚ\t100\n",
+    )
+    .unwrap();
+    let mut rec = recorder_at(path.clone()).unwrap();
+    rec.record(
+        &HistoryEvent::CandidateChosen {
+            program: "kate".into(),
+            zhuyin: "ㄔㄥˊ ㄕˋ".into(),
+            chosen: "程式".into(),
+        },
+        true,
+    )
+    .unwrap();
+    let input = || type_and_clear(&shared, 1, "w8 d04t/6g4");
+    lock(&shared.engine).set_lexicon(Arc::new(boosted(&base, &mut rec)));
+    assert_eq!(input(), "他看城市");
+    for (text, zhuyin) in [
+        ("看程式碼", "ㄎㄢˋ ㄔㄥˊ ㄕˋ ㄇㄚˇ"),
+        ("看程式吧", "ㄎㄢˋ ㄔㄥˊ ㄕˋ ㄅㄚ˙"),
+    ] {
+        rec.record(
+            &HistoryEvent::WordLearned {
+                program: "kate".into(),
+                zhuyin: zhuyin.into(),
+                text: text.into(),
+            },
+            true,
+        )
+        .unwrap();
+    }
+    drop(rec);
+    let mut rec = recorder_at(path).unwrap();
+    lock(&shared.engine).set_lexicon(Arc::new(boosted(&base, &mut rec)));
+    assert_eq!(input(), "他看程式");
+    assert_eq!(type_and_clear(&shared, 1, "t/6g4"), "城市");
+    rec.forget_learned().unwrap();
+    lock(&shared.engine).set_lexicon(Arc::new(boosted(&base, &mut rec)));
+    assert_eq!(input(), "他看城市");
+}

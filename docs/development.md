@@ -256,3 +256,23 @@ A separate daemon test used `scripts/bench_idle.py` on the same CPUs with `--thr
 ### Insertion scoring
 
 When both sides of an insertion contain editor text, uncalibrated selection compares the joint log score of each candidate and the existing suffix minus the score of the same candidate without the suffix. This estimates relative suffix support and requires a second scoring pass. Joint edit checks use the same comparison. Explicit calibration and raw score exports retain the original joint scores.
+
+### Valid-syllable typo evaluation
+
+Use the same packaged TSV and binary dictionaries for both decoders. The generator
+takes the 500 most frequent distinct three- and four-character entries and makes
+every one-key Dachen neighbour substitution whose result is a single-character
+dictionary reading with the same tone. The clean file contains the source words.
+These synthetic probes measure recovery within the lexicon. Their error rate
+does not estimate how often users mistype.
+
+```sh
+python3 scripts/build_typo_eval.py dist/arch/src/lexicon.tsv target/typos
+IME_TYPO_FIX=1 ime-cli eval target/typos/clean.tsv
+IME_TYPO_FIX=1 ime-cli eval target/typos/typo.tsv
+```
+
+Run both commands with the same settings. Older CLIs need the same environment
+switch wired to `cfg.costs.typo_fix` for a comparison with typo fixing enabled.
+The CLI exits with status 1 when a case misses. Check the final case count and
+compare clean sentence suites as well as recovery on the synthetic set.

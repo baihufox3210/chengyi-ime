@@ -270,6 +270,7 @@ struct Counts {
     learned: HashMap<(String, String), u32>,
     // Adjacent characters in committed corrections, independent of segmentation.
     corrected_pairs: HashMap<(char, char), f32>,
+    corrected_triples: HashMap<[char; 3], f32>,
     manual: HashSet<(String, String)>,
     reverted: HashMap<(String, String), u32>,
     sentence_texts: HashSet<Arc<str>>,
@@ -290,6 +291,20 @@ impl Counts {
                 for pair in text.chars().zip(text.chars().skip(1)) {
                     if matches!(pair, ('一'..='鿿', '一'..='鿿')) && seen.insert(pair) {
                         *self.corrected_pairs.entry(pair).or_default() += weight;
+                    }
+                }
+                // Keep compact windows, independent of when the explicit
+                // two-character choice arrives or the log is reopened.
+                let mut triples = HashSet::new();
+                for ((a, b), c) in text
+                    .chars()
+                    .zip(text.chars().skip(1))
+                    .zip(text.chars().skip(2))
+                {
+                    let triple = [a, b, c];
+                    if triple.iter().all(|c| ('一'..='鿿').contains(c)) && triples.insert(triple)
+                    {
+                        *self.corrected_triples.entry(triple).or_default() += weight;
                     }
                 }
                 *self
@@ -428,16 +443,35 @@ impl Recorder {
         // Transfer a repeated correction to a different sentence only if one
         // character was explicitly selected. Keep the bonus local and capped.
         if choice_weight > 0.0 {
-            for (&(a, b), &n) in &counts.corrected_pairs {
-                if n <= 1.0 {
-                    continue;
-                }
-                let pair = (a.to_string(), b.to_string());
-                let choices = |key: &String| counts.chosen.get(key).copied().unwrap_or_default();
-                let support = (n - 1.0).min(choices(&pair.0).max(choices(&pair.1)));
+            let mut boost = |pair: (String, String), n: f32, choices: f32| {
+                let support = (n - 1.0).min(choices);
                 if support > 0.0 {
                     *pairs.entry(pair).or_default() +=
                         (support * choice_weight).ln_1p().min(1.5) * scale;
+                }
+            };
+            let choices = |key: &str| counts.chosen.get(key).copied().unwrap_or_default();
+            for (&(a, b), &n) in &counts.corrected_pairs {
+                if n > 1.0 {
+                    let pair = (a.to_string(), b.to_string());
+                    let selected = choices(&pair.0).max(choices(&pair.1));
+                    boost(pair, n, selected);
+                }
+            }
+            // Only the exact two-character selection can authorize this
+            // longer match. A common single character is insufficient.
+            for (&[a, b, c], &n) in &counts.corrected_triples {
+                if n > 1.0 {
+                    let left = format!("{a}{b}");
+                    let right = format!("{b}{c}");
+                    let l = choices(&left);
+                    let r = choices(&right);
+                    if l > 0.0 {
+                        boost((left, c.to_string()), n, l);
+                    }
+                    if r > 0.0 {
+                        boost((a.to_string(), right), n, r);
+                    }
                 }
             }
         }

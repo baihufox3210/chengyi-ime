@@ -379,3 +379,75 @@ fn an_english_word_that_is_also_a_pending_syllable_keeps_the_prefix() {
     assert_eq!(burst.candidates, job.candidates);
     assert_eq!(e.composition(CTX), "注up");
 }
+
+#[test]
+fn sliding_keeps_review_until_next_tone() {
+    let mut e = engine_with(LEX_ZHI, EngineConfig::default());
+    e.set_preedit_chars(8);
+    type_str(&mut e, &"su3".repeat(8));
+    let job = last_job(&mut e);
+    e.apply_llm(LlmResult::empty(&job));
+    assert!(e.ctxs[&CTX].reviewed_end.is_some());
+    e.take_effects();
+    assert!(!type_collect(&mut e, "c").is_empty());
+    for key in ["", "k"] {
+        type_str(&mut e, key);
+        assert!(e.ctxs[&CTX].reviewed_end.is_some());
+        assert!(!e.take_effects().iter().any(|f| matches!(f, Effect::Llm(_))));
+    }
+    type_str(&mut e, "6");
+    last_job(&mut e);
+}
+
+const DATABASE: &str = "資\tㄗ\t100\n料\tㄌㄧㄠˋ\t100\n戶\tㄏㄨˋ\t100\n庫\tㄎㄨˋ\t100\n資料庫\tㄗ ㄌㄧㄠˋ ㄎㄨˋ\t1000\n";
+
+#[test]
+fn legal_typo_is_optional_and_backspace_restores_the_keys() {
+    let keys = "y xul4cj4";
+    let mut e = engine_with(DATABASE, EngineConfig::default());
+    type_str(&mut e, keys);
+    assert_eq!(e.composition(CTX), "資料戶");
+    named(&mut e, NamedKey::Escape);
+    e.cfg.costs.typo_fix = true;
+    type_str(&mut e, keys);
+    assert_eq!(e.composition(CTX), "資料庫");
+    named(&mut e, NamedKey::Backspace);
+    assert_eq!(e.composition(CTX), "資料戶");
+    named(&mut e, NamedKey::Backspace);
+    assert!(e.ctxs[&CTX].raw.len() < keys.len());
+}
+
+#[test]
+fn legal_typo_defers_to_exact_ambiguous_and_cross_boundary_words() {
+    for extra in [
+        "料戶\tㄌㄧㄠˋ ㄏㄨˋ\t500\n",
+        "慈料戶\tㄘ ㄌㄧㄠˋ ㄏㄨˋ\t500\n",
+        "戶口\tㄏㄨˋ ㄎㄡˇ\t500\n口\tㄎㄡˇ\t50\n",
+    ] {
+        let mut e = engine_with(&format!("{DATABASE}{extra}"), EngineConfig::default());
+        e.cfg.costs.typo_fix = true;
+        type_str(&mut e, "y xul4cj4");
+        if extra.starts_with("戶口") {
+            type_str(&mut e, "d.3");
+        }
+        assert!(e.ctxs[&CTX].repair.is_none(), "{extra}");
+    }
+}
+
+#[test]
+fn legal_typo_survives_append_and_slide_but_never_changes_a_number() {
+    let mut e = engine_with(DATABASE, EngineConfig::default());
+    e.cfg.costs.typo_fix = true;
+    e.set_preedit_chars(8);
+    type_str(&mut e, &"y ".repeat(5));
+    type_str(&mut e, "y xul4cj4y ");
+    assert!(e.composition(CTX).ends_with("資料庫資"));
+    named(&mut e, NamedKey::Escape);
+    let mut e = engine_with(
+        "五\tㄨˇ\t10\n十\tㄕˊ\t10\n趴\tㄆㄚ\t10\n八\tㄅㄚ\t10\n五十八\tㄨˇ ㄕˊ ㄅㄚ\t1000\n",
+        EngineConfig::default(),
+    );
+    e.cfg.costs.typo_fix = true;
+    type_str(&mut e, "j3g6q8 ");
+    assert_eq!(e.composition(CTX), "五十趴");
+}

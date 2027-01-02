@@ -105,6 +105,7 @@ const USAGE: &str = "\
   IME_RERANK_MIN_GAP  覆寫略過模型重排所需的綜合解碼分差（預設 5，0 = 每次評分）
   IME_CALIBRATION     --llm 使用的離線機率校準（逗號分隔的機率門檻、截距、ΔLM、Δcost、模型分差）
   IME_GHOST_MIN_PROB  覆寫幽靈文字的機率門檻
+  IME_TYPO_FIX        設為 1 啟用注音鄰鍵容錯（預設關閉）
   IME_PREEDIT_CHARS   覆寫預選最多保留的字數（超過就送出最前面的詞；0 = 不滑動）";
 
 const GHOST_USAGE: &str = "用法：ime-cli ghost-replay [--no-phrases] [--no-model] [--complete 信心門檻 [--complete-first]] [--first N] [--out 檔案]";
@@ -167,6 +168,7 @@ impl Ime {
         let en = EnglishLexicon::from_list(&load("IME_ENGLISH", SAMPLE_EN)?)
             .map_err(|e| format!("英文字表格式錯誤：{e}"))?;
         let mut cfg = EngineConfig::default();
+        cfg.costs.typo_fix = std::env::var("IME_TYPO_FIX").as_deref() == Ok("1");
         if let Some(n) = std::env::var("IME_PREEDIT_CHARS")
             .ok()
             .and_then(|v| v.parse::<usize>().ok())

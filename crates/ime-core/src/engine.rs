@@ -28,6 +28,7 @@ mod composition;
 mod prediction;
 mod slide;
 mod state;
+mod typo;
 mod window;
 
 pub use prediction::{EdgeBatchRanker, EdgeRanker, EdgeSelector, LlmPreparation, PreparedLlm};
@@ -280,6 +281,7 @@ impl Engine {
         self.tick += 1;
         for s in self.ctxs.values_mut() {
             s.segment_cache.clear();
+            s.repair = None;
             s.recent = Arc::default();
             s.decoder.invalidate();
             s.withdraw_prediction(self.tick);
@@ -647,6 +649,13 @@ impl Engine {
                         to,
                         record,
                     });
+                } else if s.at_end()
+                    && let Some(r) = s.repair.as_ref().filter(|r| r.word.end == s.cursor)
+                {
+                    let word = r.word.clone();
+                    s.clear_overlapping(&word, true);
+                    s.repair = None;
+                    s.suppress_repair = true;
                 } else if s.cursor > 0 {
                     let r = s.deletion(s.cursor, true);
                     s.remove_keys(r);
@@ -755,7 +764,11 @@ impl Engine {
             return self.commit(ctx, None);
         }
         let mut acts = self.commit_leading(ctx, n);
-        acts.extend(self.changed(ctx));
+        // Sliding only shifts the retained suffix. Keep its review until
+        // the pending syllable finishes, just as for an ordinary append.
+        let s = self.ctxs.get_mut(&ctx).unwrap();
+        Self::recompute(s, &*self.keymap, &*self.lex, &self.en, &self.cfg.costs);
+        acts.extend(self.refresh(ctx, false));
         acts
     }
 
@@ -764,6 +777,7 @@ impl Engine {
         let Some(i) = s.seg_before_cursor(|g| !g.text.trim().is_empty()) else {
             return vec![];
         };
+        s.repair = None;
         let target = &s.segments[i];
         let is_punct = s.raw[target.raw.clone()]
             .iter()
@@ -1053,6 +1067,16 @@ impl Engine {
             .rev()
             .find_map(|g| s.seg_text(g).chars().next_back());
         let cut = s.segments[n - 1].raw.end;
+        s.repair = s.repair.take().and_then(|r| r.shift(cut));
+        s.reviewed_end = s.reviewed_end.filter(|&end| end > cut).map(|end| end - cut);
+        s.spans.retain_mut(|span| {
+            if span.start < cut {
+                return false;
+            }
+            span.start -= cut;
+            span.end -= cut;
+            true
+        });
         s.raw.drain(..cut);
         s.cursor = s.cursor.saturating_sub(cut);
         s.overrides = s
@@ -1081,6 +1105,8 @@ impl Engine {
     }
 
     fn clear(s: &mut CtxState) {
+        s.repair = None;
+        s.suppress_repair = false;
         s.raw.clear();
         s.segment_cache.clear();
         s.cursor = 0;

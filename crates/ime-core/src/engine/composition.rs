@@ -176,7 +176,7 @@ impl Engine {
             || prefix.is_empty()
             || !Self::unfinished_tail(s, km, tail)
             || !s.spans.starts_with(prefix)
-            || s.spans.last().is_none_or(|old| old.end + 1 != tail.end)
+            || (s.spans != spans && s.spans.last().is_none_or(|old| old.end + 1 != tail.end))
         {
             return Vec::new();
         }
@@ -205,9 +205,14 @@ impl Engine {
             fix_typos: s.auto_correct,
             ..costs.clone()
         };
-        let spans =
+        let mut spans =
             s.segment_cache
                 .segment(&s.raw, km, lex, en, costs, s.picks.iter().map(|p| &p.span));
+        if costs.typo_fix {
+            Self::repair_valid_syllable(s, &mut spans, km, lex);
+        } else {
+            s.repair = None;
+        }
         // Grammar can look past intervening words. The bigram scorer keeps
         // its own shorter limit in bigram_after.
         let text = s.context.text();
