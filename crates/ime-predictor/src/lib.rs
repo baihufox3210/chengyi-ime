@@ -1260,9 +1260,12 @@ impl Predictor {
         // the same batch so their common normalization cancels.
         let contrast =
             at == 0 && !reset && left.chars().nth(1).is_some() && job.right_context.is_empty();
-        let gain = if !contrast && right.chars().count() == 1 {
-            // With only one following character, retain the full left prefix
-            // as conditioning context instead of scoring it as generated text.
+        let insertion = at == 0 && !job.right_context.is_empty();
+        let gain = if insertion || (!contrast && right.chars().count() == 1) {
+            // At the insertion boundary the editor's left text is fixed.
+            // Condition on it as for a one-character suffix. Generating
+            // it again lets token merges with the first edited character
+            // change the score of text the user has already committed.
             let texts = [a, b].map(|c| format!("{c}{right}"));
             let scores = LocalBatch::score(
                 &mut self.clause_scores,

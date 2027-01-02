@@ -1333,6 +1333,9 @@ fn local_scores_follow_the_clause_across_cursor_and_refinement() {
     j.costs.swap(0, 1);
     assert_eq!(p.local_choice(&j, 1, true, &|| false), Some(false));
 
+    // The same phrase straddles the cursor. The committed lead belongs
+    // to the context, and only the editable part and suffix are scored.
+    let mut p = fake(&[("定位問題", 5.0)], None);
     let mut j = job(&["訂位", "定位"]);
     j.context = "先".into();
     j.right_context = "問題".into();
@@ -1340,6 +1343,12 @@ fn local_scores_follow_the_clause_across_cursor_and_refinement() {
     assert_eq!(p.local_choice(&j, 1, false, &|| false), Some(true));
     assert_eq!(p.local_choice(&j, 1, false, &|| true), None);
     assert_eq!(j.candidates, ["訂位", "定位"]);
+    let batch = p.clause_scores.as_ref().unwrap();
+    assert_eq!(batch.context, "。先");
+    assert_eq!(batch.texts, ["訂位問題", "定位問題"]);
+    j.candidates.swap(0, 1);
+    j.costs.swap(0, 1);
+    assert_eq!(p.local_choice(&j, 1, true, &|| false), Some(false));
 }
 
 #[test]
