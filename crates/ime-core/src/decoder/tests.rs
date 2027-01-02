@@ -1363,3 +1363,27 @@ fn open_word_requires_both_a_crossing_and_a_likely_continuation() {
         ["道明"]
     );
 }
+
+#[test]
+fn a_pair_inside_a_long_word_does_not_break_the_word_apart() {
+    let lex = lex("資料夾\tㄗ ㄌㄧㄠˋ ㄐㄧㄚˊ\t20\n資料\tㄗ ㄌㄧㄠˋ\t40\n夾\tㄐㄧㄚˊ\t5\n是\tㄕˋ\t50\n式\tㄕˋ\t20\n")
+        .with_bigrams(
+            [("資料", "夾", 2.0), ("夾", "式", 2.0)]
+                .map(|(a, b, w)| ((a.to_string(), b.to_string()), w))
+                .into(),
+        );
+    let spans = zh_run(&["ㄗˉ", "ㄌㄧㄠˋ", "ㄐㄧㄚˊ", "ㄕˋ"]);
+    assert_eq!(texts(&decode(&spans, &lex)), ["資料夾", "是"]);
+}
+
+#[test]
+fn a_verb_before_its_object_may_split_a_listed_phrase() {
+    let lex = lex("加一點\tㄐㄧㄚ ㄧ ㄉㄧㄢˇ\t5\n加\tㄐㄧㄚ\t30\n一點\tㄧ ㄉㄧㄢˇ\t40\n糖\tㄊㄤˊ\t5\n堂\tㄊㄤˊ\t6\n")
+        .with_bigrams(
+            [("一點", "糖", 1.0)]
+                .map(|(a, b, w)| ((a.to_string(), b.to_string()), w))
+                .into(),
+        );
+    let spans = zh_run(&["ㄐㄧㄚˉ", "ㄧˉ", "ㄉㄧㄢˇ", "ㄊㄤˊ"]);
+    assert_eq!(texts(&decode(&spans, &lex)), ["加", "一點", "糖"]);
+}

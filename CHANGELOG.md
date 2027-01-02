@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+## 1.16.9 — 2027-01-02
+
+- Keep a long dictionary word from losing its last character to a neighbouring word, so 資料夾是的 is no longer written as 資料夾式的.
+
 ## 1.16.8 — 2027-01-02
 
 - Reduce more corrections that change back while typing, such as in 只適用這種方法. Text already before the cursor is no longer rescored, so inserting 在改的同時 no longer jumps to 再改 on the way.

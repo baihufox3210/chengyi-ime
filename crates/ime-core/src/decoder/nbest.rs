@@ -150,7 +150,7 @@ impl Lattice {
                 let p = &self.nodes[pos][i];
                 let (_, end, idx) = arena[arena[ptr].0];
                 let next = self.text(end, &self.nodes[end][idx]);
-                let g = g + p.cap.unwrap_or(0.0) - self.link(lex, before, pos, p, next);
+                let g = g + p.cap.unwrap_or(0.0) - self.link(lex, syls, before, pos, p, next);
                 heap.push(Ranked {
                     cost: p.best + g,
                     count: p.count + depth,
@@ -209,7 +209,7 @@ impl Lattice {
                 let bonus = match () {
                     _ if node.locked => 0.0,
                     _ if lazy => p.cap.unwrap_or(0.0),
-                    _ => self.link(lex, before, node.from, p, text),
+                    _ => self.link(lex, syls, before, node.from, p, text),
                 };
                 let g2 = g + node.cost - bonus + p.out;
                 arena.push((ptr, node.from, j));
