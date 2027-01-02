@@ -10,14 +10,19 @@ const MAX_GAIN: f32 = 14.0;
 
 // The lattice filters entries by tentative picks. Cache the unconstrained
 // dictionary winner separately so refinement sees the same competitor.
-pub(super) type Pairs = rustc_hash::FxHashMap<[Syllable; 2], Option<String>>;
+#[derive(Debug, Default)]
+pub(super) struct Pairs {
+    words: rustc_hash::FxHashMap<[Syllable; 2], Option<String>>,
+    evidence: Evidence,
+}
 
 pub(super) fn infer(run: &Run<'_>, words: &[Segment], pairs: &mut Pairs) -> Vec<Agreement> {
     if !run.right.is_empty() {
         return Vec::new();
     }
-    if pairs.len() > 1024 {
-        pairs.clear();
+    if pairs.words.len() + pairs.evidence.readings.len() + pairs.evidence.continuations.len() > 1024
+    {
+        *pairs = Pairs::default();
     }
     let mut found = Vec::new();
     let mut prev = run.lead;
@@ -30,6 +35,7 @@ pub(super) fn infer(run: &Run<'_>, words: &[Segment], pairs: &mut Pairs) -> Vec<
                     &word.syllables,
                     &word.text,
                     word.raw.clone(),
+                    &mut pairs.evidence,
                 ));
             }
             if let Some(next) = words.get(i + 1)
@@ -64,6 +70,7 @@ fn across_boundary(
     let i = mid.checked_sub(1)?;
     let pair: &[Syllable; 2] = run.syls.get(i..=mid)?.try_into().ok()?;
     let text = pairs
+        .words
         .entry(*pair)
         .or_insert_with(|| {
             let best = run.lex.candidates(pair).into_iter().next()?;
@@ -86,7 +93,7 @@ fn across_boundary(
     let b = next.text.chars().next()?;
     let left = if pos == 0 { prev } else { &word.text[..pos] };
     let raw = run.items[i].1..run.items[mid].2;
-    let evidence = compare(run, left, pair, text, raw)?;
+    let evidence = compare(run, left, pair, text, raw, &mut pairs.evidence)?;
     let head = evidence.picks[0].text.starts_with(a);
     if !overlap {
         // Preserve either alignment without rewriting unrelated singletons.
@@ -98,25 +105,90 @@ fn across_boundary(
     (head || text.starts_with(a)).then_some(evidence)
 }
 
-// Compare costs within the same syllable so dictionary normalization
-// cancels out. Missing entries give no evidence either way.
-fn reading<'a>(
-    lex: &'a dyn Lexicon,
-    typed: &[Syllable],
-    original: char,
-) -> Option<(LookupEntry<'a>, f32)> {
-    let entries = lex.candidates(typed);
-    let best = entries.first()?;
-    let ch = best.text.chars().next()?;
-    if best.text.len() != ch.len_utf8() || !is_han(ch) || !lex.reads_as_typed(&best.text, typed) {
+#[derive(Debug, Default)]
+struct Evidence {
+    readings: rustc_hash::FxHashMap<(Syllable, Option<char>), Option<Reading>>,
+    continuations: Continuations,
+}
+
+#[derive(Debug, Clone, Copy)]
+struct Reading {
+    ch: char,
+    cost: f32,
+    gap: f32,
+}
+
+type Continuations = rustc_hash::FxHashMap<([Syllable; 3], char), Option<(char, f32)>>;
+
+impl Reading {
+    fn link(self, lex: &dyn Lexicon, next: Reading) -> f32 {
+        let mut buf = [0; 4];
+        let left = self.ch.encode_utf8(&mut buf);
+        lex.bigram(left, next.ch.encode_utf8(&mut [0; 4])) - lex.backoff(left)
+    }
+}
+
+impl Evidence {
+    // Compare costs within one syllable so dictionary normalization cancels
+    // out. Cache misses as well as hits across repeated model reviews.
+    fn reading(
+        &mut self,
+        lex: &dyn Lexicon,
+        syllable: Syllable,
+        original: Option<char>,
+    ) -> Option<Reading> {
+        *self
+            .readings
+            .entry((syllable, original))
+            .or_insert_with(|| {
+                let typed = &[syllable];
+                let entries = lex.candidates(typed);
+                let best = entries.first()?;
+                let ch = best.text.chars().next()?;
+                if best.text.len() != ch.len_utf8()
+                    || !is_han(ch)
+                    || !lex.reads_as_typed(&best.text, typed)
+                {
+                    return None;
+                }
+                let gap = match original {
+                    Some(c) => {
+                        entries
+                            .iter()
+                            .find(|e| e.text.len() == c.len_utf8() && e.text.starts_with(c))?
+                            .cost
+                            - best.cost
+                    }
+                    None => 0.0,
+                };
+                Some(Reading {
+                    ch,
+                    cost: best.cost,
+                    gap,
+                })
+            })
+    }
+}
+
+// At the open edge ABC, BC can hide a word ending at B and another
+// starting at C. Require an exact AB entry and a likely continuation of C
+// conditioned on B. Never insert the untyped part of the completion.
+fn continuation(lex: &dyn Lexicon, typed: &[Syllable; 3], head: &str) -> Option<(char, f32)> {
+    let crossing = &typed[..2];
+    if !lex.candidates(crossing).iter().any(|e| {
+        e.text.ends_with(head)
+            && e.text.chars().count() == 2
+            && lex.reads_as_typed(&e.text, crossing)
+    }) {
         return None;
     }
-    let gap = entries
-        .iter()
-        .find(|e| e.text.len() == original.len_utf8() && e.text.starts_with(original))?
-        .cost
-        - best.cost;
-    Some((entries.into_iter().next()?, gap))
+    let last = &typed[2..];
+    let best = lex.completions(last, head, 1).into_iter().next()?;
+    let ch = best.text.chars().next()?;
+    if best.conf < 0.1 || !is_han(ch) || !lex.reads_as_typed(&ch.to_string(), last) {
+        return None;
+    }
+    Some((ch, lex.bigram(head, &best.text) - lex.backoff(head)))
 }
 
 fn compare(
@@ -125,6 +197,7 @@ fn compare(
     pair: &[Syllable],
     text: &str,
     raw: Range<usize>,
+    cache: &mut Evidence,
 ) -> Option<Agreement> {
     let lex = run.lex;
     let mut chars = text.chars();
@@ -132,37 +205,61 @@ fn compare(
     if chars.next().is_some() || !is_han(a) || !is_han(b) || lex.is_user_word(text, pair) {
         return None;
     }
-    // A pronunciation mismatch persists across word boundaries. With
-    // a matching reading only consider the isolated start of a phrase.
     let secondary = lex.primary_reading(b).is_some_and(|s| s != pair[1]);
-
-    if !secondary && !prev.is_empty() {
-        return None;
-    }
     let i = run.items.partition_point(|item| item.1 < raw.start);
-    if !secondary && run.items.len() > i + 3 {
+    let remaining = run.items.len().checked_sub(i + 2)?;
+    let opening = prev.is_empty() && remaining <= 2;
+    let edge = i > 0 && remaining == 0;
+    if !secondary && !opening && !edge {
         return None;
     }
-    let (head, gap) = reading(lex, &pair[..1], a)?;
-    if head.text.starts_with(a) {
+    let head = cache.reading(lex, pair[0], Some(a))?;
+    let gap = head.gap;
+    if head.ch == a {
         return None;
     }
-    let (tail, tail_gap) = reading(lex, &pair[1..], b)?;
-    let link = lex.bigram(&head.text, &tail.text) - lex.backoff(&head.text);
-    let support = bigram_after(lex, prev, text) - bigram_after(lex, prev, &head.text);
-    // Without corpus support, the independent readings may form nonsense.
-    if link <= 0.0 {
-        return None;
-    }
+    let mut tail = cache.reading(lex, pair[1], Some(b))?;
+    // A completion may change the second character, so only use its
+    // standalone margin when contrasting a secondary pronunciation.
+    let tail_gap = if secondary { tail.gap } else { 0.0 };
+    let mut buf = [0; 4];
+    let head_text: &str = head.ch.encode_utf8(&mut buf);
+    let mut link = head.link(lex, tail);
+    let support = bigram_after(lex, prev, text) - bigram_after(lex, prev, head_text);
     if head.cost + tail.cost > 2.0 * MAX_MEAN_COST {
         return None;
     }
     if secondary {
-        if tail_gap < RARE_READING_GAP {
+        if tail_gap < RARE_READING_GAP || link <= 0.0 {
             return None;
         }
-    } else if !tail.text.starts_with(b) || gap < 1.0 {
-        return None;
+    } else if edge {
+        if gap < 1.5 || link > 0.0 || support >= 0.0 {
+            return None;
+        }
+        let typed = run.syls[i - 1..].try_into().ok()?;
+        let key = (typed, head.ch);
+        let (ch, gain) = (*cache
+            .continuations
+            .entry(key)
+            .or_insert_with(|| continuation(lex, &typed, head_text)))?;
+        if gain <= link {
+            return None;
+        }
+        tail.ch = ch;
+        link = gain - link;
+    } else {
+        if gap < 1.0 || tail.ch != b || link <= 0.0 {
+            return None;
+        }
+        // A second pair can extend the opening only with positive
+        // association across the boundary between the two pairs.
+        if remaining == 2 {
+            let next = cache.reading(lex, run.syls[i + 2], None)?;
+            if tail.link(lex, next) <= 0.0 {
+                return None;
+            }
+        }
     }
     // Contrast both unigram margins and the change in association with
     // the left context. The lattice still charges for the extra token.
@@ -180,11 +277,11 @@ fn compare(
         picks: vec![
             Lock {
                 raw: start..mid,
-                text: head.text.into_owned(),
+                text: head.ch.to_string(),
             },
             Lock {
                 raw: mid..end,
-                text: tail.text.into_owned(),
+                text: tail.ch.to_string(),
             },
         ],
         words: vec![raw],

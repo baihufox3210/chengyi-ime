@@ -52,6 +52,17 @@ class Baseline(unittest.TestCase):
         with self.assertRaises(ValueError):
             changes(report("a", 1), report("b", 2))
 
+    def test_multiple_returns_in_one_case_and_old_report(self):
+        fast = {1: row("甲乙")}
+        slow = {1: dict(row("甲乙"), screens=["甲乙", "丙乙", "甲丁", "甲2", "甲乙"])}
+        counts, _ = compare(dict(decoder=fast, fast=fast, slow=slow))
+        self.assertEqual((counts["oscillating"], counts["returns"]), (1, 2))
+        old = dict(sha256="a", counts={"oscillating": 1}, results={"slow": slow})
+        new = dict(sha256="a", counts={"oscillating": 1, "returns": 1})
+        def report(entry):
+            return dict(data={}, sets={"case": entry}, total=entry["counts"])
+        self.assertEqual(changes(report(old), report(new))["returns"], -1)
+
     def test_oscillation_ignores_raw_keys_and_one_way_edits(self):
         self.assertTrue(oscillates(["指", "只", "指導"]))
         self.assertFalse(oscillates(["指", "指2", "指2l", "只到"]))

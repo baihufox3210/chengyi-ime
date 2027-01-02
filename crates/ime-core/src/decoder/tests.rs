@@ -1333,3 +1333,33 @@ fn same_dictionary_spelling_gets_evidence_even_on_separate_edges() {
     assert_eq!(texts(&decode_with(&spans, &lex, &cfg)), ["止", "住", "一"]);
     assert_eq!(texts(&decode(&spans, &lex)), ["只", "住", "一"]);
 }
+
+#[test]
+fn open_word_requires_both_a_crossing_and_a_likely_continuation() {
+    let entries = "住\tㄓㄨˋ\t10000\n到\tㄉㄠˋ\t10000\n道\tㄉㄠˋ\t1000\n\
+                   明\tㄇㄧㄥˊ\t9000\n名\tㄇㄧㄥˊ\t10000\n道明\tㄉㄠˋ ㄇㄧㄥˊ\t3000\n\
+                   甲\tㄐㄧㄚˇ\t1000000\n";
+    let crossing = "住到\tㄓㄨˋ ㄉㄠˋ\t1\n";
+    let continuation = "明年\tㄇㄧㄥˊ ㄋㄧㄢˊ\t20000\n";
+    let build = |extra: &str| {
+        lex(&format!("{entries}{extra}")).with_bigrams(HashMap::from([
+            (("住".into(), "到".into()), 1.0),
+            (("到".into(), "明年".into()), 2.0),
+        ]))
+    };
+    let spans = zh_run(&["ㄓㄨˋ", "ㄉㄠˋ", "ㄇㄧㄥˊ"]);
+    for partial in [crossing, continuation] {
+        assert_eq!(texts(&decode(&spans, &build(partial))), ["住", "道明"]);
+    }
+    let lex = build(&format!("{crossing}{continuation}"));
+    let mut decoder = Decoder::default();
+    for _ in 0..2 {
+        let result = decoder.decode(&spans, &lex, &[]);
+        assert_eq!(texts(&result), ["住", "到", "明"]);
+        assert_covers(&result, spans.len());
+    }
+    assert_eq!(
+        texts(&decode(&zh_run(&["ㄉㄠˋ", "ㄇㄧㄥˊ"]), &lex)),
+        ["道明"]
+    );
+}

@@ -18,8 +18,9 @@ TEXTS = {"eval/lm/heldout.txt": 1, "eval/bench/corpora/commonvoice.txt": 5}
 MIXED = ("2", "5", "tone", "random")
 
 
-def oscillates(screens):
-    """A Han character returns after a different Han character at the same offset."""
+def count_returns(screens):
+    """Count each return to a previously displayed Han character at its offset."""
+    returns = 0
     seen = {}
     last = {}
     for screen in screens:
@@ -28,10 +29,14 @@ def oscillates(screens):
                 continue
             history = seen.setdefault(i, set())
             if char in history and last[i] != char:
-                return True
+                returns += 1
             history.add(char)
             last[i] = char
-    return False
+    return returns
+
+
+def oscillates(screens):
+    return count_returns(screens) > 0
 
 
 def parse(log, expected):
@@ -66,7 +71,9 @@ def compare(results):
     if differences:
         counts["differ"] = len(set().union(*differences.values()))
     if "slow" in results:
-        counts["oscillating"] = sum(oscillates(r["screens"]) for r in results["slow"].values())
+        returns = [count_returns(r["screens"]) for r in results["slow"].values()]
+        counts["oscillating"] = sum(n > 0 for n in returns)
+        counts["returns"] = sum(returns)
     return counts, differences
 
 
@@ -111,11 +118,22 @@ def changes(before, after):
     """Compare only identical inputs, data and schedules."""
     if before["data"] != after["data"] or before["sets"].keys() != after["sets"].keys():
         raise ValueError("詞庫、模型或題庫清單不同")
+    totals = before["total"].copy()
     for name, new in after["sets"].items():
         old = before["sets"][name]
-        if old["sha256"] != new["sha256"] or old["counts"].keys() != new["counts"].keys():
+        keys = set(old["counts"])
+        # Older reports contain the screens needed to recover this metric.
+        if "returns" in new["counts"] and "returns" not in keys and "oscillating" in keys:
+            rows = old.get("results", {}).get("slow")
+            if rows is None:
+                raise ValueError(f"{name} 缺少逐鍵畫面")
+            totals["returns"] = totals.get("returns", 0) + sum(
+                count_returns(r["screens"]) for r in rows.values()
+            )
+            keys.add("returns")
+        if old["sha256"] != new["sha256"] or keys != new["counts"].keys():
             raise ValueError(f"{name} 按鍵、題目或排程不同")
-    return {k: v - before["total"][k] for k, v in after["total"].items()}
+    return {k: v - totals[k] for k, v in after["total"].items()}
 
 
 def main():
