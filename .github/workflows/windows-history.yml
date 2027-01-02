@@ -32,6 +32,8 @@ jobs:
             digest: 772bee5880bceb94adfadebe3af6d7215466e790d00cd5092d4d9b31fae74ba2
           - from: v2.0.0-rc.2
             digest: 93a0d2f970f3b57544cde7ffff97ee466f10bfef66d38f184450555e4cb3f2b5
+          - from: v2.0.0-rc.3
+            digest: fd9a2ff5b762f00e356db622af3f54df3fe2fdfd6eefb0a0f851fbf41494ff69
     steps:
       - uses: actions/checkout@v5
         with:
@@ -44,7 +46,7 @@ jobs:
           name: windows-x64
           path: candidate
       - name: Upgrade with the previous TSF loaded and verify profile retention
-        if: inputs.candidate || matrix.source.from != 'v2.0.0-rc.2'
+        if: inputs.candidate || matrix.source.from != 'v2.0.0-rc.3'
         shell: pwsh
         env:
           USE_ARTIFACT: ${{ inputs.candidate || false }}
@@ -60,9 +62,9 @@ jobs:
           if ($env:USE_ARTIFACT -eq 'true') {
             $version = $env:GITHUB_REF_NAME.Substring(1)
           } else {
-            $version = '2.0.0-rc.2'
+            $version = '2.0.0-rc.3'
             gh release download "v$version" --repo $env:GITHUB_REPOSITORY -p $exe -D candidate
-            if ($LASTEXITCODE -ne 0 -or (Get-FileHash "candidate/$exe").Hash -ne '93a0d2f970f3b57544cde7ffff97ee466f10bfef66d38f184450555e4cb3f2b5') {
+            if ($LASTEXITCODE -ne 0 -or (Get-FileHash "candidate/$exe").Hash -ne 'fd9a2ff5b762f00e356db622af3f54df3fe2fdfd6eefb0a0f851fbf41494ff69') {
               throw 'RC installer verification failed.'
             }
           }

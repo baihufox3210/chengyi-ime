@@ -4,7 +4,7 @@ use crate::lexicon::is_han;
 
 impl Grammar {
     // A gap must not extract a cue from a compound such as 先生 or 先前.
-    fn inside_compound(&self, text: &str, start: usize, end: usize) -> bool {
+    pub(crate) fn joins(&self, text: &str, start: usize, end: usize) -> bool {
         let joined = |s: &str| {
             self.ids
                 .get(s)
@@ -42,7 +42,7 @@ impl Grammar {
             };
             if chars.take(self.longest).any(|(i, _)| {
                 self.ids_of(&text[i..end]).any(|(id, _)| set.contains(&id))
-                    && (gap == 0 || !self.inside_compound(text, i, end))
+                    && (gap == 0 || !self.joins(text, i, end))
             }) {
                 return true;
             }
@@ -79,7 +79,7 @@ impl Grammar {
                 let end = start + i + c.len_utf8();
                 self.ids_of(&text[start..end])
                     .any(|(id, _)| first.contains(&id))
-                    && (!check_compound || !self.inside_compound(text, start, end))
+                    && (!check_compound || !self.joins(text, start, end))
                     && self.prefix(text, end, rest, false)
             })
     }

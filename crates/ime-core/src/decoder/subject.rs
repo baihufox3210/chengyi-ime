@@ -23,6 +23,18 @@ const MIN_MARGIN: f32 = 1.5;
 const SCALE: f32 = 2.0;
 const MAX_WEIGHT: f32 = 10.0;
 
+pub(super) fn is_marker(word: &str) -> bool {
+    MARKERS.contains(&word)
+}
+
+// The text after any markers.
+pub(super) fn predicate(mut text: &str) -> &str {
+    while let Some(rest) = MARKERS.iter().find_map(|m| text.strip_prefix(m)) {
+        text = rest;
+    }
+    text
+}
+
 // The text before the markers, when at least one marker was crossed.
 fn governor(mut text: &str) -> Option<&str> {
     let whole = text.len();
@@ -71,7 +83,21 @@ pub(super) fn infer(run: &Run<'_>, words: &[Segment]) -> Vec<Agreement> {
             .iter()
             .find(|m| count == 2 && m.chars().count() == 1 && g.text.starts_with(**m))
             .map_or(0, |m| m.len());
-        let Some(subject) = governor(&before[..start + inside]) else {
+        // The decoder may have taken the marker for a homophone (止 for 只).
+        let marker = i
+            .checked_sub(1)
+            .map(|p| &words[p])
+            .filter(|p| inside == 0 && p.syllables.len() == 1 && !p.locked && !p.pending)
+            .filter(|p| !is_marker(&p.text))
+            .and_then(|p| {
+                let m = MARKERS
+                    .iter()
+                    .find(|m| m.chars().count() == 1 && lex.reads_as_typed(m, &p.syllables))?;
+                Some((p, *m))
+            });
+        let repaired = marker.map(|(p, m)| format!("{}{m}", &before[..start - p.text.len()]));
+        let lead = repaired.as_deref().unwrap_or(&before[..start + inside]);
+        let Some(subject) = governor(lead) else {
             continue;
         };
         let subjects = subjects(lex, subject);
@@ -86,6 +112,14 @@ pub(super) fn infer(run: &Run<'_>, words: &[Segment]) -> Vec<Agreement> {
                 None => return 0.0,
             };
             score - lex.backoff(word)
+        };
+        // Compounds are named by their last character (末班車). Too common
+        // to decide alone, so it only counts with support on both sides.
+        let head = subject.chars().next_back().map(String::from);
+        let head = head.map(|h| (lex.backoff(&h), h));
+        let headed = |word: &str| {
+            head.as_ref()
+                .map_or(f32::NEG_INFINITY, |(b, h)| lex.bigram(h, word) - b)
         };
         let links = |word: &str| {
             let subject = subjects
@@ -112,11 +146,17 @@ pub(super) fn infer(run: &Run<'_>, words: &[Segment]) -> Vec<Agreement> {
             {
                 continue;
             }
-            let (subject, after) = links(&e.text);
+            let (mut subject, after) = links(&e.text);
+            if after >= SHARED && headed(&e.text) >= DECISIVE {
+                subject = subject.max(headed(&e.text));
+            }
             let shared = subject >= SHARED && after >= SHARED;
             let alone = if shared_only { DECISIVE } else { CLEAR };
+            if marker.is_some() && !shared {
+                continue;
+            }
             // Keep a word that already fits what follows better (記住).
-            if b >= SHARED && after < b {
+            if !shared && b >= SHARED && after < b {
                 continue;
             }
             if !shared && (subject < alone || (!shared_only && after < 0.0)) {
@@ -134,16 +174,28 @@ pub(super) fn infer(run: &Run<'_>, words: &[Segment]) -> Vec<Agreement> {
         if margin < MIN_MARGIN {
             continue;
         }
+        let mut picks: Vec<_> = text
+            .chars()
+            .zip(&run.items[at + skipped..])
+            .map(|(c, item)| Lock {
+                raw: item.1..item.2,
+                text: c.to_string(),
+            })
+            .collect();
+        let mut covered = vec![g.raw.clone()];
+        if let Some((p, m)) = marker {
+            picks.insert(
+                0,
+                Lock {
+                    raw: p.raw.clone(),
+                    text: m.to_owned(),
+                },
+            );
+            covered.push(p.raw.clone());
+        }
         out.push(Agreement {
-            picks: text
-                .chars()
-                .zip(&run.items[at + skipped..])
-                .map(|(c, item)| Lock {
-                    raw: item.1..item.2,
-                    text: c.to_string(),
-                })
-                .collect(),
-            words: vec![g.raw.clone()],
+            picks,
+            words: covered,
             weight: (margin * SCALE).min(MAX_WEIGHT),
         });
     }
