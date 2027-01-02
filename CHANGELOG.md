@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+## 1.16.8 — 2027-01-02
+
+- Reduce more corrections that change back while typing, such as in 只適用這種方法. Text already before the cursor is no longer rescored, so inserting 在改的同時 no longer jumps to 再改 on the way.
+
 ## 1.16.7 — 2027-01-02
 
 - Use the host CPU features by default for local x86-64 Linux GNU builds. Local Arch packages now include both daemons, just like release packages. Check the full x86-64-v3 feature set before switching to the faster daemon.
