@@ -52,6 +52,7 @@ impl Revision {
         actions.extend(super::frontier::infer(run, &words, &mut self.pairs));
         actions.extend(super::action::infer(run, &words));
         actions.extend(super::complement::infer(run, &words));
+        actions.extend(super::subject::infer(run, &words));
         let compounds = super::compound::infer(run, &words);
         let mut found = Vec::new();
         let mut unmet = Vec::new();

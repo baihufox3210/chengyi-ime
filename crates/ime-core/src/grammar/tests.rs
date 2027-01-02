@@ -668,3 +668,22 @@ fn segmented_action_uses_preceding_subject_or_negation() {
         );
     }
 }
+
+#[test]
+fn end_of_text_rules_need_the_text_to_end() {
+    let lex = MemLexicon::from_tsv("再\tㄗㄞˋ\t1000\n在\tㄗㄞˋ\t900\n").unwrap();
+    let items = [(syllable("ㄗㄞˋ"), 0, 1)];
+    let grammar = Grammar::parse("8 在 $").unwrap();
+    for (right, matches) in [("", true), ("，到火車站", true), ("到火車站", false)] {
+        let mut reading = grammar.read(
+            &items,
+            &[items[0].0],
+            &lex,
+            ("公車只", right),
+            false,
+            &mut WordCache::default(),
+        );
+        let found = reading.agreements(&[(0..1, '再')], &[]);
+        assert_eq!(!found.is_empty(), matches, "{right}");
+    }
+}

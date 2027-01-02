@@ -10,6 +10,7 @@ mod discourse;
 mod frontier;
 pub(crate) use compound::{Join, compound_join};
 mod revision;
+mod subject;
 
 use crate::grammar::Agreement;
 use crate::lexicon::{

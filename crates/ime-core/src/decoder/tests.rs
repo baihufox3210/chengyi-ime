@@ -1387,3 +1387,33 @@ fn a_verb_before_its_object_may_split_a_listed_phrase() {
     let spans = zh_run(&["ㄐㄧㄚˉ", "ㄧˉ", "ㄉㄧㄢˇ", "ㄊㄤˊ"]);
     assert_eq!(texts(&decode(&spans, &lex)), ["加", "一點", "糖"]);
 }
+
+#[test]
+fn subject_links_reach_across_adverbs() {
+    let base = lex(
+        "在\tㄗㄞˋ\t9000\n載\tㄗㄞˋ\t900\n想\tㄒㄧㄤˇ\t900\n響\tㄒㄧㄤˇ\t100\n電話\tㄉㄧㄢˋ ㄏㄨㄚˋ\t900\n記\tㄐㄧˋ\t900\n季\tㄐㄧˋ\t300\n",
+    );
+    let lex = base
+        .with_corpus_bigrams_tsv(
+            "電話\t\t1\n電話\t響\t4\n爸爸\t\t1\n爸爸\t想\t2\n公車\t\t1\n公車\t載\t3\n公車\t在\t1\n在\t\t1.4\n載\t\t1.6\n載\t到\t3\n小朋友\t\t1\n小朋友\t季\t4\n記\t\t1\n記\t住\t5\n季\t\t1\n季\t住\t1.2\n",
+        )
+        .unwrap();
+    let mut d = Decoder::new(DecodeConfig::default());
+    for (lead, reading, right, expected) in [
+        ("電話一直在", "ㄒㄧㄤˇ", "", "響"),
+        ("爸爸一直在", "ㄒㄧㄤˇ", "", "想"),
+        // Punctuation separates the clauses.
+        ("電話。一直在", "ㄒㄧㄤˇ", "", "想"),
+        ("公車只", "ㄗㄞˋ", "到火車站", "載"),
+        ("公車只", "ㄗㄞˋ", "，到火車站", "在"),
+        ("小朋友都", "ㄐㄧˋ", "住了", "記"),
+    ] {
+        d.set_lead(lead);
+        let shown: String = d
+            .decode_without_alternatives(&zh_run(&[reading]), &lex, Constraints::words(&[]), right)
+            .into_iter()
+            .map(|g| g.text)
+            .collect();
+        assert_eq!(shown, expected, "{lead}[]{right}");
+    }
+}

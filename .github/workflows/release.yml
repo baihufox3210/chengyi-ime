@@ -257,6 +257,8 @@ jobs:
             digest: 9a02ffe8d0c85ddd9523d911673da4e1e486e599fafcdc6be5e0f0bae1acc4aa
           - from: v2.0.0-alpha.3
             digest: 3ac718592f7ff2d337076b8767fd5eac9adb6d2ba95b8a3d60c9971cefbc8b95
+          - from: v2.0.0-rc.1
+            digest: 772bee5880bceb94adfadebe3af6d7215466e790d00cd5092d4d9b31fae74ba2
     steps:
       - uses: actions/checkout@v5
         with:
