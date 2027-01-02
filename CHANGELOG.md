@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+## 1.16.11 — 2027-01-02
+
+- Write 然後我在看書 instead of 然後我再看書, and choose 在 for 我在 followed by a verb leading up to 的時候, as in 我在打字的時候.
+
 ## 1.16.10 — 2027-01-02
 
 - Count a character's uses inside words when ordering single characters in the candidate window. The first candidate stays the same.
