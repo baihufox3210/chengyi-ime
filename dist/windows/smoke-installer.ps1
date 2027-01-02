@@ -2,7 +2,9 @@
 param(
     [Parameter(Mandatory)][string]$Installer,
     # Also check the model and the manager, which only complete packages contain.
-    [switch]$Complete
+    [switch]$Complete,
+    [string]$PreviousInstaller,
+    [string]$ExpectedVersion
 )
 
 $ErrorActionPreference = 'Stop'
@@ -25,9 +27,9 @@ public static extern IntPtr LoadLibraryW(string path);
 public static extern bool FreeLibrary(IntPtr module);
 '@
 
-function Install-Package {
+function Install-Package([string]$Package = $Installer) {
     # The installer leaves the daemon running, so wait for the installer alone, not its process tree.
-    $p = Start-Process -FilePath $Installer -PassThru -ArgumentList @(
+    $p = Start-Process -FilePath $Package -PassThru -ArgumentList @(
         '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', ('/DIR="' + $dir + '"'), ('/LOG="' + $log + '"'))
     if (!$p.WaitForExit(600000)) { throw 'The installer did not finish in 10 minutes.' }
     if ($p.ExitCode -ne 0) { throw "The installer exited with code $($p.ExitCode)." }
@@ -40,8 +42,49 @@ function Install-Package {
     if ($LASTEXITCODE -ne 0) { throw 'The installed daemon does not answer.' }
 }
 
+function Assert-UserFiles {
+    foreach ($path in $checks.Keys) {
+        if ((Get-FileHash -LiteralPath $path).Hash -ne $checks[$path]) {
+            throw "User file changed: $path"
+        }
+    }
+}
+
+$checks = @{}
 try {
+    if ($PreviousInstaller) {
+        if ($env:GITHUB_ACTIONS -ne 'true' -or !$ExpectedVersion) {
+            throw 'Cross-version testing requires a disposable runner and a target version.'
+        }
+        $profileDir = Join-Path $env:LOCALAPPDATA 'chengyi-ime'
+        $config = Join-Path $profileDir 'config'
+        $plugin = Join-Path $profileDir 'plugins/upgrade-check'
+        if ((Test-Path $config) -or (Test-Path $plugin)) { throw 'Expected a clean profile.' }
+        New-Item -ItemType Directory -Path $plugin -Force | Out-Null
+        Set-Content -LiteralPath $config -Value "typo_fixing = on`nright_context = fast" -Encoding utf8NoBOM
+        Set-Content -LiteralPath "$plugin/plugin.conf" -Value "name = Upgrade`ndictionary = words.tsv" -Encoding utf8NoBOM
+        Set-Content -LiteralPath "$plugin/words.tsv" -Value "升級`tㄕㄥ ㄐㄧˊ`t100" -Encoding utf8NoBOM
+        foreach ($path in @($config, "$plugin/plugin.conf", "$plugin/words.tsv")) {
+            $checks[$path] = (Get-FileHash -LiteralPath $path).Hash
+        }
+        Install-Package $PreviousInstaller
+        Assert-UserFiles
+        $uninstall = 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\{6E3A1C52-8D47-4B0F-9C21-5F7E2A6D4B19}_is1'
+        $previous = (Get-ItemProperty -LiteralPath $uninstall).DisplayVersion
+        if (!$previous -or $previous -eq $ExpectedVersion) { throw 'Missing previous version.' }
+        $loaded = [Chengyi.Native]::LoadLibraryW((Join-Path $dir 'chengyi-tsf.dll'))
+        if ($loaded -eq [IntPtr]::Zero) { throw 'Cannot load previous TSF DLL.' }
+    }
     Install-Package
+    if ($PreviousInstaller) {
+        if ((Get-ItemProperty -LiteralPath $uninstall).DisplayVersion -ne $ExpectedVersion) {
+            throw "Expected $ExpectedVersion after upgrade."
+        }
+        Assert-UserFiles
+        [Chengyi.Native]::FreeLibrary($loaded) | Out-Null
+        $loaded = [IntPtr]::Zero
+        Write-Host "Upgraded $previous to $ExpectedVersion with the old TSF loaded."
+    }
     foreach ($name in $keys.Keys) {
         if (!(Test-Path -LiteralPath $keys[$name])) { throw "The installer did not register the $name." }
     }
@@ -102,6 +145,7 @@ try {
     }
     [Chengyi.Native]::FreeLibrary($loaded) | Out-Null
     $loaded = [IntPtr]::Zero
+    Assert-UserFiles
     Write-Host 'Upgraded twice while the DLL was in use.'
 
     $p = Start-Process -FilePath (Join-Path $dir 'unins000.exe') -PassThru `
@@ -115,6 +159,7 @@ try {
     foreach ($name in $keys.Keys) {
         if (Test-Path -LiteralPath $keys[$name]) { throw "The uninstaller left the $name registered." }
     }
+    Assert-UserFiles
     Write-Host 'Uninstalled the package and removed the TSF registration.'
 } catch {
     Get-Content -LiteralPath $log, "$dir-daemon.log" -ErrorAction SilentlyContinue

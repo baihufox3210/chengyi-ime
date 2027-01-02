@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 2.0.0-rc.1 — 2027-01-02
+
 - Use preceding subjects and negation to distinguish ongoing actions from repetitions after a partial commit.
 - Use both sides of the cursor for compounds, objects and destinations.
 - Allow a new word to receive typo correction after a previous repair was undone.
