@@ -4,7 +4,8 @@ param(
     # Also check the model and the manager, which only complete packages contain.
     [switch]$Complete,
     [string]$PreviousInstaller,
-    [string]$ExpectedVersion
+    [string]$ExpectedVersion,
+    [string]$HistoryProbe
 )
 
 $ErrorActionPreference = 'Stop'
@@ -50,6 +51,13 @@ function Assert-UserFiles {
     }
 }
 
+function Test-History([string]$Version, [int]$Count, [string]$Mode) {
+    Assert-UserFiles
+    & $HistoryProbe $Version $Count $Mode
+    if ($LASTEXITCODE -ne 0) { throw "History check failed on $Version ($Mode, $Count)" }
+    Write-Host "History $Mode passed on $Version, stage $Count"
+}
+
 $checks = @{}
 try {
     if ($PreviousInstaller) {
@@ -59,7 +67,7 @@ try {
         $profileDir = Join-Path $env:LOCALAPPDATA 'chengyi-ime'
         $config = Join-Path $profileDir 'config'
         $plugin = Join-Path $profileDir 'plugins/upgrade-check'
-        if ((Test-Path $config) -or (Test-Path $plugin)) { throw 'Expected a clean profile.' }
+        if (Test-Path $profileDir) { throw 'Expected a clean profile.' }
         New-Item -ItemType Directory -Path $plugin -Force | Out-Null
         Set-Content -LiteralPath $config -Value "typo_fixing = on`nright_context = fast" -Encoding utf8NoBOM
         Set-Content -LiteralPath "$plugin/plugin.conf" -Value "name = Upgrade`ndictionary = words.tsv" -Encoding utf8NoBOM
@@ -67,11 +75,17 @@ try {
         foreach ($path in @($config, "$plugin/plugin.conf", "$plugin/words.tsv")) {
             $checks[$path] = (Get-FileHash -LiteralPath $path).Hash
         }
+        if ($HistoryProbe) { New-Item -ItemType File -Path "$profileDir/.upgrade-test" | Out-Null }
         Install-Package $PreviousInstaller
         Assert-UserFiles
         $uninstall = 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\{6E3A1C52-8D47-4B0F-9C21-5F7E2A6D4B19}_is1'
         $previous = (Get-ItemProperty -LiteralPath $uninstall).DisplayVersion
         if (!$previous -or $previous -eq $ExpectedVersion) { throw 'Missing previous version.' }
+        if ($HistoryProbe) {
+            Test-History $previous 1 write
+            $keyPath = "$profileDir/keys/history.key"
+            $checks[$keyPath] = (Get-FileHash -LiteralPath $keyPath).Hash
+        }
         $loaded = [Chengyi.Native]::LoadLibraryW((Join-Path $dir 'chengyi-tsf.dll'))
         if ($loaded -eq [IntPtr]::Zero) { throw 'Cannot load previous TSF DLL.' }
     }
@@ -84,6 +98,16 @@ try {
         [Chengyi.Native]::FreeLibrary($loaded) | Out-Null
         $loaded = [IntPtr]::Zero
         Write-Host "Upgraded $previous to $ExpectedVersion with the old TSF loaded."
+        if ($HistoryProbe) {
+            Test-History $ExpectedVersion 2 write
+            Install-Package $PreviousInstaller
+            if ((Get-ItemProperty -LiteralPath $uninstall).DisplayVersion -ne $previous) {
+                throw "Failed to downgrade to $previous"
+            }
+            Test-History $previous 3 write
+            Install-Package
+            Test-History $ExpectedVersion 4 write
+        }
     }
     foreach ($name in $keys.Keys) {
         if (!(Test-Path -LiteralPath $keys[$name])) { throw "The installer did not register the $name." }
@@ -146,6 +170,7 @@ try {
     [Chengyi.Native]::FreeLibrary($loaded) | Out-Null
     $loaded = [IntPtr]::Zero
     Assert-UserFiles
+    if ($HistoryProbe) { Test-History $ExpectedVersion 4 read }
     Write-Host 'Upgraded twice while the DLL was in use.'
 
     $p = Start-Process -FilePath (Join-Path $dir 'unins000.exe') -PassThru `
@@ -160,6 +185,7 @@ try {
         if (Test-Path -LiteralPath $keys[$name]) { throw "The uninstaller left the $name registered." }
     }
     Assert-UserFiles
+    if ($HistoryProbe -and !(Test-Path "$profileDir/history.log")) { throw 'History lost on uninstall.' }
     Write-Host 'Uninstalled the package and removed the TSF registration.'
 } catch {
     Get-Content -LiteralPath $log, "$dir-daemon.log" -ErrorAction SilentlyContinue

@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+## 2.0.0 — 2027-01-02
+
+- Promote the RC input engine to stable with improved cursor context, typo recovery and local learning.
+- Test Windows upgrades, downgrades and re-upgrades with encrypted activity and custom dictionary entries before publication.
+
 ## 2.0.0-rc.1 — 2027-01-02
 
 - Use preceding subjects and negation to distinguish ongoing actions from repetitions after a partial commit.

@@ -1,0 +1,70 @@
+name: Windows history round trip
+on:
+  push:
+    branches: ['release/2.0.0']
+  workflow_call:
+    inputs:
+      candidate:
+        type: boolean
+        required: true
+
+permissions:
+  contents: read
+
+jobs:
+  upgrade:
+    name: History from ${{ matrix.source.from }}
+    runs-on: windows-2022
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        source:
+          - from: v1.16.11
+            digest: c9b3564e399241b69d3b8b810e260cde0e70435264bb6cfae440ae7ca9709e7f
+          - from: v2.0.0-alpha.1
+            digest: 2358b4f1aac80b0f966bf203fed57511eac478846cc33a9fc508379a4c50d73f
+          - from: v2.0.0-alpha.2
+            digest: 9a02ffe8d0c85ddd9523d911673da4e1e486e599fafcdc6be5e0f0bae1acc4aa
+          - from: v2.0.0-alpha.3
+            digest: 3ac718592f7ff2d337076b8767fd5eac9adb6d2ba95b8a3d60c9971cefbc8b95
+          - from: v2.0.0-rc.1
+            digest: 772bee5880bceb94adfadebe3af6d7215466e790d00cd5092d4d9b31fae74ba2
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@stable
+      - run: cargo build --locked -p ime-cli --example upgrade_history
+      - uses: actions/download-artifact@v7
+        if: inputs.candidate
+        with:
+          name: windows-x64
+          path: candidate
+      - name: Upgrade with the previous TSF loaded and verify profile retention
+        if: inputs.candidate || matrix.source.from != 'v2.0.0-rc.1'
+        shell: pwsh
+        env:
+          USE_ARTIFACT: ${{ inputs.candidate || false }}
+          PREVIOUS_TAG: ${{ matrix.source.from }}
+          EXPECTED_HASH: ${{ matrix.source.digest }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $exe = 'chengyi-ime-windows-x64-setup.exe'
+          gh release download $env:PREVIOUS_TAG --repo $env:GITHUB_REPOSITORY -p $exe -D previous
+          if ($LASTEXITCODE -ne 0 -or (Get-FileHash "previous/$exe").Hash -ne $env:EXPECTED_HASH) {
+            throw 'Previous installer verification failed.'
+          }
+          if ($env:USE_ARTIFACT -eq 'true') {
+            $version = $env:GITHUB_REF_NAME.Substring(1)
+          } else {
+            $version = '2.0.0-rc.1'
+            gh release download "v$version" --repo $env:GITHUB_REPOSITORY -p $exe -D candidate
+            if ($LASTEXITCODE -ne 0 -or (Get-FileHash "candidate/$exe").Hash -ne '772bee5880bceb94adfadebe3af6d7215466e790d00cd5092d4d9b31fae74ba2') {
+              throw 'RC installer verification failed.'
+            }
+          }
+          Remove-Item Env:GH_TOKEN
+          ./dist/windows/smoke-installer.ps1 -Complete -PreviousInstaller "$PWD/previous/$exe" `
+            -Installer "$PWD/candidate/$exe" -ExpectedVersion $version `
+            -HistoryProbe "$PWD/target/debug/examples/upgrade_history.exe"

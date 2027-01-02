@@ -120,7 +120,7 @@ jobs:
           done | sort > expected
           gh api "$api" --jq '.assets[] | [.name,.digest] | join(" ")' | sort | diff expected -
           test "$(gh api "repos/$GITHUB_REPOSITORY/commits/$GITHUB_REF_NAME" --jq .sha)" = "$GITHUB_SHA"
-          flags=()
+          flags=(-F prerelease=false -f make_latest=true)
           if [[ "$GITHUB_REF_NAME" == *-* ]]; then
             flags=(-F prerelease=true -f make_latest=false)
           fi
@@ -244,39 +244,6 @@ jobs:
   windows-upgrade:
     if: github.event_name == 'push' && github.ref_type == 'tag'
     needs: windows
-    runs-on: windows-2022
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - from: v1.16.11
-            digest: c9b3564e399241b69d3b8b810e260cde0e70435264bb6cfae440ae7ca9709e7f
-          - from: v2.0.0-alpha.1
-            digest: 2358b4f1aac80b0f966bf203fed57511eac478846cc33a9fc508379a4c50d73f
-          - from: v2.0.0-alpha.2
-            digest: 9a02ffe8d0c85ddd9523d911673da4e1e486e599fafcdc6be5e0f0bae1acc4aa
-          - from: v2.0.0-alpha.3
-            digest: 3ac718592f7ff2d337076b8767fd5eac9adb6d2ba95b8a3d60c9971cefbc8b95
-    steps:
-      - uses: actions/checkout@v5
-        with:
-          persist-credentials: false
-      - uses: actions/download-artifact@v7
-        with:
-          name: windows-x64
-          path: candidate
-      - name: Upgrade with the previous TSF loaded and verify profile retention
-        shell: pwsh
-        env:
-          PREVIOUS_TAG: ${{ matrix.from }}
-          EXPECTED_HASH: ${{ matrix.digest }}
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          $exe = 'chengyi-ime-windows-x64-setup.exe'
-          gh release download $env:PREVIOUS_TAG --repo $env:GITHUB_REPOSITORY -p $exe -D previous
-          if ($LASTEXITCODE -ne 0 -or (Get-FileHash "previous/$exe").Hash -ne $env:EXPECTED_HASH) {
-            throw 'Previous installer verification failed.'
-          }
-          Remove-Item Env:GH_TOKEN
-          ./dist/windows/smoke-installer.ps1 -Complete -PreviousInstaller "$PWD/previous/$exe" `
-            -Installer "$PWD/candidate/$exe" -ExpectedVersion ($env:GITHUB_REF_NAME.Substring(1))
+    uses: ./.github/workflows/windows-history.yml
+    with:
+      candidate: true
