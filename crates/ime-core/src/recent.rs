@@ -500,6 +500,10 @@ impl Lexicon for RecentLexicon<'_> {
         self.base.primary_reading(ch)
     }
 
+    fn lists(&self, text: &str) -> bool {
+        self.base.lists(text)
+    }
+
     fn is_common_syllable(&self, syl: &Syllable) -> bool {
         self.base.is_common_syllable(syl)
     }
@@ -528,6 +532,10 @@ impl Lexicon for RecentLexicon<'_> {
 
     fn backoff(&self, prev: &str) -> f32 {
         self.base.backoff(prev)
+    }
+
+    fn followers(&self, prev: &str) -> usize {
+        self.base.followers(prev)
     }
 
     fn completions(&self, typed: &[Syllable], before: &str, n: usize) -> Vec<Completion> {

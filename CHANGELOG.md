@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+## 2.0.0-rc.3 — 2027-01-02
+
+- Choose a single character from the words on both sides, for example 請幫我搬這張桌子, 幫我們倒茶 and 蠟燭被風吹熄了.
+- Write 再 after a finished action and before a degree, as in 吃完藥再睡覺 and 再晚一點, and keep 在 before places, as in 掛在高一點的地方.
+- Recognize adverbial 地 from both neighbors, adjectives after degree adverbs (刀很利), and a short subject before adverbs (雨一直在下).
+
 ## 2.0.0-rc.2 — 2027-01-02
 
 - Relate a subject to its predicate across adverbs, for example 電話一直在響 and 公車只載到火車站.

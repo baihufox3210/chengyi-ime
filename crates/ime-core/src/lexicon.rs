@@ -290,6 +290,13 @@ pub trait Lexicon: Send + Sync {
         None
     }
 
+    /// Whether the dictionary lists the word at its characters' usual
+    /// readings. Phrases remembered from recent text do not count.
+    fn lists(&self, text: &str) -> bool {
+        let syls: Option<Vec<_>> = text.chars().map(|c| self.primary_reading(c)).collect();
+        syls.is_some_and(|syls| self.candidates(&syls).iter().any(|e| e.text == text))
+    }
+
     fn is_common_syllable(&self, _syl: &Syllable) -> bool {
         false
     }
@@ -304,6 +311,11 @@ pub trait Lexicon: Send + Sync {
 
     fn backoff(&self, _prev: &str) -> f32 {
         0.0
+    }
+
+    /// How many different words are known to follow this one.
+    fn followers(&self, _prev: &str) -> usize {
+        0
     }
 
     fn completions(&self, _typed: &[Syllable], _before: &str, _n: usize) -> Vec<Completion> {
@@ -1119,6 +1131,10 @@ impl Lexicon for MemLexicon {
 
     fn backoff(&self, prev: &str) -> f32 {
         self.corpus_bigrams.backoff(prev)
+    }
+
+    fn followers(&self, prev: &str) -> usize {
+        self.corpus_bigrams.followers(prev)
     }
 }
 

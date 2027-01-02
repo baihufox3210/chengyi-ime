@@ -1,4 +1,5 @@
 mod candidates;
+mod insertion;
 mod nbest;
 use nbest::NbestCache;
 
@@ -10,6 +11,7 @@ mod discourse;
 mod frontier;
 pub(crate) use compound::{Join, compound_join};
 mod revision;
+mod sequence;
 mod subject;
 
 use crate::grammar::Agreement;

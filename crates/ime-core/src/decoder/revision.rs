@@ -9,11 +9,15 @@ use std::ops::Range;
 pub(super) struct Revision {
     words: WordCache,
     pairs: super::frontier::Pairs,
+    homophones: super::insertion::Homophones,
     run: RunCache,
 }
 
 const REVISIONS: usize = 6;
 const SPLIT_WORD_COST: f32 = 3.0;
+// Grammar rules take priority over inferred actions, except over one that has
+// read more of the sentence than the rule.
+pub(super) const DECISIVE: f32 = 20.0;
 
 impl Revision {
     pub(super) fn revise(
@@ -53,6 +57,8 @@ impl Revision {
         actions.extend(super::action::infer(run, &words));
         actions.extend(super::complement::infer(run, &words));
         actions.extend(super::subject::infer(run, &words));
+        actions.extend(super::insertion::infer(run, &words, &mut self.homophones));
+        actions.extend(super::sequence::infer(run, &words));
         let compounds = super::compound::infer(run, &words);
         let mut found = Vec::new();
         let mut unmet = Vec::new();
@@ -75,7 +81,8 @@ impl Revision {
                     && allowed(a)
                     // A weak suffix of the committed text (來福 in 跑來 + ㄈㄨˊ)
                     // must not veto stronger evidence from the entire phrase.
-                    && !(right.is_empty() && actions.iter().any(|verb| {
+                    // Neither may a particle on the right (想了).
+                    && !(actions.iter().any(|verb| {
                         verb.weight > a.weight && allowed(verb)
                             && verb.picks.iter().any(|p| p.raw == raw)
                     }))
@@ -86,9 +93,10 @@ impl Revision {
             // Resolve action context before reopening an intact directional word.
             for a in actions.iter().chain(&compounds) {
                 if !allowed(a)
-                    || agreements
-                        .iter()
-                        .any(|(other, _)| other.picks.iter().any(|p| conflicts(p, &a.picks)))
+                    || agreements.iter().any(|(other, _)| {
+                        (a.weight < DECISIVE || other.weight >= a.weight)
+                            && other.picks.iter().any(|p| conflicts(p, &a.picks))
+                    })
                 {
                     continue;
                 }

@@ -1417,3 +1417,107 @@ fn subject_links_reach_across_adverbs() {
         assert_eq!(shown, expected, "{lead}[]{right}");
     }
 }
+
+fn shown_between(lex: &dyn Lexicon, lead: &str, typed: &[&str], right: &str) -> String {
+    let mut d = Decoder::new(DecodeConfig::default());
+    d.set_lead(lead);
+    d.decode_without_alternatives(&zh_run(typed), lex, Constraints::words(&[]), right)
+        .into_iter()
+        .map(|g| g.text)
+        .collect()
+}
+
+#[test]
+fn a_lone_character_uses_the_words_around_it() {
+    let base = lex(
+        "班\tㄅㄢˉ\t900\n搬\tㄅㄢˉ\t300\n例\tㄌㄧˋ\t900\n利\tㄌㄧˋ\t300\n襲\tㄒㄧˊ\t900\n熄\tㄒㄧˊ\t300\n吹襲\tㄔㄨㄟˉ ㄒㄧˊ\t500\n吹熄\tㄔㄨㄟˉ ㄒㄧˊ\t100\n吹\tㄔㄨㄟˉ\t500\n蠟燭\tㄌㄚˋ ㄓㄨˊ\t100\n颱風\tㄊㄞˊ ㄈㄥˉ\t100\n桌子\tㄓㄨㄛˉ ㄗ˙\t500\n桌\tㄓㄨㄛˉ\t100\n子\tㄗ˙\t100\n",
+    );
+    let lex = base
+        .with_corpus_bigrams_tsv(
+            "搬\t\t1\n搬\t桌子\t5\n班\t\t1\n班\t次\t2\n蠟燭\t\t1\n蠟燭\t吹熄\t6\n颱風\t\t1\n颱風\t吹襲\t6\n很\t\t0.5\n很\t利\t2\n太\t\t0.5\n太\t利\t2\n更\t\t0.5\n更\t利\t2\n非常\t\t0.5\n非常\t例\t2\n",
+        )
+        .unwrap();
+    for (lead, typed, right, expected) in [
+        ("請幫我", "ㄅㄢˉ", "這張桌子", "搬"),
+        ("請幫我", "ㄅㄢˉ", "，這張桌子", "班"),
+        ("蠟燭被風吹", "ㄒㄧˊ", "了", "熄"),
+        ("颱風昨天吹", "ㄒㄧˊ", "了", "襲"),
+        // An adjective is known after several degree adverbs.
+        ("這把刀很", "ㄌㄧˋ", "", "利"),
+        ("這把刀", "ㄌㄧˋ", "", "例"),
+    ] {
+        let shown = shown_between(&lex, lead, &[typed], right);
+        assert_eq!(shown, expected, "{lead}[]{right}");
+    }
+}
+
+#[test]
+fn a_finished_action_is_followed_by_another() {
+    let base = lex(
+        "在\tㄗㄞˋ\t9000\n再\tㄗㄞˋ\t900\n的\tㄉㄜ˙\t9000\n地\tㄉㄜ˙\t900\n先\tㄒㄧㄢˉ\t500\n生\tㄕㄥˉ\t500\n先生\tㄒㄧㄢˉ ㄕㄥˉ\t900\n睡覺\tㄕㄨㄟˋ ㄐㄧㄠˋ\t500\n睡\tㄕㄨㄟˋ\t100\n覺\tㄐㄧㄠˋ\t100\n家裡\tㄐㄧㄚˉ ㄌㄧˇ\t500\n家\tㄐㄧㄚˉ\t100\n裡\tㄌㄧˇ\t100\n安靜\tㄢˉ ㄐㄧㄥˋ\t500\n安\tㄢˉ\t100\n靜\tㄐㄧㄥˋ\t100\n閱讀\tㄩㄝˋ ㄉㄨˊ\t500\n閱\tㄩㄝˋ\t100\n讀\tㄉㄨˊ\t100\n",
+    );
+    let lex = base
+        .with_corpus_bigrams_tsv(
+            "想\t\t1\n想\t睡覺\t4\n再\t\t1\n再\t睡覺\t2\n在\t\t1\n在\t家裡\t4\n在\t睡覺\t2.5\n安靜\t\t1\n安靜\t地\t4\n安靜\t的\t2\n地\t\t1\n地\t閱讀\t4\n的\t\t1\n的\t閱讀\t2\n",
+        )
+        .unwrap();
+    for (lead, typed, right, expected) in [
+        ("吃完藥", "ㄗㄞˋ", "睡覺", "再"),
+        ("先洗澡", "ㄗㄞˋ", "睡覺", "再"),
+        ("陳先生", "ㄗㄞˋ", "睡覺", "在"),
+        ("吃完藥他", "ㄗㄞˋ", "睡覺", "在"),
+        ("吃完藥", "ㄗㄞˋ", "家裡", "在"),
+        ("吃完藥", "ㄗㄞˋ", "睡覺的時候", "在"),
+        ("學生安靜", "ㄉㄜ˙", "閱讀", "地"),
+        ("有一個安靜", "ㄉㄜ˙", "閱讀", "的"),
+    ] {
+        let shown = shown_between(&lex, lead, &[typed], right);
+        assert_eq!(shown, expected, "{lead}[]{right}");
+    }
+}
+
+#[test]
+fn a_degree_rises_and_a_subject_meets_its_predicate() {
+    let base = lex(
+        "在\tㄗㄞˋ\t90000\n再\tㄗㄞˋ\t900\n載\tㄗㄞˋ\t900\n高\tㄍㄠˉ\t500\n一點\tㄧˉ ㄉㄧㄢˇ\t500\n與\tㄩˇ\t9000\n雨\tㄩˇ\t500\n一直\tㄧˉ ㄓˊ\t900\n下\tㄒㄧㄚˋ\t900\n",
+    );
+    let lex = base
+        .with_corpus_bigrams_tsv(
+            "很\t\t0.5\n很\t高\t2\n太\t\t0.5\n太\t高\t2\n更\t\t0.5\n更\t高\t2\n再\t\t1\n再\t高\t2\n在\t\t1\n掛\t\t1\n掛\t在\t1.5\n掛\t載\t9\n找\t\t1\n找\t再\t6\n與\t\t1\n與\t一直\t0.5\n雨\t\t1\n雨\t一直\t2.5\n雨\t下\t2.5\n",
+        )
+        .unwrap();
+    for (lead, typed, right, expected) in [
+        ("他們", &["ㄗㄞˋ"][..], "高一點", "再"),
+        ("他們", &["ㄗㄞˋ"], "高一點的地方", "在"),
+        (
+            "",
+            &["ㄩˇ", "ㄧˉ", "ㄓˊ", "ㄗㄞˋ", "ㄒㄧㄚˋ"],
+            "",
+            "雨一直在下",
+        ),
+        (
+            "你",
+            &["ㄩˇ", "ㄧˉ", "ㄓˊ", "ㄗㄞˋ", "ㄒㄧㄚˋ"],
+            "",
+            "與一直在下",
+        ),
+    ] {
+        assert_eq!(
+            shown_between(&lex, lead, typed, right),
+            expected,
+            "{lead}[]{right}"
+        );
+    }
+}
+
+#[test]
+fn followers_count_the_known_next_words() {
+    let lex = lex("一\tㄧˉ\t5\n二\tㄦˋ\t5\n一二\tㄧˉ ㄦˋ\t3\n")
+        .with_corpus_bigrams_tsv("一\t\t1\n一\t二\t2\n一\t三\t2\n二\t\t1\n二\t一\t2\n")
+        .unwrap();
+    assert_eq!(
+        ["一", "二", "三", "四"].map(|w| lex.followers(w)),
+        [2, 1, 0, 0]
+    );
+    assert_eq!(["一二", "二一"].map(|w| lex.lists(w)), [true, false]);
+}

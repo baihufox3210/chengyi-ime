@@ -414,6 +414,16 @@ impl PairTable {
         Ok(table)
     }
 
+    /// How many different words follow this one in the table.
+    pub fn followers(&self, prev: &str) -> usize {
+        let Some(id) = self.id(prev) else {
+            return 0;
+        };
+        let groups = self.layout.groups;
+        let at = |i: usize| u32_at(self.bytes(), self.layout.starts + 4 * i) as usize;
+        at((id + 1) * groups) - at(id * groups)
+    }
+
     fn bytes(&self) -> &[u8] {
         (*self.data).as_ref()
     }
