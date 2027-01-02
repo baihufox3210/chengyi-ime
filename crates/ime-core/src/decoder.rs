@@ -271,7 +271,7 @@ impl Decoder {
         after: After,
     ) -> Option<f32> {
         let mut total = 0.0;
-        let mut prev: Option<&str> = None;
+        let mut prev: Option<&Segment> = None;
         for g in segs {
             let cost = lex
                 .candidates(&g.syllables)
@@ -279,17 +279,39 @@ impl Decoder {
                 .find(|e| e.text == g.text)?
                 .cost;
             let link = match prev {
-                Some(p) => lex.backoff(p) - lex.bigram(p, &g.text),
+                Some(p) => {
+                    let joined: Vec<_> = p.syllables.iter().chain(&g.syllables).cloned().collect();
+                    lex.backoff(&p.text) - lex.bigram(&p.text, &g.text)
+                        + split_penalty(lex, &joined, &p.text, &g.text)
+                }
                 None => -before.bonus(lex, &g.text),
             };
             total += cost + self.cfg.segment_penalty + link;
-            prev = Some(&g.text);
+            prev = Some(g);
         }
-        if let Some(p) = prev {
+        if let Some(p) = prev.map(|g| g.text.as_str()) {
             total -= after.bonus(lex, p) - after.backoff(lex.backoff(p));
         }
         Some(total)
     }
+}
+
+// Nats. Heavier weights start to split set phrases the other way.
+const SPLIT_PENALTY: f32 = 2.0;
+
+/// Cost of reading one long dictionary word as two neighbouring words.
+/// The corpus segmentation keeps such a word whole, so a pair score across
+/// its pieces must not outweigh the word itself.
+fn split_penalty(lex: &dyn Lexicon, syls: &[Syllable], prev: &str, next: &str) -> f32 {
+    let len = syls.len();
+    if len < 3 || !lex.has_prefix(syls) {
+        return 0.0;
+    }
+    let whole = lex
+        .candidates(syls)
+        .iter()
+        .any(|e| e.text.strip_prefix(prev).is_some_and(|rest| rest == next));
+    if whole { SPLIT_PENALTY } else { 0.0 }
 }
 
 #[derive(Clone, Copy)]
@@ -538,13 +560,24 @@ impl Lattice {
         }
     }
 
-    fn link(&self, lex: &dyn Lexicon, before: Before, k: usize, prev: &Node, next: &str) -> f32 {
+    #[allow(clippy::too_many_arguments)]
+    fn link(
+        &self,
+        lex: &dyn Lexicon,
+        syls: &[Syllable],
+        before: Before,
+        k: usize,
+        prev: &Node,
+        next: &str,
+    ) -> f32 {
         if k == 0 {
             before.bonus(lex, next)
         } else if prev.cap.is_none() {
             0.0
         } else {
-            lex.bigram(self.text(k, prev), next)
+            let text = self.text(k, prev);
+            let end = (k + next.chars().count()).min(syls.len());
+            lex.bigram(text, next) - split_penalty(lex, &syls[prev.from..end], text, next)
         }
     }
 
@@ -565,6 +598,7 @@ impl Lattice {
         v.retain(|x| x.best <= min + BEAM);
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn best_pred(
         &self,
         order: &Order,
@@ -572,6 +606,7 @@ impl Lattice {
         lex: &dyn Lexicon,
         before: Before,
         next: &str,
+        syls: &[Syllable],
     ) -> (usize, f32, usize) {
         let nodes = &self.nodes[k];
         let mut best = order.plain.map(|i| (i, nodes[i].exit(), nodes[i].count));
@@ -583,7 +618,7 @@ impl Lattice {
             {
                 break;
             }
-            let v = p.exit() - self.link(lex, before, k, p, next);
+            let v = p.exit() - self.link(lex, syls, before, k, p, next);
             if best.is_none_or(|(_, bv, bc)| better(v, p.count, bv, bc)) {
                 best = Some((i, v, p.count));
             }
@@ -724,7 +759,8 @@ impl Lattice {
                     let span = self.spans[end].len();
                     let make_node = |entry: usize| {
                         let e = &entries[entry];
-                        let (back, val, count) = self.best_pred(&order, k, lex, before, &e.text);
+                        let (back, val, count) =
+                            self.best_pred(&order, k, lex, before, &e.text, syls);
                         let cost = e.cost + cfg.segment_penalty;
                         Node {
                             from: k,
@@ -780,10 +816,12 @@ impl Lattice {
         self.prune(n);
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn alternatives<'a>(
         &'a self,
         pos: usize,
         node: &Node,
+        syls: &[Syllable],
         lex: &dyn Lexicon,
         before: Before,
         max_alts: usize,
@@ -803,7 +841,7 @@ impl Lattice {
                 let bonus = if node.locked {
                     0.0
                 } else {
-                    self.link(lex, before, node.from, prev, word)
+                    self.link(lex, syls, before, node.from, prev, word)
                 };
                 ranked.push((cost - bonus, word));
             }
@@ -862,7 +900,8 @@ impl Lattice {
         while pos > 0 {
             let node = &self.nodes[pos][i];
             let mut seg = self.segment(items, syls, pos, node);
-            seg.alternatives = self.alternatives(pos, node, lex, before, max_alts, &mut ranked);
+            seg.alternatives =
+                self.alternatives(pos, node, syls, lex, before, max_alts, &mut ranked);
             words.push(seg);
             i = node.back;
             pos = node.from;
