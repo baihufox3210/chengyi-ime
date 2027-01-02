@@ -2,6 +2,22 @@
 
 ## Unreleased
 
+## 1.16.11 — 2027-01-02
+
+- Write 然後我在看書 instead of 然後我再看書, and choose 在 for 我在 followed by a verb leading up to 的時候, as in 我在打字的時候.
+
+## 1.16.10 — 2027-01-02
+
+- Count a character's uses inside words when ordering single characters in the candidate window. The first candidate stays the same.
+
+## 1.16.9 — 2027-01-02
+
+- Keep a long dictionary word from losing its last character to a neighbouring word, so 資料夾是的 is no longer written as 資料夾式的.
+
+## 1.16.8 — 2027-01-02
+
+- Reduce more corrections that change back while typing, such as in 只適用這種方法. Text already before the cursor is no longer rescored, so inserting 在改的同時 no longer jumps to 再改 on the way.
+
 ## 1.16.7 — 2027-01-02
 
 - Use the host CPU features by default for local x86-64 Linux GNU builds. Local Arch packages now include both daemons, just like release packages. Check the full x86-64-v3 feature set before switching to the faster daemon.
