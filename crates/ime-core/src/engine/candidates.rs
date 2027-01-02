@@ -142,6 +142,27 @@ impl Engine {
                     })
                     .collect();
                 keyed.sort_by(|a, b| a.0.total_cmp(&b.0));
+                // A character mostly typed inside words, such as 試, is rare
+                // on its own. Count those uses when listing the others. The
+                // first choice stays as it was.
+                if cands[start].syllables == 1
+                    && let Some(syl) = s
+                        .spans
+                        .iter()
+                        .find(|sp| sp.start == raw.start && sp.end == raw.end)
+                        .and_then(|sp| match sp.kind {
+                            SpanKind::Zhuyin(syl) => Some(syl),
+                            SpanKind::English(_) => None,
+                        })
+                {
+                    for (key, c) in &mut keyed[1..] {
+                        let mut chars = c.text.chars();
+                        if let (Some(ch), None) = (chars.next(), chars.next()) {
+                            *key -= lex.word_usage(ch, &syl);
+                        }
+                    }
+                    keyed[1..].sort_by(|a, b| a.0.total_cmp(&b.0));
+                }
                 for (slot, (_, c)) in cands[start..start + n].iter_mut().zip(keyed) {
                     *slot = c;
                 }

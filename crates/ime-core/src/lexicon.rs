@@ -2,7 +2,7 @@ use crate::syllable::{Syllable, Tone};
 use rustc_hash::FxHashMap;
 use std::collections::{HashMap, HashSet};
 use std::fmt;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 pub use pairs::PairTable;
 
@@ -270,6 +270,12 @@ pub trait Lexicon: Send + Sync {
         true
     }
 
+    /// How much more a character is used at this reading, counting the words
+    /// that contain it, than as a word of its own. In nats, never negative.
+    fn word_usage(&self, _ch: char, _syl: &Syllable) -> f32 {
+        0.0
+    }
+
     /// Counts at the beginning, interior and end of words of similar length.
     fn compound_counts(&self, _ch: char, _len: usize) -> [u32; 3] {
         [0; 3]
@@ -388,6 +394,8 @@ pub struct MemLexicon {
     bigrams: Arc<FxHashMap<String, FxHashMap<String, f32>>>,
     corpus_bigrams: Arc<PairTable>,
     total: f64,
+    // Built when a candidate list first needs it. Typing never does.
+    usage: Arc<OnceLock<FxHashMap<(char, u32), f32>>>,
     user: Arc<Index>,
     plugins: Arc<Index>,
     exact_tones: bool,
@@ -480,6 +488,7 @@ impl MemLexicon {
             bigrams: Arc::default(),
             corpus_bigrams: Arc::default(),
             total,
+            usage: Default::default(),
             user: Arc::default(),
             plugins: Arc::default(),
             exact_tones: false,
@@ -524,6 +533,7 @@ impl MemLexicon {
             bigrams: Arc::default(),
             corpus_bigrams: Arc::default(),
             total,
+            usage: Default::default(),
             user: Arc::default(),
             plugins: Arc::default(),
             exact_tones: false,
@@ -635,6 +645,31 @@ impl MemLexicon {
             }
         }
         counts
+    }
+
+    fn usage(index: &Index) -> FxHashMap<(char, u32), f32> {
+        // (probability as its own word, probability across all words)
+        let mut mass: FxHashMap<(char, u32), (f64, f64)> = FxHashMap::default();
+        for g in 0..index.group_count() {
+            let key = index.key(g);
+            for (word, cost) in index.entries(g) {
+                if word.chars().count() != key.len() {
+                    continue;
+                }
+                let p = f64::from(-cost).exp();
+                for (ch, &code) in word.chars().zip(key) {
+                    let slot = mass.entry((ch, code)).or_default();
+                    slot.1 += p;
+                    if key.len() == 1 {
+                        slot.0 += p;
+                    }
+                }
+            }
+        }
+        mass.into_iter()
+            .filter(|&(_, (alone, all))| alone > 0.0 && all > alone)
+            .map(|(k, (alone, all))| (k, (all / alone).ln() as f32))
+            .collect()
     }
 
     fn primary_readings(index: &Index) -> FxHashMap<char, (Syllable, f32)> {
@@ -874,6 +909,14 @@ impl Lexicon for MemLexicon {
                 Some((self.followers.len() as f32 / (1 + degree) as f32).ln())
             })
             .fold(0.0, f32::max)
+    }
+
+    fn word_usage(&self, ch: char, syl: &Syllable) -> f32 {
+        let usage = self.usage.get_or_init(|| Self::usage(&self.index));
+        usage
+            .get(&(ch, index::pack(std::slice::from_ref(syl))[0]))
+            .copied()
+            .unwrap_or(0.0)
     }
 
     fn compound_counts(&self, ch: char, len: usize) -> [u32; 3] {

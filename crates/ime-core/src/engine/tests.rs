@@ -850,3 +850,14 @@ fn a_seldom_used_reading_is_never_sent_to_the_model() {
         job.candidates
     );
 }
+
+#[test]
+fn a_character_used_inside_words_is_listed_earlier_after_the_first_choice() {
+    let mut e = engine_with(
+        "是\tㄕˋ\t100\n市\tㄕˋ\t10\n試\tㄕˋ\t5\n考試\tㄎㄠˇ ㄕˋ\t80\n",
+        EngineConfig::default(),
+    );
+    type_str(&mut e, "g4");
+    let r = named(&mut e, NamedKey::Down);
+    assert_eq!(candidate_items(&r)[..3], ["是", "試", "市"]);
+}
