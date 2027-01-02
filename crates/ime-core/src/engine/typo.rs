@@ -182,8 +182,7 @@ impl Engine {
                 false
             }
         });
-        if s.suppress_repair
-            || !s.picks.is_empty()
+        if !s.picks.is_empty()
             || !s.overrides.is_empty()
             || !s.at_end()
             || !matches!(spans.last().map(|s| &s.kind), Some(SpanKind::Zhuyin(y)) if !y.is_pending())
@@ -192,7 +191,9 @@ impl Engine {
         }
         for len in (3..=4.min(spans.len())).rev() {
             let word = &spans[spans.len() - len..];
-            if s.repairs.last().is_some_and(|r| r.word.end > word[0].start) {
+            if word[0].start < s.repair_floor
+                || s.repairs.last().is_some_and(|r| r.word.end > word[0].start)
+            {
                 continue;
             }
             if s.raw[word[0].start..]

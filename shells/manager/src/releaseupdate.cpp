@@ -144,9 +144,14 @@ void ReleaseUpdate::findRelease() {
         const auto target = reply->attribute(QNetworkRequest::RedirectionTargetAttribute).toUrl();
         const auto tag = reply->url().resolved(target).path().section(u'/', -1);
         static const QRegularExpression version(QStringLiteral(R"(^v[0-9]+\.[0-9]+\.[0-9]+$)"));
+        // QVersionNumber drops the prerelease suffix. A stable build
+        // supersedes a preview of the same version, but never a newer one.
+        const auto latest = QVersionNumber::fromString(tag.sliced(1));
+        const auto local = QVersionNumber::fromString(installed_);
+        const bool preview = installed_.startsWith(local.toString() + u'-');
         if (!version.match(tag).hasMatch()) {
             finish({}, QStringLiteral("無法辨識正式版版本號。"));
-        } else if (QVersionNumber::fromString(tag.sliced(1)) <= QVersionNumber::fromString(installed_)) {
+        } else if (latest < local || (latest == local && !preview)) {
             if (state_ == State::Preparing) emit status(QStringLiteral("目前安裝的已是最新版本。"));
             finish({}, {});
         } else {

@@ -479,3 +479,33 @@ fn whole_word_fallback_does_not_compete_with_strict_repair() {
         assert_eq!(e.composition(CTX), expected);
     }
 }
+
+#[test]
+fn rejecting_one_word_keeps_later_typo_repair_available() {
+    let mut e = engine_with(DATABASE, EngineConfig::default());
+    e.set_typo_fix(true);
+    let typo = "y xul4cj4";
+    type_str(&mut e, typo);
+    named(&mut e, NamedKey::Backspace);
+    assert_eq!(e.composition(CTX), "資料戶");
+    type_str(&mut e, typo);
+    assert_eq!(e.composition(CTX), "資料戶資料庫");
+    named(&mut e, NamedKey::Backspace);
+    assert_eq!(e.composition(CTX), "資料戶資料戶");
+    named(&mut e, NamedKey::Escape);
+    type_str(&mut e, typo);
+    assert_eq!(e.composition(CTX), "資料庫");
+}
+
+#[test]
+fn undo_boundary_moves_with_sliding_input() {
+    let mut e = engine_with(DATABASE, EngineConfig::default());
+    e.set_typo_fix(true);
+    e.set_preedit_chars(8);
+    type_str(&mut e, "y xul4cj4");
+    named(&mut e, NamedKey::Backspace);
+    assert!(!type_collect(&mut e, &"y ".repeat(9)).is_empty());
+    assert_eq!(e.ctxs[&CTX].repair_floor, 0);
+    type_str(&mut e, "y xul4cj4");
+    assert!(e.composition(CTX).ends_with("資料庫"));
+}

@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- Use preceding subjects and negation to distinguish ongoing actions from repetitions after a partial commit.
+- Use both sides of the cursor for compounds, objects and destinations.
+- Allow a new word to receive typo correction after a previous repair was undone.
+- Offer a stable Windows release to an installed preview of the same version.
+
 ## 2.0.0-alpha.3 — 2027-01-02
 
 - Improve cursor choices for transport, timing and repeated actions, including 載, 在 and 再.

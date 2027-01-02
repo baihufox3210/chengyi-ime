@@ -628,3 +628,43 @@ fn cursor_distinguishes_transport_repetition_and_ongoing_actions() {
         );
     }
 }
+
+#[test]
+fn right_context_distinguishes_locations_from_objects_and_broadcasts_from_formulas() {
+    let lex = MemLexicon::from_tsv(&format!(
+        "{WORDS}式\tㄕˋ\t60\n視\tㄕˋ\t80\n做\tㄗㄨㄛˋ\t100\n坐\tㄗㄨㄛˋ\t300\n"
+    ))
+    .unwrap();
+    let mut d = Decoder::new(DecodeConfig::default());
+    for (left, reading, right, want) in [
+        ("請", "ㄉㄠˋ", "水給客人", "倒"),
+        ("請", "ㄉㄠˋ", "茶館等我", "到"),
+        ("記得", "ㄉㄠˋ", "水族館集合", "到"),
+        ("這條公", "ㄕˋ", "怎麼算", "式"),
+        ("我愛公", "ㄕˋ", "新聞", "視"),
+        ("你先", "ㄗㄨㄛˋ", "一下實驗", "做"),
+    ] {
+        assert_eq!(
+            at_cursor(&mut d, &lex, left, reading, right, &[]),
+            want,
+            "{left}＿{right}"
+        );
+    }
+}
+
+#[test]
+fn segmented_action_uses_preceding_subject_or_negation() {
+    let lex=MemLexicon::from_tsv(&format!("{WORDS}再\tㄗㄞˋ\t50000\n排隊\tㄆㄞˊ ㄉㄨㄟˋ\t200\n收到\tㄕㄡ ㄉㄠˋ\t200\n上網\tㄕㄤˋ ㄨㄤˇ\t200\n")).unwrap();
+    let mut d = Decoder::new(DecodeConfig::default());
+    for (left, reading, want) in [
+        ("同事", "ㄗㄞˋ ㄆㄞˊ ㄉㄨㄟˋ", "在排隊"),
+        ("我沒有", "ㄗㄞˋ ㄕㄤˋ ㄨㄤˇ", "在上網"),
+        ("他沒", "ㄗㄞˋ ㄕㄡ ㄉㄠˋ", "再收到"),
+    ] {
+        assert_eq!(
+            at_cursor(&mut d, &lex, left, reading, "", &[]),
+            want,
+            "{left}＿"
+        );
+    }
+}

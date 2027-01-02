@@ -96,7 +96,9 @@ pub(super) struct CtxState {
     pub(super) recent: Arc<Recent>,
     pub(super) pronoun_hint: Option<&'static str>,
     pub(super) repairs: Vec<typo::Repair>,
-    pub(super) suppress_repair: bool,
+    // A rejected correction freezes only the prefix through the undo
+    // point. A later, disjoint word may still be repaired.
+    pub(super) repair_floor: usize,
     pub(super) last_auto: Option<AutoEdit>,
     pub(super) job_alts: Vec<Option<Vec<WordEdit>>>,
     /// What `job_alts` changes, when that is not the composition on screen.
@@ -306,6 +308,9 @@ impl CtxState {
         let at = self.cursor;
         self.repairs.retain(|fix| fix.word.end <= at);
         self.reshape_choices(at, at, 1);
+        if at < self.repair_floor {
+            self.repair_floor += 1;
+        }
         self.raw.insert(at, key);
         self.cursor += 1;
     }
@@ -314,6 +319,7 @@ impl CtxState {
         self.repairs.retain(|fix| fix.word.end <= r.start);
         let n = r.len();
         self.reshape_choices(r.start, r.end, -(n as isize));
+        self.repair_floor -= r.end.min(self.repair_floor) - r.start.min(self.repair_floor);
         self.raw.drain(r.clone());
         if self.cursor >= r.end {
             self.cursor -= n;

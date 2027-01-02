@@ -655,7 +655,7 @@ impl Engine {
                     let word = r.word.clone();
                     s.clear_overlapping(&word, true);
                     s.repairs.pop();
-                    s.suppress_repair = true;
+                    s.repair_floor = s.cursor;
                 } else if s.cursor > 0 {
                     let r = s.deletion(s.cursor, true);
                     s.remove_keys(r);
@@ -1068,6 +1068,7 @@ impl Engine {
             .find_map(|g| s.seg_text(g).chars().next_back());
         let cut = s.segments[n - 1].raw.end;
         s.repairs.retain_mut(|r| r.shift(cut));
+        s.repair_floor = s.repair_floor.saturating_sub(cut);
         s.reviewed_end = s.reviewed_end.filter(|&end| end > cut).map(|end| end - cut);
         s.spans.retain_mut(|span| {
             if span.start < cut {
@@ -1106,7 +1107,7 @@ impl Engine {
 
     fn clear(s: &mut CtxState) {
         s.repairs.clear();
-        s.suppress_repair = false;
+        s.repair_floor = 0;
         s.raw.clear();
         s.segment_cache.clear();
         s.cursor = 0;

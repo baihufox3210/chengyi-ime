@@ -110,6 +110,12 @@ int main(int argc, char **argv) {
     if (!out.done || !out.tag.isEmpty() || !out.error.isEmpty() || out.paths.size() != 1) return 3;
     out = run(false, "1.17.0", "v1.16.0", sums, program);
     if (!out.tag.isEmpty() || !out.error.isEmpty()) return 4;
+    out = run(false, "2.0.0-alpha.3", "v2.0.0", sums, program);
+    if (!out.done || out.tag != "v2.0.0" || !out.error.isEmpty()) return 16;
+    out = run(false, "2.1.0-rc.1", "v2.0.0", sums, program);
+    if (!out.done || !out.tag.isEmpty() || out.paths.size() != 1) return 17;
+    out = run(false, "2.0.0+local", "v2.0.0", sums, program);
+    if (!out.done || !out.tag.isEmpty() || out.paths.size() != 1) return 18;
     // A release without a Windows installer must not be offered.
     out = run(false, "1.15.2", "v1.16.0", other, program);
     if (!out.done || !out.tag.isEmpty() || !out.error.isEmpty()) return 5;
