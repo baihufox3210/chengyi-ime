@@ -13,8 +13,11 @@ pub(super) struct Repair {
 }
 
 impl Repair {
-    pub(super) fn shift(mut self, cut: usize) -> Option<Self> {
-        self.word.start = self.word.start.checked_sub(cut)?;
+    pub(super) fn shift(&mut self, cut: usize) -> bool {
+        if self.word.start < cut {
+            return false;
+        }
+        self.word.start -= cut;
         self.word.end -= cut;
         self.span.start -= cut;
         self.span.end -= cut;
@@ -22,7 +25,7 @@ impl Repair {
             sp.start -= cut;
             sp.end -= cut;
         }
-        Some(self)
+        true
     }
 }
 
@@ -80,15 +83,23 @@ fn repair_word(
         return None;
     }
     let mut found = None;
+    let mut fallback = None;
+    let mut ambiguous = false;
     for (i, sp) in spans.iter().enumerate() {
         // Do not break an existing exact word to create a different one.
         if protected(all, all.len() - len + i, lex) {
             continue;
         }
         let original = reading[i];
-        // A very common original syllable needs stronger evidence than a
-        // rare one. Limit the prior odds against the replacement word.
-        let ceiling = exact(lex, &[original]).map_or(16.0, |c| (c.cost + 6.0_f32.ln()).min(16.0));
+        // Only a whole-composition match may use the wider odds.
+        // A weaker alternative must never displace a stronger repair.
+        let prior = exact(lex, &[original]).map_or(16.0, |c| c.cost);
+        let strict = prior + 6.0_f32.ln();
+        let ceiling = if all.len() == len {
+            prior + 24.0_f32.ln()
+        } else {
+            strict
+        };
         let mut keys = raw[sp.start..sp.end].to_vec();
         for pos in 0..keys.len() - 1 {
             let key = keys[pos];
@@ -104,8 +115,8 @@ fn repair_word(
                 let candidate = exact(lex, reading);
                 reading[i] = original;
                 // Never introduce a different quantity by guessing a number.
-                if candidate.is_some_and(|e| {
-                    e.cost <= ceiling
+                if let Some(e) = candidate.filter(|e| {
+                    e.cost <= ceiling.min(16.0)
                         && !e
                             .text
                             .chars()
@@ -115,20 +126,31 @@ fn repair_word(
                         kind: SpanKind::Zhuyin(alt),
                         ..sp.clone()
                     };
-                    if found.as_ref().is_some_and(|r: &Repair| r.span != span) {
-                        return None;
-                    }
-                    found = Some(Repair {
+                    let repair = Repair {
                         word: spans[0].start..spans.last()?.end,
                         span,
                         original: spans.to_vec(),
-                    });
+                    };
+                    if e.cost <= strict {
+                        if found
+                            .as_ref()
+                            .is_some_and(|r: &Repair| r.span != repair.span)
+                        {
+                            return None;
+                        }
+                        found = Some(repair);
+                    } else {
+                        ambiguous |= fallback
+                            .as_ref()
+                            .is_some_and(|r: &Repair| r.span != repair.span);
+                        fallback = Some(repair);
+                    }
                 }
             }
             keys[pos] = key;
         }
     }
-    found
+    found.or(if ambiguous { None } else { fallback })
 }
 
 impl Engine {
@@ -138,13 +160,13 @@ impl Engine {
         km: &dyn Keymap,
         lex: &dyn Lexicon,
     ) {
-        if s.suppress_repair || !s.record() {
-            s.repair = None;
+        if !s.record() {
+            s.repairs.clear();
             return;
         }
         // Only search at a newly completed suffix. Appending more input
         // keeps the previous repair without rescanning the whole sentence.
-        if let Some(r) = &s.repair {
+        s.repairs.retain(|r| {
             let start = spans.partition_point(|sp| sp.start < r.word.start);
             if spans[start..].starts_with(&r.original)
                 && let Some(i) = spans.iter().position(|sp| sp.start == r.span.start)
@@ -155,11 +177,13 @@ impl Engine {
                     .any(|p| p.span.start < r.word.end && p.span.end > r.word.start)
             {
                 spans[i].kind = r.span.kind.clone();
-                return;
+                true
+            } else {
+                false
             }
-            s.repair = None;
-        }
-        if !s.picks.is_empty()
+        });
+        if s.suppress_repair
+            || !s.picks.is_empty()
             || !s.overrides.is_empty()
             || !s.at_end()
             || !matches!(spans.last().map(|s| &s.kind), Some(SpanKind::Zhuyin(y)) if !y.is_pending())
@@ -168,6 +192,9 @@ impl Engine {
         }
         for len in (3..=4.min(spans.len())).rev() {
             let word = &spans[spans.len() - len..];
+            if s.repairs.last().is_some_and(|r| r.word.end > word[0].start) {
+                continue;
+            }
             if s.raw[word[0].start..]
                 .iter()
                 .any(|k| k.hint != LangHint::Auto)
@@ -180,7 +207,7 @@ impl Engine {
                     .find(|sp| sp.start == r.span.start)
                     .unwrap();
                 sp.kind = r.span.kind.clone();
-                s.repair = Some(r);
+                s.repairs.push(r);
                 return;
             }
         }

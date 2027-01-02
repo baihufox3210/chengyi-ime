@@ -2,6 +2,7 @@
 """Generate paired clean and single-neighbour Dachen probes from a lexicon TSV."""
 
 import argparse
+import random
 from pathlib import Path
 
 KEYS = dict(zip("ㄅㄆㄇㄈㄉㄊㄋㄌㄍㄎㄏㄐㄑㄒㄓㄔㄕㄖㄗㄘㄙㄧㄨㄩㄚㄛㄜㄝㄞㄟㄠㄡㄢㄣㄤㄥㄦˊˇˋ˙",
@@ -30,6 +31,8 @@ def main():
     parser.add_argument("lexicon", type=Path)
     parser.add_argument("output", type=Path)
     parser.add_argument("--limit", type=int, default=500)
+    parser.add_argument("--double", action="store_true",
+                        help="Also pair shuffled typo cases to test two repairs per composition")
     args = parser.parse_args()
     legal, words = set(), {}
     for line in args.lexicon.read_text(encoding="utf-8").splitlines():
@@ -56,6 +59,15 @@ def main():
                     if (changed, text) not in seen:
                         seen.add((changed, text))
                         print(changed, text, sep="\t", file=typo)
+
+    if args.double:
+        rows = (args.output / "typo.tsv").read_text(encoding="utf-8").splitlines()
+        random.Random(2027).shuffle(rows)
+        with (args.output / "double.tsv").open("w", encoding="utf-8") as out:
+            for first, second in zip(rows[::2], rows[1::2]):
+                a, x = first.split("\t")
+                b, y = second.split("\t")
+                print(a + b, x + y, sep="\t", file=out)
 
 
 if __name__ == "__main__":

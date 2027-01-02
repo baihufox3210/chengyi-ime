@@ -430,7 +430,7 @@ fn legal_typo_defers_to_exact_ambiguous_and_cross_boundary_words() {
         if extra.starts_with("戶口") {
             type_str(&mut e, "d.3");
         }
-        assert!(e.ctxs[&CTX].repair.is_none(), "{extra}");
+        assert!(e.ctxs[&CTX].repairs.is_empty(), "{extra}");
     }
 }
 
@@ -450,4 +450,32 @@ fn legal_typo_survives_append_and_slide_but_never_changes_a_number() {
     e.cfg.costs.typo_fix = true;
     type_str(&mut e, "j3g6q8 ");
     assert_eq!(e.composition(CTX), "五十趴");
+}
+
+#[test]
+fn independent_repairs_undo_from_the_cursor() {
+    let mut e = engine_with(DATABASE, EngineConfig::default());
+    e.set_typo_fix(true);
+    type_str(&mut e, "y xul4cj4y xul4cj4");
+    assert_eq!(e.composition(CTX), "資料庫資料庫");
+    named(&mut e, NamedKey::Backspace);
+    assert_eq!(e.composition(CTX), "資料庫資料戶");
+    type_str(&mut e, "y ");
+    assert_eq!(e.composition(CTX), "資料庫資料戶資");
+}
+
+#[test]
+fn whole_word_fallback_does_not_compete_with_strict_repair() {
+    let rare = "詞料戶\tㄘ ㄌㄧㄠˋ ㄏㄨˋ\t8\n";
+    let weak = DATABASE.replace("1000", "8");
+    for (lex, expected) in [
+        (weak.clone(), "資料庫"),
+        (format!("{weak}{rare}"), "資料戶"),
+        (format!("{DATABASE}{rare}"), "資料庫"),
+    ] {
+        let mut e = engine_with(&lex, EngineConfig::default());
+        e.set_typo_fix(true);
+        type_str(&mut e, "y xul4cj4");
+        assert_eq!(e.composition(CTX), expected);
+    }
 }

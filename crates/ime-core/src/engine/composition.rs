@@ -211,7 +211,7 @@ impl Engine {
         if costs.typo_fix {
             Self::repair_valid_syllable(s, &mut spans, km, lex);
         } else {
-            s.repair = None;
+            s.repairs.clear();
         }
         // Grammar can look past intervening words. The bigram scorer keeps
         // its own shorter limit in bigram_after.

@@ -95,7 +95,7 @@ pub(super) struct CtxState {
     pub(super) prime_after_commit: bool,
     pub(super) recent: Arc<Recent>,
     pub(super) pronoun_hint: Option<&'static str>,
-    pub(super) repair: Option<typo::Repair>,
+    pub(super) repairs: Vec<typo::Repair>,
     pub(super) suppress_repair: bool,
     pub(super) last_auto: Option<AutoEdit>,
     pub(super) job_alts: Vec<Option<Vec<WordEdit>>>,
@@ -304,22 +304,14 @@ impl CtxState {
 
     pub(super) fn insert_key(&mut self, key: RawKey) {
         let at = self.cursor;
-        if self.repair.as_ref().is_some_and(|r| at < r.word.end) {
-            self.repair = None;
-        }
+        self.repairs.retain(|fix| fix.word.end <= at);
         self.reshape_choices(at, at, 1);
         self.raw.insert(at, key);
         self.cursor += 1;
     }
 
     pub(super) fn remove_keys(&mut self, r: Range<usize>) {
-        if self
-            .repair
-            .as_ref()
-            .is_some_and(|fix| r.start < fix.word.end)
-        {
-            self.repair = None;
-        }
+        self.repairs.retain(|fix| fix.word.end <= r.start);
         let n = r.len();
         self.reshape_choices(r.start, r.end, -(n as isize));
         self.raw.drain(r.clone());

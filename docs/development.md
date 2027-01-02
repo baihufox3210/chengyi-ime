@@ -267,12 +267,15 @@ These synthetic probes measure recovery within the lexicon. Their error rate
 does not estimate how often users mistype.
 
 ```sh
-python3 scripts/build_typo_eval.py dist/arch/src/lexicon.tsv target/typos
+python3 scripts/build_typo_eval.py dist/arch/src/lexicon.tsv target/typos --double
 IME_TYPO_FIX=1 ime-cli eval target/typos/clean.tsv
 IME_TYPO_FIX=1 ime-cli eval target/typos/typo.tsv
+IME_TYPO_FIX=1 ime-cli eval target/typos/double.tsv
 ```
 
-Run both commands with the same settings. Older CLIs need the same environment
+The optional double set shuffles the single-error probes with seed 2027 and
+joins consecutive pairs. It measures whether both words survive composition
+and may contain unnatural word sequences. Run all cases with the same settings. Older CLIs need the same environment
 switch wired to `cfg.costs.typo_fix` for a comparison with typo fixing enabled.
 The CLI exits with status 1 when a case misses. Check the final case count and
 compare clean sentence suites as well as recovery on the synthetic set.

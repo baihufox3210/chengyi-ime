@@ -608,3 +608,23 @@ fn seating_and_exercises_stay_distinct_when_the_editor_supplies_context() {
         );
     }
 }
+
+#[test]
+fn cursor_distinguishes_transport_repetition_and_ongoing_actions() {
+    let lex = MemLexicon::from_tsv(&format!("{WORDS}再\tㄗㄞˋ\t200\n")).unwrap();
+    let mut d = Decoder::new(DecodeConfig::default());
+    for (left, right, want) in [
+        ("下班順便", "孩子回家", "載"),
+        ("可以", "行李上去", "載"),
+        ("我們要", "他回來之前", "在"),
+        ("她沒", "聽過", "再"),
+        ("他沒", "做過敏測試", "在"),
+        ("我沒有", "看過程", "在"),
+    ] {
+        assert_eq!(
+            at_cursor(&mut d, &lex, left, "ㄗㄞˋ", right, &[]),
+            want,
+            "{left}＿{right}"
+        );
+    }
+}
